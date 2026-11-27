@@ -36,7 +36,10 @@ pub const DEVICE_SCOPE: &str = "device";
 /// 设备额度的对外口径（UI/提示语统一用这句，禁止再叫"防滥用上限"）。
 pub const DEVICE_GRANT_LABEL: &str = "平台每日赠送额度";
 /// 设备每日赠送额度（Token）。可被 `WTE_QUOTA_TOKENS` 覆盖（沿用旧环境变量名）。
-pub const DEFAULT_DEVICE_LIMIT: u64 = 100_000;
+///
+/// 2026-11-27 上调 100k→200k：三源子窗口合计 180k（OVH 40k + kilo 70k + pollinations 70k），
+/// 父闸若仍卡 100k，会出现"子窗口还有水、父闸先灭"的错位——用户看到额度用完，其实 kilo 还能跑。
+pub const DEFAULT_DEVICE_LIMIT: u64 = 200_000;
 /// 单次请求最多预留多少 Token（防一次预留吃光整池；与 `MAX_TOKENS_GENERATION` 对齐）。
 pub const MAX_RESERVE_PER_CALL: u64 = 16_384;
 /// 账本行数上限：超过则启动时压实（重写成当前状态快照）。
@@ -1370,7 +1373,8 @@ mod tests {
         let yesterday_ts = unix_now() - 86_400;
         let mut lines = String::new();
         lines.push_str(&format!(
-            "{{\"v\":1,\"ts\":{yesterday_ts},\"ev\":\"grant\",\"scope\":\"device\",\"limit\":100000,\"kind\":\"daily\",\"source\":\"local_estimate\",\"label\":\"平台每日赠送额度\"}}\n"
+            "{{\"v\":1,\"ts\":{yesterday_ts},\"ev\":\"grant\",\"scope\":\"device\",\"limit\":{},\"kind\":\"daily\",\"source\":\"local_estimate\",\"label\":\"平台每日赠送额度\"}}\n",
+            DEFAULT_DEVICE_LIMIT
         ));
         lines.push_str(&format!(
             "{{\"v\":1,\"ts\":{yesterday_ts},\"ev\":\"consume\",\"scope\":\"device\",\"tokens\":50000}}\n"
@@ -1378,7 +1382,7 @@ mod tests {
         std::fs::write(&path, lines).unwrap();
         let (c, _) = QuotaCore::open(Some(path));
         assert_eq!(c.usage(DEVICE_SCOPE).0, 0, "昨天的消耗不能算到今天");
-        assert_eq!(c.usage(DEVICE_SCOPE).1, 100_000);
+        assert_eq!(c.usage(DEVICE_SCOPE).1, DEFAULT_DEVICE_LIMIT);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
