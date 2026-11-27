@@ -28,10 +28,18 @@
       body {
         display: grid;
         grid-template-columns: minmax(0, 1fr) 300px;
+        /* 单行锁定视口高度：不加这行右栏动画清单会把行高撑到 1600px+，
+           舞台画布跟着变高，画面只露出上半身 */
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .panel {
+        min-height: 0;
+        overflow-y: auto;
       }
       #stage {
         position: relative;
         overflow: hidden;
+        min-height: 0;
         background:
           radial-gradient(120% 80% at 50% 0%, rgba(56, 130, 246, 0.18), transparent 62%),
           linear-gradient(180deg, #0b1220, #05070c);
@@ -149,8 +157,8 @@
     <div class="panel">
       <h1>3D 助手 · 双形态</h1>
       <p class="hint">
-        助手形态：RobotExpressive（待机 / 挥手 / 点头）<br />
-        重活形态：Xbot（执行中循环动作）<br />
+        助手形态：KayKit Knight（待机 / 交互 / 欢呼）<br />
+        重活形态：KayKit Mage（同一骨架，执行中持续施法）<br />
         切换走能量罩过场，无硬跳帧。
       </p>
 
@@ -169,7 +177,8 @@
 
     <script type="module">
       import { Assistant3DRig } from "/src/components/assistant3d/engine.ts";
-      import helperUrl from "/src/assets/assistant3d/RobotExpressive.glb?url";
+      import helperUrl from "/src/assets/assistant3d/Knight.glb?url";
+      import mechUrl from "/src/assets/assistant3d/Mage.glb?url";
 
       const stage = document.getElementById("stage");
       const canvas = document.createElement("canvas");
@@ -215,7 +224,7 @@
         renderBox();
       };
 
-      rig.load(helperUrl, null).then(() => {
+      rig.load(helperUrl, mechUrl).then(() => {
         const measure = () => rig.resize(stage.clientWidth, stage.clientHeight);
         measure();
         new ResizeObserver(measure).observe(stage);

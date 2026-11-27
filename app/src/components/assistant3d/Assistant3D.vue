@@ -7,11 +7,13 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Assistant3DRig, type AssistantPhase } from "./engine";
 
 // 本地打包，禁止任何在线资源（平台要求完全离线）
-import helperUrl from "../../assets/assistant3d/RobotExpressive.glb?url";
+// 助手形象：KayKit Knight（CC0，41 骨骼 / 93 条动画）
+import helperUrl from "../../assets/assistant3d/Knight.glb?url";
+// 重载形象：KayKit Mage（与 Knight 同一套骨骼与动画名，切换零撕裂）
+import mechAsset from "../../assets/assistant3d/Mage.glb?url";
 
-// 独立机械资产开关：将来拿到 Rusty / Bobbin 级别的模型，把它的 ?url 赋给这里即可自动启用；
-// 当前置空 = 使用从助手形体派生的重载形态（金属材质 + 加高体型），零额外体积。
-const mechAssetUrl: string | null = null;
+// 独立机械资产开关：置空 = 退回"从助手形体派生"的金属重载形态（零额外体积）。
+const mechAssetUrl: string | null = mechAsset;
 
 const props = withDefaults(
   defineProps<{

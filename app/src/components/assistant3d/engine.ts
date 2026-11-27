@@ -1,8 +1,9 @@
 // 3D 助手渲染引擎（WebToExeLhm）
 //
 // 双形态一体的助手形象：
-//   helper（助手形态）—— RobotExpressive，待机 / 思考 / 应答
-//   mech  （重活形态）—— Xbot，执行编译、批量重构、长任务
+//   helper（助手形态）—— KayKit Knight，待机 / 思考 / 应答
+//   mech  （重活形态）—— KayKit Mage，执行编译、批量重构、长任务
+// 两者共用 KayKit Rig_Medium 骨架（41 骨骼 / 同名动画），过场切换不会骨架错位。
 //
 // 形态切换采用「过场遮蔽」：能量罩在两帧之内膨胀到全屏不透明，
 // 在峰值帧完成模型显隐交换与动画切换，随后淡出。用户看不到硬跳帧。
@@ -41,17 +42,24 @@ interface PhasePlan {
 }
 
 const PHASE_PLAN: Record<AssistantPhase, PhasePlan> = {
-  // 待机：助手形态，站定轻微呼吸
-  idle: { form: "helper", clips: ["Idle", "Standing", "idle"], loop: true },
-  // 思考：助手形态，抬手示意（若资产无 Wave 则退回 Idle，不硬跳）
-  thinking: { form: "helper", clips: ["Wave", "ThumbsUp", "Idle", "idle"], loop: true },
-  // 执行重活：切机械形态，循环攻击/奔跑动作表示在忙
-  working: { form: "mech", clips: ["Attack", "Punch", "run", "walk", "Running", "Walking", "idle"], loop: true },
-  // 报错：机械形态，摇头/垂头（一次性）
-  error: { form: "mech", clips: ["headshake", "No", "sad_pose", "Death"], loop: false },
-  // 完成：助手形态，点头/竖拇指（一次性）
-  success: { form: "helper", clips: ["ThumbsUp", "Yes", "Dance"], loop: false },
+  // 待机：站定呼吸（KayKit Idle 优先，旧资产名兜底）
+  idle: { form: "helper", clips: ["Idle", "Unarmed_Idle", "2H_Melee_Idle", "Standing"], loop: true },
+  // 思考：抬手交互（Interact / Use_Item 像在操作面板），无则退回待机
+  thinking: { form: "helper", clips: ["Interact", "Use_Item", "Wave", "ThumbsUp", "Idle"], loop: true },
+  // 执行重活：切重载形态，持续施法表示在跑长任务
+  working: {
+    form: "mech",
+    clips: ["Spellcasting", "Spellcast_Long", "Use_Item", "Running_A", "Attack", "Punch", "Running", "Walking"],
+    loop: true,
+  },
+  // 报错：重载形态，受击后仰（一次性；不用 Death，避免助手当场阵亡的观感）
+  error: { form: "mech", clips: ["Hit_A", "Hit_B", "headshake", "No"], loop: false },
+  // 完成：助手形态，欢呼（一次性）
+  success: { form: "helper", clips: ["Cheer", "ThumbsUp", "Yes"], loop: false },
 };
+
+/** 手持道具识别（KayKit 的装备节点以此命名，如 1H_Sword / Round_Shield / 2H_Sword） */
+const PROP_NAME_PATTERN = /(sword|shield|axe|bow|staff|wand|dagger|arrow|quiver|crossbow|mug|spellbook|smokebomb|holy|orb)/i;
 
 interface LoadedForm {
   group: THREE.Group;
@@ -125,7 +133,7 @@ export class Assistant3DRig {
     });
     this.specs.set("mech", {
       url: "",
-      height: 1.9,
+      height: 1.78,
       yaw: 0,
       veil: 0xff9a3c,
     });
@@ -234,6 +242,7 @@ export class Assistant3DRig {
           url,
           (gltf) => {
             const root = gltf.scene;
+            this.stripProps(root);
             this.normalize(root, spec);
             const group = new THREE.Group();
             group.add(root);
@@ -350,19 +359,55 @@ export class Assistant3DRig {
     };
   }
 
+  /**
+   * 测网格真实包围盒。
+   * three 的 Box3.setFromObject 对 SkinnedMesh 会退化（绑定姿态未烘焙时返回 0/Infinity），
+   * 直接拿去归一化会把角色放大数倍并沉到地面以下。这里改为逐网格用几何体包围盒
+   * 乘以世界矩阵求并集，蒙皮模型也能得到稳定尺寸。
+   */
+  /**
+   * 测网格真实包围盒。
+   * 蒙皮角色必须用 Box3.setFromObject：它走骨骼包围球，能拿到动画姿态的真实范围；
+   * 逐网格拿 geometry.boundingBox 会漏掉骨骼缩放（实测偏小 30%，导致角色被放大 1.5 倍）。
+   */
+  private measureBounds(root: THREE.Object3D): THREE.Box3 {
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    const h = box.max.y - box.min.y;
+    if (box.isEmpty() || !Number.isFinite(h) || h <= 1e-4) {
+      return new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1));
+    }
+    return box;
+  }
+
+  /**
+   * 摘掉手持道具（剑/盾/法杖/弓/药瓶等）。
+   * KayKit 角色上前 9 个网格是武器与盾牌，会把包围盒横向撑到 2.6m 以上，
+   * 归一化后整屏被装备占满、人物反而被挤出画面；桌面助手也不需要握着武器。
+   * 只处理 Mesh：骨骼里有 elbowIK 之类名字，按名字删会打断 IK。
+   */
+  private stripProps(root: THREE.Object3D): void {
+    const targets: THREE.Object3D[] = [];
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !obj.name) return;
+      if (PROP_NAME_PATTERN.test(obj.name)) targets.push(obj);
+    });
+    for (const t of targets) t.removeFromParent();
+  }
+
   /** 包围盒归一化：统一高度、底面贴地、水平居中、修正朝向 */
   private normalize(root: THREE.Object3D, spec: FormSpec): void {
     root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(root);
+    const box = this.measureBounds(root);
     const size = new THREE.Vector3();
     box.getSize(size);
-    // 蒙皮模型未烘焙包围盒时 setFromObject 可能给出 Infinity/0，兜底为 1 避免 NaN 污染矩阵
     const rawHeight = Number.isFinite(size.y) && size.y > 1e-4 ? size.y : 1;
     const scale = spec.height / rawHeight;
     root.scale.multiplyScalar(scale);
 
     root.updateMatrixWorld(true);
-    const box2 = new THREE.Box3().setFromObject(root);
+    const box2 = this.measureBounds(root);
     const center = new THREE.Vector3();
     box2.getCenter(center);
     root.position.x -= center.x;
@@ -377,15 +422,15 @@ export class Assistant3DRig {
     // 派生重载形态：与助手共用动画库，改用助手侧的动作名
     if (plan.form === "mech" && this.forms.mech?.derived) {
       return phase === "working"
-        ? ["Punch", "Running", "Walking", "Idle"]
-        : ["No", "Death", "Idle"];
+        ? ["Spellcasting", "Use_Item", "Running_A", "Idle"]
+        : ["Hit_A", "Hit_B", "No", "Idle"];
     }
-    // 单形态降级：需要机械形态但只有助手时，用助手自己的"忙"动作顶上
+    // 单形态降级：需要重载形态但只有助手时，用助手自己的"忙"动作顶上
     if (plan.form === "mech" && !this.forms.mech) {
-      return phase === "working" ? ["Walking", "Run", "Dance", "Idle"] : ["No", "Death", "Idle"];
+      return phase === "working" ? ["Use_Item", "Walking_A", "Running_A", "Idle"] : ["Hit_A", "No", "Idle"];
     }
     if (plan.form === "helper" && !this.forms.helper) {
-      return phase === "success" ? ["agree", "ThumbsUp", "Yes", "idle"] : ["idle", "Idle"];
+      return phase === "success" ? ["Cheer", "agree", "ThumbsUp", "Yes", "Idle"] : ["Idle", "idle"];
     }
     return plan.clips;
   }
@@ -519,14 +564,16 @@ export class Assistant3DRig {
   resize(width: number, height: number): void {
     if (width <= 0 || height <= 0) return;
     this.camera.aspect = width / height;
-    // 按「需要看到的竖直高度 2.8m / 水平宽度 1.9m」反推机位距离，
-    // 窄高容器与宽扁容器下都能完整容纳模型，不被裁切。
+    // 按「需要看到的竖直高度」反推机位距离。
+    // KayKit 角色是 chibi 头身比（头约占身高 1/3），视野高度取 3.4m 才能全身入画、
+    // 头顶不顶边；窄高容器与宽扁容器都仍能完整容纳模型。
+    const viewH = 3.1;
     const vFov = (this.camera.fov * Math.PI) / 180;
     const halfTan = Math.tan(vFov / 2);
-    const distV = 2.8 / 2 / halfTan;
+    const distV = viewH / 2 / halfTan;
     const distH = 1.9 / 2 / (halfTan * Math.max(this.camera.aspect, 0.35));
-    this.camera.position.z = Math.max(4.2, distV, distH);
-    this.camera.lookAt(0, 0.86, 0);
+    this.camera.position.set(0, 1.25, Math.max(4.6, distV, distH));
+    this.camera.lookAt(0, 0.82, 0);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
   }
