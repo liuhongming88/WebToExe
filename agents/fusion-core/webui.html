@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fusion-core · 独立内核</title>
+<style>
+  :root{
+    --bg:#0b1017; --panel:rgba(255,255,255,.045); --line:rgba(126,206,255,.16);
+    --fg:#e8eef7; --muted:#8b9bb4; --acc:#4fd1a5; --acc2:#5aa8ff; --warn:#ffb454;
+    --fs:16px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:
+      radial-gradient(900px 520px at 78% -10%, rgba(90,168,255,.16), transparent 62%),
+      radial-gradient(760px 520px at 6% 108%, rgba(79,209,165,.13), transparent 60%),
+      var(--bg);
+    color:var(--fg); font-size:var(--fs);
+    font-family:"Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    display:flex; flex-direction:column;
+  }
+  /* 顶栏 */
+  header{
+    display:flex; align-items:center; gap:14px; padding:14px 20px;
+    border-bottom:1px solid var(--line); background:rgba(10,16,24,.72);
+    backdrop-filter:blur(14px); flex:0 0 auto;
+  }
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+  .dot.bad{background:#ff5c5c;box-shadow:0 0 10px #ff5c5c}
+  .title{font-size:1.06em;font-weight:600;letter-spacing:.3px}
+  .sub{color:var(--muted);font-size:.84em}
+  .badges{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+  .badge{
+    font-size:.78em;color:var(--muted);border:1px solid var(--line);
+    border-radius:999px;padding:3px 10px;background:var(--panel);white-space:nowrap
+  }
+  .badge b{color:var(--fg);font-weight:600}
+  .fsbtn{
+    display:flex;gap:4px;
+  }
+  .fsbtn button{
+    width:30px;height:26px;border-radius:8px;border:1px solid var(--line);
+    background:var(--panel);color:var(--muted);cursor:pointer;font-size:.8em
+  }
+  .fsbtn button:hover{color:var(--fg);border-color:rgba(90,168,255,.45)}
+  /* 主体 */
+  main{flex:1 1 auto;display:flex;min-height:0}
+  #log{
+    flex:1 1 auto;overflow-y:auto;padding:22px 26px;display:flex;flex-direction:column;gap:14px;
+  }
+  aside{
+    flex:0 0 268px;border-left:1px solid var(--line);padding:18px 16px;overflow-y:auto;
+    background:rgba(255,255,255,.02)
+  }
+  aside h4{margin:0 0 10px;font-size:.82em;color:var(--muted);letter-spacing:.6px;font-weight:500}
+  .agent{border:1px solid var(--line);border-radius:10px;padding:9px 11px;margin-bottom:8px;background:var(--panel)}
+  .agent .n{display:flex;align-items:center;gap:6px;font-size:.9em;font-weight:600}
+  .agent .n span{font-size:.72em;color:var(--muted);font-weight:400}
+  .agent .p{margin-top:5px;font-size:.72em;color:var(--muted);line-height:1.5;word-break:break-word}
+  /* 消息 */
+  .msg{display:flex;gap:10px;max-width:86%}
+  .msg.me{align-self:flex-end;flex-direction:row-reverse}
+  .who{
+    flex:0 0 auto;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;
+    font-size:.75em;font-weight:600;background:var(--panel);border:1px solid var(--line);color:var(--acc2)
+  }
+  .msg.me .who{color:var(--acc)}
+  .bub{
+    padding:11px 15px;border-radius:12px;line-height:1.72;white-space:pre-wrap;word-break:break-word;
+    border:1px solid var(--line);background:rgba(255,255,255,.04)
+  }
+  .msg.me .bub{background:rgba(79,209,165,.10);border-color:rgba(79,209,165,.28)}
+  .meta{margin-top:6px;font-size:.72em;color:var(--muted);letter-spacing:.2px}
+  /* 底栏 */
+  footer{
+    flex:0 0 auto;border-top:1px solid var(--line);padding:12px 20px 14px;
+    display:flex;gap:10px;align-items:flex-end;background:rgba(10,16,24,.72);backdrop-filter:blur(14px)
+  }
+  textarea{
+    flex:1 1 auto;resize:none;min-height:46px;max-height:150px;padding:11px 14px;
+    border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);
+    color:var(--fg);font:inherit;font-size:1em;line-height:1.5;outline:none
+  }
+  textarea:focus{border-color:rgba(90,168,255,.55);box-shadow:0 0 0 3px rgba(90,168,255,.10)}
+  #send{
+    flex:0 0 auto;height:46px;padding:0 22px;border-radius:12px;border:1px solid rgba(79,209,165,.4);
+    background:linear-gradient(180deg,rgba(79,209,165,.22),rgba(79,209,165,.10));
+    color:var(--fg);font:inherit;font-weight:600;cursor:pointer
+  }
+  #send:disabled{opacity:.45;cursor:default}
+  .hint{color:var(--muted);font-size:.76em;padding:0 20px 10px}
+  a{color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="dot"></div>
+  <div>
+    <div class="title">fusion-core · 独立内核</div>
+    <div class="sub" id="subtitle">正在连接 127.0.0.1:7812 …</div>
+  </div>
+  <div class="badges">
+    <div class="badge">模型 <b id="bModel">—</b></div>
+    <div class="badge">技能 <b id="bSkills">—</b></div>
+    <div class="badge">工具 <b id="bTools">—</b></div>
+    <div class="badge">子代理 <b id="bAgents">—</b></div>
+    <div class="badge">会话 <b id="bSess">—</b></div>
+    <div class="badge">在线 <b id="bUp">—</b>s</div>
+  </div>
+  <div class="fsbtn"><button id="fsMinus" title="缩小字号">A-</button><button id="fsPlus" title="放大字号">A+</button></div>
+</header>
+
+<main>
+  <div id="log"></div>
+  <aside>
+    <h4>子代理类型（agent 级权限）</h4>
+    <div id="agentList"></div>
+    <h4 style="margin-top:16px">说明</h4>
+    <div style="font-size:.76em;color:var(--muted);line-height:1.65">
+      这是 agents/fusion-core 独立起服务的样子，不经过 WebToExeLhm 平台。<br>
+      每轮回复下方给出 steps / toolCalls / usage，能看出真实模型调用与工具回合。
+    </div>
+  </aside>
+</main>
+
+<div class="hint">回车发送 · Shift+回车换行 · 服务地址 http://127.0.0.1:7812</div>
+<footer>
+  <textarea id="input" placeholder="说点什么，比如：看看这个目录里有什么文件" autofocus></textarea>
+  <button id="send">发送</button>
+</footer>
+
+<script>
+(function () {
+  var API = 'http://127.0.0.1:7812';
+  var sid = null, busy = false;
+  var $ = function (id) { return document.getElementById(id); };
+  var log = $('log');
+
+  // 字号调节（记忆偏好：字号可调）
+  var fs = Number(localStorage.getItem('fc_fs') || 16);
+  function applyFs() { document.documentElement.style.setProperty('--fs', fs + 'px'); }
+  applyFs();
+  $('fsPlus').onclick = function () { fs = Math.min(24, fs + 1); localStorage.setItem('fc_fs', fs); applyFs(); };
+  $('fsMinus').onclick = function () { fs = Math.max(12, fs - 1); localStorage.setItem('fc_fs', fs); applyFs(); };
+
+  function addMsg(role, text, meta) {
+    var wrap = document.createElement('div');
+    wrap.className = 'msg' + (role === 'me' ? ' me' : '');
+    var who = document.createElement('div');
+    who.className = 'who';
+    who.textContent = role === 'me' ? '你' : '内核';
+    var body = document.createElement('div');
+    var bub = document.createElement('div');
+    bub.className = 'bub';
+    bub.textContent = text;
+    body.appendChild(bub);
+    if (meta) {
+      var m = document.createElement('div');
+      m.className = 'meta';
+      m.textContent = meta;
+      body.appendChild(m);
+    }
+    wrap.appendChild(who); wrap.appendChild(body);
+    log.appendChild(wrap);
+    log.scrollTop = log.scrollHeight;
+    return bub;
+  }
+
+  function setDot(ok) { $('dot').className = 'dot' + (ok ? '' : ' bad'); }
+
+  async function boot() {
+    try {
+      var h = await (await fetch(API + '/health')).json();
+      setDot(true);
+      $('subtitle').textContent = '已连上 127.0.0.1:7812 · 会话在内存里跑，不进平台';
+      $('bModel').textContent = h.model || '—';
+      $('bSkills').textContent = h.skills != null ? h.skills : '—';
+      $('bTools').textContent = h.tools != null ? h.tools : '—';
+      $('bAgents').textContent = (h.agents ? h.agents.length : 0) + ' 种';
+      $('bUp').textContent = h.uptimeSec != null ? h.uptimeSec : '—';
+      var a = await (await fetch(API + '/agents')).json();
+      var box = $('agentList');
+      box.innerHTML = '';
+      (a.agents || []).forEach(function (ag) {
+        var d = document.createElement('div');
+        d.className = 'agent';
+        var n = document.createElement('div');
+        n.className = 'n';
+        n.textContent = ag.name;
+        var sp = document.createElement('span');
+        sp.textContent = (ag.mode || '') + (ag.hidden ? ' · 隐藏' : '');
+        n.appendChild(sp);
+        var p = document.createElement('div');
+        p.className = 'p';
+        p.textContent = ag.permissions && ag.permissions.length ? ag.permissions : '无权限规则';
+        d.appendChild(n); d.appendChild(p);
+        box.appendChild(d);
+      });
+    } catch (e) {
+      setDot(false);
+      $('subtitle').textContent = '连不上服务：' + e.message + '（先起 server.mjs）';
+    }
+  }
+
+  async function ensureSession() {
+    if (sid) return sid;
+    var r = await (await fetch(API + '/v1/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ meta: { platform: 'standalone-webui' } })
+    })).json();
+    sid = r.sessionId;
+    $('bSess').textContent = sid;
+    return sid;
+  }
+
+  async function send() {
+    var text = $('input').value.trim();
+    if (!text || busy) return;
+    busy = true; $('send').disabled = true;
+    $('input').value = '';
+    addMsg('me', text);
+    var pending = addMsg('ai', '……');
+    pending.style.color = '#8b9bb4';
+    var t0 = Date.now();
+    try {
+      var s = await ensureSession();
+      var r = await (await fetch(API + '/v1/turn', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: s, message: text })
+      })).json();
+      pending.style.color = '';
+      pending.textContent = r.ok ? (r.text || '(空回)') : ('出错：' + (r.error || '未知'));
+      var ms = Date.now() - t0;
+      var meta = 'steps ' + (r.steps != null ? r.steps : '?')
+        + ' · 工具 ' + (r.toolCalls != null ? r.toolCalls : '?')
+        + ' · tokens ' + (r.usage ? (r.usage.input + '/' + r.usage.output) : '?')
+        + ' · ' + ms + 'ms';
+      var m = document.createElement('div');
+      m.className = 'meta';
+      m.textContent = meta;
+      pending.parentNode.appendChild(m);
+      log.scrollTop = log.scrollHeight;
+      boot();
+    } catch (e) {
+      pending.style.color = '#ff5c5c';
+      pending.textContent = '请求失败：' + e.message;
+    } finally {
+      busy = false; $('send').disabled = false; $('input').focus();
+    }
+  }
+
+  $('send').onclick = send;
+  $('input').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+
+  boot();
+  setInterval(boot, 8000);
+})();
+</script>
+</body>
+</html>
