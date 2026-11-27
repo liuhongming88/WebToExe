@@ -448,15 +448,41 @@ fn provider_score(id: &str) -> i64 {
         .max(-1200.0) as i64
 }
 
-/// 402 / 余额不足是**账户级终态**，重试无意义。命中即冻结该通道一段时间，
+/// 402 / 余额不足是**账户级终态**，重试无意义。命中即冻结该通道，
 /// 否则自动择优在重试链里会反复选回同一条欠费通道（实测硅基流动 402 连撞）。
-static PROVIDER_BLOCK: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+/// **冻结要落盘**：只存内存的话重启软件第一条请求又会撞一次欠费通道，
+/// 用户看到的就是「每次开机第一条都失败」。
+static PROVIDER_BLOCK: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 
 /// 冻结时长：10 分钟。太短会继续白烧请求，太长会让刚充值的通道迟迟回不来。
 const PROVIDER_BLOCK_TTL_SECS: u64 = 600;
 
-fn provider_block() -> &'static Mutex<HashMap<String, Instant>> {
-    PROVIDER_BLOCK.get_or_init(|| Mutex::new(HashMap::new()))
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn block_store_path() -> std::path::PathBuf {
+    crate::toolchain::manager::app_data_root().join("provider_block.json")
+}
+
+fn load_blocks() -> HashMap<String, u64> {
+    let Ok(raw) = std::fs::read_to_string(block_store_path()) else {
+        return HashMap::new();
+    };
+    serde_json::from_str::<HashMap<String, u64>>(&raw).unwrap_or_default()
+}
+
+fn save_blocks(map: &HashMap<String, u64>) {
+    if let Ok(raw) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(block_store_path(), raw);
+    }
+}
+
+fn provider_block() -> &'static Mutex<HashMap<String, u64>> {
+    PROVIDER_BLOCK.get_or_init(|| Mutex::new(load_blocks()))
 }
 
 fn block_provider(id: &str) {
@@ -464,10 +490,10 @@ fn block_provider(id: &str) {
     if id.is_empty() || id == AUTO_PROVIDER_MARKER {
         return;
     }
-    provider_block()
-        .lock()
-        .unwrap()
-        .insert(id.to_string(), Instant::now());
+    let mut map = provider_block().lock().unwrap();
+    map.insert(id.to_string(), now_unix_secs());
+    save_blocks(&map);
+    drop(map);
     diag(&format!(
         "[brain] 通道冻结 {id}（上游余额不足 / 402，{PROVIDER_BLOCK_TTL_SECS}s 内自动择优不再选它）"
     ));
@@ -479,14 +505,15 @@ fn is_provider_blocked(id: &str) -> bool {
         return false;
     }
     let mut map = provider_block().lock().unwrap();
-    match map.get(id) {
-        None => false,
-        Some(t) if t.elapsed().as_secs() >= PROVIDER_BLOCK_TTL_SECS => {
-            map.remove(id);
-            false
-        }
-        Some(_) => true,
+    let Some(t) = map.get(id).copied() else {
+        return false;
+    };
+    if now_unix_secs().saturating_sub(t) >= PROVIDER_BLOCK_TTL_SECS {
+        map.remove(id);
+        save_blocks(&map);
+        return false;
     }
+    true
 }
 
 /// 按「实际发出去的地址」反查 Provider 并冻结。路由后的 cfg 顶层 base_url 已被换成
@@ -517,7 +544,10 @@ fn unblock_provider(id: &str) {
     if id.is_empty() {
         return;
     }
-    if provider_block().lock().unwrap().remove(id).is_some() {
+    let mut map = provider_block().lock().unwrap();
+    if map.remove(id).is_some() {
+        save_blocks(&map);
+        drop(map);
         diag(&format!("[brain] 通道解冻 {id}（请求已成功）"));
     }
 }
@@ -7436,6 +7466,22 @@ mod tests {
         }
         unblock_provider("blk-a");
         assert!(!is_provider_blocked("blk-a"), "成功解冻后应恢复可选");
+    }
+
+    #[test]
+    fn block_state_persists_to_disk() {
+        // 「下次跳过」必须跨进程有效：只存内存的话，重启后第一条请求又会撞欠费通道
+        let id = "persist-test-channel";
+        block_provider(id);
+        assert!(
+            load_blocks().contains_key(id),
+            "冻结必须落盘，否则重启后跳不过去"
+        );
+        unblock_provider(id);
+        assert!(
+            !load_blocks().contains_key(id),
+            "解冻也要落盘，否则重启又变回冻结"
+        );
     }
 
     #[test]
