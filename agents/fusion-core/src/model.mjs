@@ -1,0 +1,204 @@
+// 模型适配层：对齐 WorkBuddy 的 model 三函数（complete / fork / classify）
+// 后端可换，上层契约不变：
+//   model.complete(req)  -> { text, toolCalls, usage, stopReason }
+//   model.fork(req)      -> { text, usage }         走会话前缀（服务端 caching 友好）
+//   model.classify(text, labels) -> label | undefined
+// 内置 mock 后端：没接模型也能跑通整条回合，用于自测与离线演示。
+
+const OPENAI_DEFAULT = 'https://api.openai.com/v1';
+
+/** 把统一请求转成 OpenAI chat/completions 载荷 */
+function toOpenAIPayload(req, { model, temperature = 0.2, maxTokens }) {
+  const body = {
+    model: req.model || model,
+    messages: req.messages,
+    temperature: req.temperature ?? temperature,
+  };
+  if (req.tools?.length) {
+    body.tools = req.tools.map(t => ({
+      type: 'function',
+      function: { name: t.name, description: t.description || '', parameters: t.inputSchema || { type: 'object', properties: {} } },
+    }));
+    body.tool_choice = req.toolChoice || 'auto';
+  }
+  if (req.maxTokens || maxTokens) body.max_tokens = req.maxTokens || maxTokens;
+  return body;
+}
+
+/** 把 OpenAI 响应归一成统一结构 */
+function fromOpenAI(json) {
+  const choice = json?.choices?.[0] || {};
+  const msg = choice.message || {};
+  const toolCalls = (msg.tool_calls || []).map(tc => ({
+    id: tc.id,
+    name: tc.function?.name,
+    input: safeJson(tc.function?.arguments),
+  }));
+  return {
+    text: msg.content ?? '',
+    toolCalls,
+    usage: {
+      input: json?.usage?.prompt_tokens ?? 0,
+      output: json?.usage?.completion_tokens ?? 0,
+    },
+    stopReason: choice.finish_reason || 'stop',
+    raw: json,
+  };
+}
+
+function safeJson(s) {
+  if (s == null) return {};
+  if (typeof s === 'object') return s;
+  try { return JSON.parse(s); } catch { return { __raw: String(s) }; }
+}
+
+// ---------------------------------------------------------------------------
+// mock 后端：可编排的确定性响应，供自测 / 离线演示
+// ---------------------------------------------------------------------------
+class MockBackend {
+  constructor({ script } = {}) {
+    this.name = 'mock';
+    this.#queue = script ? [...script] : [];
+  }
+  #queue;
+
+  /** 预置一段响应（测试用） */
+  push(resp) { this.#queue.push(resp); }
+
+  async complete(req) {
+    if (this.#queue.length) {
+      const r = this.#queue.shift();
+      const resp = typeof r === 'function' ? r(req) : r;
+      return normalizeMock(resp, req);
+    }
+    // 默认行为：最后一条用户消息原样确认，无工具调用
+    const lastUser = [...(req.messages || [])].reverse().find(m => m.role === 'user');
+    const text = lastUser ? `[mock] 收到：${String(lastUser.content).slice(0, 120)}` : '[mock] 空请求';
+    return { text, toolCalls: [], usage: { input: 0, output: 0 }, stopReason: 'stop' };
+  }
+
+  async classify(text, labels) {
+    const hit = labels.find(l => String(text).includes(l));
+    return hit;
+  }
+}
+
+function normalizeMock(resp, req) {
+  if (typeof resp === 'string') resp = { text: resp };
+  const toolCalls = (resp.toolCalls || []).map((tc, i) => ({
+    id: tc.id || `call_mock_${Date.now()}_${i}`,
+    name: tc.name,
+    input: tc.input || {},
+  }));
+  return {
+    text: resp.text ?? '',
+    toolCalls,
+    usage: resp.usage || { input: 0, output: 0 },
+    stopReason: toolCalls.length ? 'tool_calls' : 'stop',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 工厂
+// ---------------------------------------------------------------------------
+export function createModel(config = {}) {
+  const backend = config.backend || 'mock';
+  const baseURL = (config.baseURL || OPENAI_DEFAULT).replace(/\/+$/, '');
+  const apiKey = config.apiKey || process.env.FUSION_API_KEY || '';
+  const model = config.model || 'gpt-4o-mini';
+  const timeoutMs = config.timeoutMs ?? 120_000;
+  const mock = new MockBackend({ script: config.script });
+
+  async function httpJson(url, init) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...init, signal: ctrl.signal });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`model backend ${backend} HTTP ${res.status}: ${body.slice(0, 300)}`);
+      }
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const api = {
+    /** 后端名，供日志/诊断 */
+    name: backend,
+
+    /**
+     * 一次无工具历史的最小补全：只带 system + 当前请求，不继承会话历史。
+     * 用于分类、打分、抽取这类"旁路"小任务。
+     */
+    async complete(req) {
+      if (backend === 'mock') return mock.complete(req);
+
+      if (backend === 'ollama') {
+        const json = await httpJson(`${baseURL}/api/chat`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: req.model || model,
+            messages: req.messages,
+            stream: false,
+            tools: req.tools?.length ? req.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })) : undefined,
+          }),
+        });
+        const msg = json?.message || {};
+        const toolCalls = (msg.tool_calls || []).map((tc, i) => ({ id: tc.id || `call_${Date.now()}_${i}`, name: tc.function?.name, input: safeJson(tc.function?.arguments) }));
+        return {
+          text: msg.content ?? '', toolCalls,
+          usage: { input: json.prompt_eval_count ?? 0, output: json.eval_count ?? 0 },
+          stopReason: toolCalls.length ? 'tool_calls' : 'stop', raw: json,
+        };
+      }
+
+      // 默认走 OpenAI 兼容协议（覆盖 OpenAI / 豆包 Ark / 硅基流动 / DSH 8787 / 各类代理）
+      const json = await httpJson(`${baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+        body: JSON.stringify(toOpenAIPayload(req, { model, temperature: config.temperature })),
+      });
+      return fromOpenAI(json);
+    },
+
+    /**
+     * 基于会话现有 transcript 的"分叉补全"：把会话历史原样重发 + 追加 prompt。
+     * 目的与 WorkBuddy 的 model.fork 一致——让服务端命中前缀缓存，降本。
+     */
+    async fork({ transcript, prompt, tools, system }) {
+      if (backend === 'mock') return mock.complete({ messages: [...transcript, { role: 'user', content: prompt }] });
+      const messages = [...(system ? [{ role: 'system', content: system }] : []), ...transcript, { role: 'user', content: prompt }];
+      return api.complete({ messages, tools, model });
+    },
+
+    /**
+     * 意图/标签分类：数据进，标签出，不带会话上下文。
+     * 对应 WorkBuddy model.classify；Qoder 的意图路由也是这个形态。
+     */
+    async classify(text, labels, { instruction } = {}) {
+      if (!Array.isArray(labels) || !labels.length) return undefined;
+      if (backend === 'mock') return mock.classify(text, labels);
+
+      const sys = instruction || 'You are a strict classifier. Reply with exactly one label from the list. If none fits, reply NONE.';
+      const res = await api.complete({
+        model,
+        temperature: 0,
+        messages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: `LABELS: ${labels.join(' | ')}\n\nTEXT:\n${String(text).slice(0, 4000)}` },
+        ],
+      });
+      const answer = String(res.text || '').trim();
+      const hit = labels.find(l => answer === l) || labels.find(l => answer.includes(l));
+      return hit;
+    },
+
+    /** 测试注入用 */
+    _mock: mock,
+  };
+
+  return api;
+}

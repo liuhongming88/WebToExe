@@ -1,0 +1,24 @@
+{
+  "name": "fusion-core",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "跨平台总控 Agent 内核：融合 WorkBuddy/Qoder/Trae 运行时机理 + 抽取的技能与规则资产；模型后端可替换。",
+  "bin": {
+    "fusion-agent": "./cli.mjs"
+  },
+  "exports": {
+    ".": "./src/kernel.mjs",
+    "./bus": "./src/bus.mjs",
+    "./tools": "./src/tools.mjs",
+    "./model": "./src/model.mjs"
+  },
+  "scripts": {
+    "test": "node test/smoke.mjs",
+    "serve": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+// CLI 入口：单次执行 / 交互 REPL / stdin JSON 行（给平台做 sidecar 用）
+//
+// 用法：
+//   node cli.mjs -p "帮我看看这个目录里有什么"
+//   node cli.mjs --interactive
+//   node cli.mjs --json-lines            # 从 stdin 读 {"message": "..."} 一行一条
+//   node cli.mjs --backend openai --base-url https://api.openai.com/v1 --model gpt-4o-mini
+//   node cli.mjs --skills-index ../docs/agent-fusion/fused/skills-index.json
+
+import { createInterface } from 'node:readline';
+import { existsSync } from 'node:fs';
+import { resolve, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import FusionKernel from './src/kernel.mjs';
+import { createModel } from './src/model.mjs';
+import { SkillRouter } from './src/skills.mjs';
+
+const __dir = dirname(fileURLToPath(import.meta.url));
+
+const ALIAS = { p: 'prompt', i: 'interactive', h: 'help' };
+
+function parseArgs(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const isLong = a.startsWith('--');
+    const isShort = !isLong && a.startsWith('-') && a.length > 1 && !/^-\d/.test(a);
+    if (!isLong && !isShort) { out._.push(a); continue; }
+
+    const key = isLong ? a.slice(2) : (ALIAS[a.slice(1)] || a.slice(1));
+    const next = argv[i + 1];
+    if (next != undefined && !next.startsWith('-')) { out[key] = next; i++; }
+    else out[key] = true;
+  }
+  return out;
+}
+
+function findSkillsIndex(explicit) {
+  if (explicit) return resolve(explicit);
+  const candidates = [
+    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),
+    join(__dir, 'skills-index.json'),
+    join(__dir, '..', 'skills-index.json'),
+  ];
+  return candidates.find(existsSync) || null;
+}
+
+async function buildKernel(args) {
+  const backend = args.backend || 'mock';
+  const modelConfig = {
+    backend,
+    baseURL: args['base-url'] || undefined,
+    apiKey: args['api-key'] || undefined,
+    model: args.model || undefined,
+    timeoutMs: args.timeout ? Number(args.timeout) * 1000 : undefined,
+  };
+  const model = createModel(modelConfig);
+
+  const indexPath = findSkillsIndex(args['skills-index']);
+  let skills = null;
+  if (indexPath && !args['no-skills']) {
+    skills = new SkillRouter({ indexPath });
+    try { await skills.load(); } catch (e) { console.error(`[warn] 技能索引加载失败: ${e.message}`); skills = null; }
+  }
+
+  const dataDir = resolve(args['data-dir'] || join(__dir, '.data'));
+  const workspace = resolve(args.workspace || process.cwd());
+
+  const kernel = await FusionKernel.create({
+    model,
+    skills,
+    dataDir: args['no-store'] ? undefined : dataDir,
+    workspace,
+    maxSteps: args['max-steps'] ? Number(args['max-steps']) : undefined,
+    identity: args.identity || undefined,
+  });
+
+  return { kernel, skills, workspace, indexPath };
+}
+
+function printTrace(kernel) {
+  for (const e of kernel.bus.log(200)) {
+    const err = e.errors?.length ? `  ERR: ${e.errors.join(' | ')}` : '';
+    console.log(`  · ${e.event}${err}`);
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const { kernel, skills, workspace, indexPath } = await buildKernel(args);
+
+  if (args.help || args.h) {
+    console.log(`fusion-agent — 总控 Agent 内核
+
+选项：
+  -p, --prompt <文本>       单次执行
+  --interactive, -i         交互 REPL
+  --json-lines              stdin 按行读 JSON {"message": "...", "sessionId"?: "..."}
+  --backend <名>            mock | openai | ollama（默认 mock）
+  --base-url <url>          OpenAI 兼容端点（OpenAI/Ark/硅基流动/DSH 均可）
+  --api-key <key>           可选，缺省读 FUSION_API_KEY
+  --model <名>              模型名
+  --skills-index <path>     技能索引路径
+  --no-skills               不加载技能
+  --workspace <path>        工具可访问的工作区根（默认当前目录）
+  --data-dir <path>         持久记忆目录
+  --max-steps <n>           单回合最大步数（默认 12）
+  --plan                    先出计划再执行
+  --trace                   打印事件轨迹
+  --json                    输出结构化 JSON
+
+当前：模型后端=${kernel.model.name}  技能=${skills ? skills.count + ' 项' : '未加载'}  工作区=${workspace}`);
+    return;
+  }
+
+  const wantJson = !!args.json;
+  const planFirst = !!args.plan;
+  const showTrace = !!args.trace;
+
+  async function runOnce(text, session) {
+    const r = await kernel.runTurn(session, text, { planFirst });
+    if (wantJson) {
+      console.log(JSON.stringify({ ok: r.ok, text: r.text, steps: r.steps, usage: r.usage, stopReason: r.stopReason, toolCalls: r.toolCalls, error: r.error }, null, 2));
+    } else {
+      console.log(r.text || (r.ok ? '' : `[失败] ${r.error}`));
+      if (r.toolCalls) console.error(`\n[回合] 步数=${r.steps} 工具调用=${r.toolCalls} tokens=${r.usage.input}/${r.usage.output} 结束=${r.stopReason}`);
+    }
+    if (showTrace) printTrace(kernel);
+    return r;
+  }
+
+  // 1) 单次执行
+  const promptText = typeof args.p === 'string' ? args.p : typeof args.prompt === 'string' ? args.prompt : null;
+  if (promptText) {
+    const s = await kernel.createSession({ meta: { platform: 'cli', cwd: workspace } });
+    const r = await runOnce(promptText, s);
+    process.exitCode = r.ok ? 0 : 1;
+    return;
+  }
+
+  // 2) stdin JSON 行（平台 sidecar）
+  if (args['json-lines']) {
+    const rl = createInterface({ input: process.stdin });
+    const sessions = new Map();
+    rl.on('line', async (line) => {
+      line = line.trim();
+      if (!line) return;
+      let msg;
+      try { msg = JSON.parse(line); } catch { console.log(JSON.stringify({ ok: false, error: 'invalid json' })); return; }
+      const sid = msg.sessionId || 'default';
+      let s = sessions.get(sid);
+      if (!s) { s = await kernel.createSession({ meta: { platform: msg.platform || 'sidecar', cwd: workspace } }); sessions.set(sid, s); }
+      const r = await kernel.runTurn(s, String(msg.message ?? msg.text ?? ''), { planFirst });
+      console.log(JSON.stringify({ sessionId: sid, ok: r.ok, text: r.text, error: r.error, steps: r.steps }));
+    });
+    return;
+  }
+
+  // 3) 交互 REPL
+  if (args.interactive || args.i || process.stdin.isTTY) {
+    const s = await kernel.createSession({ meta: { platform: 'cli-repl', cwd: workspace } });
+    console.log(`fusion-agent 交互模式（后端=${kernel.model.name}，技能=${skills ? skills.count : 0}，工作区=${workspace}）`);
+    console.log('输入 /exit 退出，/clear 清空上下文，/trace 看轨迹，/usage 看用量\n');
+    const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: '> ' });
+    rl.prompt();
+    rl.on('line', async (line) => {
+      const t = line.trim();
+      if (!t) { rl.prompt(); return; }
+      if (t === '/exit') { rl.close(); return; }
+      if (t === '/clear') { await kernel.compact(s, { keepRecent: 0 }); console.log('[已清空]'); rl.prompt(); return; }
+      if (t === '/trace') { printTrace(kernel); rl.prompt(); return; }
+      if (t === '/usage') { console.log(JSON.stringify(s.memory.usage)); rl.prompt(); return; }
+      try { await runOnce(t, s); } catch (e) { console.error(`[错误] ${e.message}`); }
+      rl.prompt();
+    });
+    rl.on('close', () => { console.log('\n[退出]'); process.exit(0); });
+    return;
+  }
+
+  console.log('未指定动作。用 --help 查看用法。');
+}
+
+main().catch(err => { console.error(`致命错误: ${err?.stack || err}`); process.exit(1); });

@@ -164,3 +164,7 @@ graphify-out/
 # Agent 融合：source/ 为三家本机目录的原始快照（可再生、体积大），本地保留不入库；
 # 入库的是 README / manifest / scripts / fused 融合产物。重跑 scripts/extract.ps1 可重建 source/
 docs/agent-fusion/source/
+
+# fusion-core 总控内核的本地运行数据（会话/持久 KV），不入库
+agents/fusion-core/.data/
+agents/fusion-core/test/.tmp/
