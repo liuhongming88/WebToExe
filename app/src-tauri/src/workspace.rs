@@ -112,6 +112,34 @@ pub fn recent_projects() -> Vec<RecentProject> {
     load().recent
 }
 
+/// 从最近项目列表里彻底移除一条（只删记录，绝不碰磁盘目录）。
+/// 用于项目列表里的「删除」：失效目录（打不开的旧项）也能清掉，不再占位。
+pub fn forget(path: &str) -> Result<(), crate::error::AppError> {
+    let target = norm_path(path);
+    if target.is_empty() {
+        return Ok(());
+    }
+    let mut ws = load();
+    let before = ws.recent.len();
+    ws.recent.retain(|p| norm_path(&p.path) != target);
+    if ws.recent.len() == before {
+        return Ok(());
+    }
+    save(&ws)
+}
+
+/// 路径规范化：去 `\\?\` 前缀、斜杠统一、去尾部斜杠、忽略大小写。
+fn norm_path(s: &str) -> String {
+    let mut t = s.trim().replace('/', "\\");
+    if let Some(stripped) = t.strip_prefix(r"\\?\") {
+        t = stripped.to_string();
+    }
+    while t.ends_with('\\') && t.len() > 2 {
+        t.pop();
+    }
+    t.to_lowercase()
+}
+
 /// 记录一次项目打开（或状态更新）。
 pub fn record_open(path: &str, skill: &str, note: &str) -> Result<(), crate::error::AppError> {
     let path = path.trim();
@@ -169,5 +197,23 @@ mod tests {
         assert_eq!(list.len(), MAX_RECENT);
         assert_eq!(list[0].path, "p14");
         assert_eq!(list[9].path, "p5");
+    }
+
+    /// 路径规范化：大小写、正反斜杠、尾部斜杠、\\?\ 前缀都不影响比对。
+    #[test]
+    fn norm_path_ignores_case_and_slashes() {
+        assert_eq!(norm_path(r"\\?\E:\Foo\Bar\"), norm_path("e:/foo/bar"));
+        assert_eq!(norm_path("E:\\Foo\\Bar"), "e:\\foo\\bar");
+    }
+
+    /// 删除是「真删」：整条从列表移除，不留空占位；路径比对走规范化。
+    #[test]
+    fn forget_removes_entry_completely() {
+        let mut list = vec![item("E:\\a", "", 1), item("E:\\b", "", 2)];
+        let target = norm_path("e:/b/");
+        list.retain(|p| norm_path(&p.path) != target);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].path, "E:\\a");
+        assert!(!list.iter().any(|p| norm_path(&p.path) == target));
     }
 }

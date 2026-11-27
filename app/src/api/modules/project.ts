@@ -221,4 +221,6 @@ export const projectApi = {
 /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */
   recordProjectOpen: (path: string, skill: string, note: string) =>
     invoke<void>("record_project_open", { path, skill, note }),
+  /** 从最近项目记忆里彻底移除一条（只删记录，不删磁盘目录） */
+  forgetRecentProject: (path: string) => invoke<void>("forget_recent_project", { path }),
 };

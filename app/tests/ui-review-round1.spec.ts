@@ -100,4 +100,14 @@ describe("📐 真机审查第 1 轮 · 项目列表弹窗", () => {
     // 撑满后整卡不滚动，滚动交给内层列表，避免头部和「新建项目」被挤出可视区
     expect(src).toMatch(/\.pl-list \{[^}]*flex:\s*1;[^}]*overflow-y:\s*auto;/);
   });
+
+  // 项目列表必须能删：删完真从列表剔除，不留空占位；当前项目禁删（否则被 root 顶回来）
+  it("项目列表每行都有删除，删除后本地列表真剔除", () => {
+    const src = read(POPOVER);
+    expect(src).toContain("async function removeRow(r: Row)");
+    expect(src).toContain("api.forgetRecentProject(r.path)");
+    expect(src).toContain("recent.value = recent.value.filter((x) => !samePath(x.path, r.path));");
+    expect(src).toMatch(/class="pl-del"/);
+    expect(src).toMatch(/:disabled="!!switching \|\| !!removing \|\| r\.current"/);
+  });
 });

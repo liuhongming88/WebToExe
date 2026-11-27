@@ -4267,6 +4267,16 @@ pub async fn record_project_open(
     crate::workspace::record_open(&path, &skill, &note)
 }
 
+/// forget_recent_project({ path })
+///
+/// 从「最近项目」记忆里彻底移除一条，只删记录、绝不删除磁盘目录。
+/// 项目列表面板上的「删除」按钮走这里：失效的旧项（目录已不存在、点开报错的）
+/// 也能清掉，列表里不留任何空占位行。
+#[tauri::command]
+pub async fn forget_recent_project(path: String) -> Result<(), AppError> {
+    crate::workspace::forget(&path)
+}
+
 /// 按目录名在常见位置（各盘符根、用户主目录/桌面/文档/下载）查找项目目录。
 /// 只做浅层扫描（1 层），用于把用户口头的「pm_ws-xxx」解析成真实绝对路径，
 /// 避免工具只能拿到一个没有盘符的文件夹名、误以为项目是空的。

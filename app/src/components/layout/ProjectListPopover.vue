@@ -32,6 +32,8 @@ const recent = ref<RecentProject[]>([]);
 const expanded = ref("");
 /** 正在切换的项目路径（避免连点重复切换） */
 const switching = ref("");
+/** 正在删的项目路径（防连点） */
+const removing = ref("");
 const cardLeft = ref(0);
 const cardBottom = ref(0);
 const cardW = ref(300);
@@ -155,6 +157,33 @@ async function openRow(r: Row) {
   }
 }
 
+/** 删除一条项目记录：只清列表记忆，不碰磁盘目录。
+ *  当前正在使用的项目不允许删——它是 project.root，删了记录列表仍会被 root 顶出来，
+ *  等于删不掉还留个占位行；先切到别的项目再删。 */
+async function removeRow(r: Row) {
+  if (removing.value || switching.value) return;
+  if (r.current) {
+    errText.value = "这是当前正在使用的项目，不能删除；请先切换到其他项目再删。";
+    return;
+  }
+  const ok = confirm(
+    `从项目列表移除「${baseName(r.path)}」？\n\n${r.path}\n\n只删列表记录，磁盘上的目录和代码不受影响。`,
+  );
+  if (!ok) return;
+  removing.value = r.path;
+  errText.value = "";
+  try {
+    await api.forgetRecentProject(r.path);
+    // 真删：直接从本地列表剔除，不留空占位行
+    recent.value = recent.value.filter((x) => !samePath(x.path, r.path));
+    if (samePath(expanded.value, r.path)) expanded.value = "";
+  } catch (e) {
+    errText.value = `删除失败：${errMsg(e)}`;
+  } finally {
+    removing.value = "";
+  }
+}
+
 function startCreate() {
   emit("new-project");
 }
@@ -234,8 +263,16 @@ onBeforeUnmount(() => {
                 <div v-if="r.note" class="pl-note">{{ r.note }}</div>
                 <div class="pl-actions">
                   <button
+                    class="pl-del"
+                    :disabled="!!switching || !!removing || r.current"
+                    :title="r.current ? '当前项目不可删除，请先切换到其他项目' : '从列表移除（不删磁盘文件）'"
+                    @click.stop="removeRow(r)"
+                  >
+                    {{ removing === r.path ? "删除中…" : "删除" }}
+                  </button>
+                  <button
                     class="pl-open"
-                    :disabled="!!switching"
+                    :disabled="!!switching || !!removing"
                     @click.stop="openRow(r)"
                   >
                     {{ r.current ? "已是当前项目" : switching === r.path ? "切换中…" : "打开此项目" }}
@@ -321,7 +358,15 @@ onBeforeUnmount(() => {
 .pl-path { font-size: var(--fs-12); color: var(--text-muted); word-break: break-all; }
 .pl-meta { display: flex; gap: 10px; font-size: var(--fs-12); color: var(--text-muted); flex-wrap: wrap; }
 .pl-note { font-size: var(--fs-12); color: var(--text-main); opacity: 0.85; word-break: break-all; }
-.pl-actions { display: flex; justify-content: flex-end; }
+.pl-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.pl-del {
+  padding: 5px 10px; border-radius: 7px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--c-alert) 60%, transparent);
+  background: transparent; color: var(--c-alert);
+  font-family: inherit; font-size: var(--fs-12);
+}
+.pl-del:hover:not(:disabled) { background: var(--c-alert); color: #fff; }
+.pl-del:disabled { opacity: 0.4; cursor: default; }
 .pl-open {
   padding: 5px 10px; border-radius: 7px; cursor: pointer;
   border: 1px solid var(--accent); background: transparent; color: var(--accent);

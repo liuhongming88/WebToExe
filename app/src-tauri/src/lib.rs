@@ -361,6 +361,7 @@ pub fn run() {
             commands::project::restore_code_history,
             commands::project::get_recent_projects,
             commands::project::record_project_open,
+            commands::project::forget_recent_project,
             commands::icon::pick_app_icon,
             commands::icon::pick_app_splash,
             commands::toolchain::get_toolchain_status,
