@@ -12,6 +12,7 @@ import {
   ARCHITECT_CREED,
   ARCHITECT_CREED_LITE,
   creedBlock,
+  ensureCreed,
 } from "../src/utils/architectCreed";
 import { extractUserPrefs } from "../src/utils/prefExtract";
 import { classifyErrorKind } from "../src/stores/planEvolution";
@@ -37,6 +38,22 @@ describe("架构师铁律 · 注入块", () => {
     expect(creedBlock(true)).toBe(ARCHITECT_CREED_LITE);
     expect(creedBlock(false).trim().length).toBeGreaterThan(0);
     expect(creedBlock(true).trim().length).toBeGreaterThan(0);
+  });
+
+  it("ensureCreed 幂等：多入口叠加不会串成两份，且永远排在最前", () => {
+    const once = ensureCreed("【角色 · 编码工程师】你是编码工程师");
+    expect(once.startsWith(ARCHITECT_CREED)).toBe(true);
+    expect(once).toContain("【角色 · 编码工程师】");
+    // 第二次、第三次再包一层，长度与内容都不再增长
+    expect(ensureCreed(once)).toBe(once);
+    expect(ensureCreed(once).length).toBe(once.length);
+    // lite 版同样幂等，且已被完整版注入过的不会被降级替换
+    expect(ensureCreed(ensureCreed("X", true), true)).toBe(ensureCreed("X", true));
+  });
+
+  it("ensureCreed 处理空 system：只有铁律，不留空块", () => {
+    expect(ensureCreed("")).toBe(ARCHITECT_CREED);
+    expect(ensureCreed("   ")).toBe(ARCHITECT_CREED);
   });
 });
 

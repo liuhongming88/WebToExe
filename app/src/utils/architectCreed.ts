@@ -33,3 +33,18 @@ export const ARCHITECT_CREED_LITE = [
 export function creedBlock(lite = false): string {
   return lite ? ARCHITECT_CREED_LITE : ARCHITECT_CREED;
 }
+
+/** 已注入判据：各入口可能层层叠加（编排角色、修复回灌、网页协议），必须幂等 */
+const CREED_MARK_RE = /【架构师(?:心智)?铁律/;
+
+/**
+ * 把铁律幂等地前置到任意 system 文本最前面。
+ * 已含铁律的直接返回原串——多个入口（runModelToolLoop / buildProtocol / devmode 主生成）
+ * 同时注入时不会串成两三份，也不会把铁律挤到中间。
+ */
+export function ensureCreed(system: string, lite = false): string {
+  const s = String(system ?? "");
+  if (CREED_MARK_RE.test(s)) return s;
+  const block = creedBlock(lite);
+  return s.trim() ? `${block}\n\n${s.trim()}` : block;
+}

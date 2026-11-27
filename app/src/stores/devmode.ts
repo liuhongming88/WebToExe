@@ -67,6 +67,7 @@ import { triageBuildError, triageRepairInstruction } from "../utils/buildErrorTr
 import { detectCapabilityGap, gapLogLine } from "../utils/capabilityGap";
 import { rolesForTask, systemInjectionForRole } from "../utils/managerAgent";
 import { ANTI_REDUNDANCY_RULES } from "../utils/antiRedundancy";
+import { creedBlock } from "../utils/architectCreed";
 // L7 缺口 #4：Eval 结果回流调度（evolved 明显更优时给生成链加强化约束）
 import { evalScheduleBias } from "../utils/evalPolicy";
 import { useEnvSnapshotStore } from "./envSnapshot";
@@ -2857,12 +2858,19 @@ export const useDevmodeStore = defineStore("devmode", {
         for (const line of tagged.log) this.log("sys", `[SKILL] ${line}`);
         const routedMount = await loadRoutedSkillBlock(req, knownSkills);
         for (const line of routedMount.log) this.log("sys", `[SKILL] ${line}`);
-        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${matMount.block ? `${matMount.block}\n\n` : ""}${logoMount.block ? `${logoMount.block}\n\n` : ""}${mwgMount.block ? `${mwgMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
+        // 【架构师心智铁律】开发模式主生成的最前端注入（与网页通道同一份铁律，不另写一套）：
+        // 先勘察→找根因→出 Plan→才动手；失败必须诚实回报。后续所有块（技能/约束/记忆/需求）都排在它之后。
+        const creed = creedBlock();
+        let prompt = `${creed}\n\n${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${matMount.block ? `${matMount.block}\n\n` : ""}${logoMount.block ? `${logoMount.block}\n\n` : ""}${mwgMount.block ? `${mwgMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
         // L7 缺口 #4 · Eval 回流：同一考卷下 evolved 明显更优时，才把强化约束前置。
         // 没有证据 / evolved 更差 → 保持历史行为（绝不凭感觉改 Prompt）。
         const evalBias = evalScheduleBias();
         if (evalBias.preferEvolved) {
-          prompt = `【Eval 回流 · 强化生成】${evalBias.reason}\n要求：先给出可运行的最小闭环，再补边界与异常路径；不要省略错误处理。\n\n${prompt}`;
+          // 强化块插在铁律之后、其余块之前：铁律永远是最前端，不被任何动态块挤出第一位。
+          prompt = prompt.replace(
+            creed,
+            `${creed}\n\n【Eval 回流 · 强化生成】${evalBias.reason}\n要求：先给出可运行的最小闭环，再补边界与异常路径；不要省略错误处理。`,
+          );
           this.log("sys", `[EVAL] ${evalBias.reason}`);
         }
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
@@ -3144,6 +3152,7 @@ export const useDevmodeStore = defineStore("devmode", {
                 `[WARN] 检测到代码输出被截断（${isHtml ? "HTML 缺结束标签" : "右大括号不配平"}），改为断点续写（第 ${truncRetry + 1} 段，最多 ${MAX_TRUNC_RETRY + 1} 段）…`,
               );
               prompt = [
+                creedBlock(true),
                 CONSTRAINT,
                 MODEL_FALLBACK_RULE,
                 ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
@@ -3190,6 +3199,7 @@ export const useDevmodeStore = defineStore("devmode", {
               return;
             }
             prompt = [
+              creedBlock(true),
               CONSTRAINT,
               ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
               `【原始需求】${req}`,
@@ -3285,6 +3295,7 @@ export const useDevmodeStore = defineStore("devmode", {
           const gap = detectCapabilityGap(err);
           if (gap.kind !== "none") this.log("sys", `[GAP] ${gapLogLine(gap)}`);
           prompt = [
+            creedBlock(true),
             CONSTRAINT,
             ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
             `【原始需求】${req}`,

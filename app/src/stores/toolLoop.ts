@@ -12,6 +12,7 @@ import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
 import { useMemoryStore } from "./memory";
 import { extractUserPrefs } from "../utils/prefExtract";
+import { ensureCreed } from "../utils/architectCreed";
 import type { MemoryGateResult } from "../utils/memoryGate";
 import { digestSession } from "../utils/sessionDigest";
 // L6 多智能体编排：角色类型（type-only，编译期擦除，无运行时循环依赖）
@@ -742,9 +743,11 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   // 完全相同的调用签名与结果仍会按 no_progress 拦截。
   const readOnlyLane = !!opts.allowedTools && opts.allowedTools.size > 0 &&
     Array.from(opts.allowedTools).every((name) => READ_ONLY_TOOLS.has(name) || CONTROL_TOOLS.has(name));
-  const systemText = opts.disablePlanProtocol
-    ? opts.system
-    : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
+  // 所有工具闭环入口（主修复 / 只读分析 / 产物执行 / 桌面操作 / 编排角色）共用这一处系统提示组装，
+  // 所以铁律在这里统一幂等前置：入口各自传的规则块来不及覆盖到全部调用方，漏一处就等于没有铁律。
+  const systemText = ensureCreed(
+    opts.disablePlanProtocol ? opts.system : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim(),
+  );
   // 执行前记忆门禁：命中同类历史失败/修复时注入警告（只告警不阻断）
   const memoryGate = readMemoryGate(opts);
   // 第 4 条 · 意图 → MCP 动态挂载：需求命中 PDF/表格/浏览器自动化等高级需求时，
