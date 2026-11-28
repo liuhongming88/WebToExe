@@ -1611,7 +1611,9 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 
 .disasm-card {
-  width: min(1080px, 94vw);
+  /* 宽度随图片比例自适应：不再写死 1080，由照片自然宽高 + 说明区撑开，封顶 94vw */
+  width: auto;
+  max-width: min(1080px, 94vw);
   max-height: 88vh;
   display: flex;
   flex-direction: column;
@@ -1648,23 +1650,33 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 
 .disasm-body {
-  display: grid;
-  grid-template-columns: 260px 1fr;
+  /* 弹性布局：照片列按图片自然比例占宽，说明区吃掉剩余空间 */
+  display: flex;
+  align-items: flex-start;
   gap: 18px;
   padding: 18px 20px 22px;
   overflow: auto;
 }
 
+.disasm-photo {
+  flex: 0 0 auto;
+  min-width: 160px;
+  display: flex;
+}
+
 .disasm-photo img {
-  width: 100%;
+  /* 高度封顶、宽度随比例自动 → 竖图窄、横图宽，卡片整体跟着图片比例走 */
+  height: min(60vh, 520px);
+  width: auto;
+  max-width: 44vw;
   border-radius: var(--r-lg);
   background: #f4f1ee;
   object-fit: contain;
-  max-height: 62vh;
 }
 
 .disasm-info {
-  min-width: 0;
+  flex: 1 1 320px;
+  min-width: 280px;
 }
 
 .disasm-loading {
