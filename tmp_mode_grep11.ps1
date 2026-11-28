@@ -1,0 +1,2 @@
+Get-ChildItem -Recurse app/src -Filter *.{ts,vue,html,css,json,md} -ErrorAction SilentlyContinue | ForEach-Object { $f = $_.FullName; $c = Get-Content -Raw $f -ErrorAction SilentlyContinue; if ($null -eq $c) { return }; $h = $c | Select-String -Pattern "专业模式|专业|开发者模式|儿童模式" -ErrorAction SilentlyContinue; foreach ($x in $h) { Write-Output ($f + " :: LINE " + $x.LineNumber) } }
+Write-Output "END_DONE"

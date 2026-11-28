@@ -1,0 +1,72 @@
+370:     return "";
+371:   }
+372: 
+373:   // 小项目：直接全量注入，不麻烦副大脑
+374:   if (analysis.totalBytes <= RAG_FULL_BYTES) {
+375:     try {
+376:       const bundle = await api.readProjectFiles(root, analysis.files.map((f) => f.path));
+377:       log.push(
+378:         "RAG",
+379:         `已注入项目全部 ${bundle.files.length} 个源文件（${(bundle.totalBytes / 1024).toFixed(1)} KB）作为修改基础`,
+380:       );
+381:       return renderContext(bundle.files, bundle.truncated);
+382:     } catch {
+383:       return "";
+384:     }
+385:   }
+386: 
+387:   // 大项目：先让副大脑按「目录树+签名」点名，失败走本地启发式
+388:   const tree = analysis.files
+389:     .map((f) => {
+390:       const sigs = f.signatures.slice(0, 12).map((s) => `  - ${s}`).join("\n");
+391:       return `${f.path} (${(f.bytes / 1024).toFixed(1)} KB)${sigs ? `\n${sigs}` : ""}`;
+392:     })
+393:     .join("\n");
+394:   const candidates = analysis.files.map((f) => f.path);
+395:   let selected: string[] = [];
+396:   try {
+397:     const r = await api.selectProjectFiles(requirement, tree.slice(0, 6000), candidates);
+398:     if (r.usedBrain && r.files.length) {
+399:       selected = r.files;
+400:       log.push("RAG", `副大脑已点名 ${r.files.length} 个相关文件：${r.files.join("、")}`, "ok");
+401:     }
+402:   } catch {
+403:     // 选文件是辅助能力，静默降级
+404:   }
+405:   if (!selected.length) {
+406:     selected = heuristicSelect(requirement, analysis.files);
+407:     log.push("RAG", `副大脑未点名，按关键词启发式选中 ${selected.length} 个文件：${selected.join("、")}`, "warn");
+408:   }
+409:   // 预算内收敛：超出 96 KB 的按顺序截断
+410:   const sizeOf = new Map(analysis.files.map((f) => [f.path, f.bytes]));
+411:   let total = 0;
+412:   selected = selected.filter((p) => {
+413:     const b = sizeOf.get(p) ?? 0;
+414:     if (total + b > RAG_BUDGET_BYTES && total > 0) return false;
+415:     total += b;
+416:     return true;
+417:   });
+418:   if (!selected.length) return "";
+419:   try {
+420:     const bundle = await api.readProjectFiles(root, selected);
+421:     return renderContext(bundle.files, bundle.truncated);
+422:   } catch {
+423:     return "";
+424:   }
+425: }
+426: 
+427: /** 本地启发式：需求里出现的标识符/文件名命中的文件优先，无命中时保底 main 入口 */
+428: function heuristicSelect(requirement: string, files: Array<{ path: string; bytes: number; signatures: string[] }>): string[] {
+429:   const req = requirement.toLowerCase();
+430:   const scored = files.map((f) => {
+431:     let score = 0;
+432:     const stem = (f.path.split("/").pop() ?? "").replace(/\.[^.]+$/, "").toLowerCase();
+433:     if (stem && stem.length >= 2 && req.includes(stem)) score += 3;
+434:     for (const sig of f.signatures) {
+435:       const m = /([A-Za-z_][A-Za-z0-9_]{3,})/.exec(sig.replace(/^class |^struct |^enum /, ""));
+436:       if (m && req.includes(m[1].toLowerCase())) score += 2;
+437:     }
+438:     return { path: f.path, score };
+439:   });
+440:   const hits = scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score).map((s) => s.path);
+END_DONE

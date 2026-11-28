@@ -1,0 +1,17 @@
+LINE 2094 :: async routeAndSend(requirement: string): Promise<boolean> {
+LINE 2651 :: if (await this.fallbackToApi(text, reason)) return true;
+LINE 2657 :: if (await this.fallbackToApi(text, reason)) return true;
+LINE 2669 :: async fallbackToApi(
+LINE 2728 :: * 与 fallbackToApi 的区别：以 manualApiMode 为闸门，不依赖 apiFallbackEnabled。
+LINE 3167 :: async tryForceCapture(skipValidate = false): Promise<boolean> {
+LINE 3978 :: if (!healed) this.handleInputMissingFinal(p);
+LINE 3982 :: this.handleInputMissingFinal(p);
+LINE 3988 :: handleInputMissingFinal(p: WebAiStatus) {
+LINE 3993 :: void this.fallbackToApi(this.originalRequirement, reason).then((ok) => {
+LINE 4012 :: async refineCode(rawCode: string): Promise<string> {
+LINE 4120 :: async applyCode(code: string) {
+LINE 4688 :: async runVerifyHooks(out: string): Promise<boolean> {
+LINE 4728 :: async probeAndFinish(out: string, probeMs = PROBE_MS) {
+LINE 6173 :: const ok = await this.fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）");
+LINE 6217 :: const ok = await this.fallbackToApi(
+END_DONE

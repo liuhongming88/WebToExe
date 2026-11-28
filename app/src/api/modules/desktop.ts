@@ -58,7 +58,7 @@ export const desktopApi = {
       imagePath: imagePath ?? null,
       question: question ?? null,
     }),
-/** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素；visible=启动屏/弹窗闸门（false 时原生层直接隐藏创建） */
+/** 在右栏矩形内挂载（或切换站点）子 Webview；physical=true 时 x/y/width/height 为窗口客户区**物理像素**；visible=启动屏/弹窗闸门（false 时原生层直接隐藏创建） */
   mountWebChat: (
     siteId: string | undefined,
     x: number,
@@ -67,6 +67,7 @@ export const desktopApi = {
     height: number,
     themeMode?: "dark" | "light" | "kid" | "off",
     visible?: boolean,
+    physical?: boolean,
   ) =>
     invoke<{ ok: boolean; existed: boolean; siteId: string; url: string }>("mount_web_chat", {
       siteId: siteId ?? null,
@@ -76,9 +77,10 @@ export const desktopApi = {
       height,
       themeMode: themeMode ?? null,
       visible: visible ?? null,
+      physical: physical ?? null,
     }),
-/** 仅更新子 Webview 矩形（右栏缩放时调用）；返回回读的**实际**矩形（含位置），用于判断是否真正落地 */
-  setWebChatBounds: (x: number, y: number, width: number, height: number) =>
+/** 仅更新子 Webview 矩形（右栏缩放时调用）；physical=true 时入参为物理像素；返回回读的**实际**矩形（含位置，同口径），用于判断是否真正落地 */
+  setWebChatBounds: (x: number, y: number, width: number, height: number, physical?: boolean) =>
     invoke<{
       ok: boolean;
       mounted: boolean;
@@ -91,6 +93,7 @@ export const desktopApi = {
       y,
       width,
       height,
+      physical: physical ?? null,
     }),
 /** 显示/隐藏子 Webview（打开弹窗或离开工作台时隐藏，页面状态保留） */
   setWebChatVisible: (visible: boolean) =>

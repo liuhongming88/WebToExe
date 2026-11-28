@@ -1,0 +1,112 @@
+3930:       } else if (p.stage === "thinking") {
+3931:         // AI 正在思考/生成：消息已送达，绝不切走，耐心等待
+3932:         this.webGenerating = true;
+3933:         this.sentSeen = true;
+3934:         log.push("WEB", p.message || "网页正在生成回复…", "info");
+3935:       } else if (p.stage === "generating") {
+3936:         // AI 还在生成上一轮：安全锁等待，不注入新需求
+3937:         this.webGenerating = true;
+3938:         log.push("WEB", p.message || "网页仍在生成上一个任务，等待中…", "info");
+3939:       } else if (p.stage === "inject-retry") {
+3940:         // 注入后 500ms 复查为空：说明网页框架把文本抹掉了，桥接正在重塞
+3941:         log.push("WEB", p.message || "网页未接收注入文本，正在重试…", "warn");
+3942:       } else if (p.stage === "inject-realpaste") {
+3943:         // 重塞仍失败：桥接请求 OS 级真实粘贴兜底
+3944:         log.push("WEB", p.message || "网页忽略 JS 注入，正在改用系统级真实粘贴…", "warn");
+3945:       } else if (p.stage === "inject-failed") {
+3946:         // 重试后输入框依然为空：如实报错，绝不当成「已发送」（否则会白等超时再切站）
+3947:         this.lastWebStatus = "inject-failed";
+3948:         log.push("WEB", p.message || "注入失败：网页未接收文本", "err");
+3949:       } else if (p.stage === "bridge-missing") {
+3950:         // 站点导航后桥接脚本丢失：消息根本没送达网页，立刻报错并触发重新注入
+3951:         this.lastWebStatus = "bridge-missing";
+3952:         log.push("WEB", p.message || "网页桥接未注入，消息未送达网页", "err");
+3953:       } else if (p.stage === "input-missing" || p.stage === "send-failed") {
+3954:         // 假失败防线（21:38 真机）：网页回复区已经在出字（+138/+23 字），
+3955:         // 千问/豆包的输入框却没被清空，桥接误报 send-failed；旧逻辑立刻自愈刷新，
+3956:         // 把正在生成的回答整页打断，还重发一遍需求。生成中/刚有新增时一律不信这个信号。
+3957:         if (
+3958:           p.stage === "send-failed" &&
+3959:           (this.webGenerating ||
+3960:             this.sentSeen ||
+3961:             (this.lastTextGrowthAt > 0 && Date.now() - this.lastTextGrowthAt < 8000))
+3962:         ) {
+3963:           log.push("WEB", "网页仍在生成/刚有新内容，忽略发送失败信号，继续托管抓取", "warn");
+3964:           return;
+3965:         }
+3966:         this.lastWebStatus = p.stage; // 区分「找不到输入框」与「文本已注入但发不出」
+3967:         log.push("WEB", p.message || "网页输入框不可用", "err");
+3968:         if (this.mode === "auto") {
+3969:           // 路由顺延过程中：不触发 stop / 自愈 / API 兜底，统一交给循环里的熔断计数器处理，
+3970:           // 避免 stop("failed") 与循环 continue 互相打架造成状态混乱
+3971:           if (this.routing) {
+3972:             return;
+3973:           }
+3974:           // RPA 自愈：每站点每类一次；成功则原地恢复，失败/已试过走原有兜底
+3975:           const key = `${useWebchatStore().currentSite}:input`;
+3976:           if (!this.healTried[key]) {
+3977:             void this.tryHeal("input").then((healed) => {
+3978:               if (!healed) this.handleInputMissingFinal(p);
+3979:             });
+3980:             return;
+3981:           }
+3982:           this.handleInputMissingFinal(p);
+3983:         }
+3984:       }
+3985:     },
+3986: 
+3987:     /** 输入框失效的最终兜底：自愈未果后，API 兜底生成或判定失败 */
+3988:     handleInputMissingFinal(p: WebAiStatus) {
+3989:       const log = useLogStore();
+3990:       // 所有站点都失败且启用兜底：改用 API 直接生成
+3991:       if (this.apiFallbackEnabled && this.originalRequirement && !this.apiFallbackBusy) {
+3992:         const reason = p.message || "网页输入框不可用";
+3993:         void this.fallbackToApi(this.originalRequirement, reason).then((ok) => {
+3994:           if (!ok) this.stop("failed", `${reason}；API 兜底未成功，请人工接管`);
+3995:         });
+3996:         return;
+3997:       }
+3998:       this.stop("failed", p.message || "网页输入框不可用，请人工接管");
+3999:     },
+4000: 
+4001:     /**
+4002:      * ?? 主脑缝合（Draft & Refine）：把网页抓取到的碎片化代码（含 markdown 标记、未做任何前端
+4003:      * 截断校验）交给后端 `refine_code` 缝合，补全截断/未闭合的标签与大括号后返回可编译代码。
+4004:      *
+4005:      * 后端 `orchestrator::code_needs_refine` 先做完整性体检：代码已完整 → refined=false 原码直通
+4006:      * （不浪费一次 API 调用）；确实截断才调模型缝合（refined=true）。
+4007:      * 这是「抓取 → 写盘 → 编译」链路的固定前置步骤：每次抓取都先体检/缝合再落盘。
+4008:      * 缝合通道失败（API 兜底未启用 / 网关未就绪 / 模型异常）时回退用原始抓取代码，绝不丢结果——
+4009:      * 宁可让编译器报错走原报错打回流程，也不让抓取成果付诸东流。
+4010:      * @returns 待落盘编译的代码；输入为空时原样返回空串（调用方据此跳过编译）
+4011:      */
+4012:     async refineCode(rawCode: string): Promise<string> {
+4013:       const log = useLogStore();
+4014:       const raw = String(rawCode ?? "").trim();
+4015:       if (!raw) return raw;
+4016:       // 结构已闭合：不送缝合，直接编译。缝合是「补全截断」的兜底，不是每轮的必经步骤；
+4017:       // 完整代码送进去只会在本地网关排队 90s，然后把本来就好的代码退回来。
+4018:       if (looksStructurallyClosed(raw)) {
+4019:         log.push("AGENT", "[主脑] 结构自检通过（括号/标签已闭合），跳过缝合直接编译", "ok");
+4020:         return raw;
+4021:       }
+4022:       // 失败降级：免费额度已用尽且用户未授权付费渠道时，平台不再发起缝合调用。
+4023:       // 缝合只会再撞一次 429、白等一轮；直接用原始代码进编译，把真实报错交给网页 AI。
+4024:       const usage = useUsageStore();
+4025:       usage.ensureDay();
+4026:       if (usage.exhausted && !usage.allowPaidChannels) {
+4027:         log.push(
+4028:           "AGENT",
+4029:           "[主脑] 免费额度已用尽且未授权付费渠道：跳过缝合，直接用原始代码编译（保留真实报错）",
+4030:           "warn",
+4031:         );
+4032:         this.status = "免费额度已用尽：跳过缝合，直接编译原始代码";
+4033:         return raw;
+4034:       }
+4035:       log.push("AGENT", "[主脑] 正在接管网页碎片代码，进行 API 极速缝合…", "warn");
+4036:       this.status = "主脑正在缝合网页碎片代码（补全截断/未闭合标签）…";
+4037:       try {
+4038:         // 真机 11-19 04:39 现场：缝合通道在「正在缝合…」处挂了 2 分钟没有任何下文
+4039:         // （后端 45s 网关超时后会降级免费池，免费池再挂就等于无限等）。前端必须有闸门：
+4040:         // 超时就回退原始抓取代码，让编译器报错走原打回流程，绝不把整个任务停在一条日志上。
+END_DONE

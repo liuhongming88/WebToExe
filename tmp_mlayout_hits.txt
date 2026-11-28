@@ -1,0 +1,50 @@
+LINE 18 :: import KidHome from "../kid/KidHome.vue";
+LINE 19 :: import DevTerminal from "../dev/DevTerminal.vue";
+LINE 90 :: const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+LINE 111 :: if (!mode.isBuild) mode.setMode("build");
+LINE 112 :: if (!dev.enabled) dev.setEnabled(true);
+LINE 116 :: * 供 DevTerminal 的福利图标（emit open-welfare）与设置页跨路由请求（consume 标志）复用。
+LINE 121 :: const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+LINE 131 :: const from = origin || (kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式");
+LINE 143 :: const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+LINE 184 :: const runtimeIconMode = computed<"kid" | "pro" | "dev">(() =>
+LINE 185 :: kid.enabled ? "kid" : dev.enabled ? "dev" : "pro",
+LINE 188 :: runtimeIconMode,
+LINE 573 :: if (dev.enabled) return "开发者 · API 直连";
+LINE 583 :: if (dev.enabled) return "??";
+LINE 592 :: if (dev.enabled) {
+LINE 620 :: mode.isBuild && layout.brainPanelMode === 0 ? 1 : layout.brainPanelMode,
+LINE 624 :: if (mode.isBuild) return {};
+LINE 749 :: if (webchat.mounted && !dev.enabled) {
+LINE 1031 :: /** 开发者终端「＋ → 新建项目」请求（DevTerminal 用 CustomEvent 交给持面板的 MainLayout） */
+LINE 1124 :: if (!dev.enabled) return undefined;
+LINE 1135 :: () => kid.enabled,
+LINE 1139 :: if (dev.enabled) dev.setEnabled(false);
+LINE 1155 :: if (!dev.enabled) {
+LINE 1171 :: () => dev.enabled,
+LINE 1178 :: if (!kid.enabled) {
+LINE 1204 :: () => mode.isBuild,
+LINE 1211 :: if (kid.enabled || dev.enabled) return; // 这两个模式的 watch 接管显示
+LINE 1228 :: () => dev.enabled,
+LINE 1230 :: if (!on && mode.isBuild) mode.setMode("chat");
+LINE 1246 :: () => [theme.isDark, kid.enabled, dev.enabled, webchat.mounted] as const,
+LINE 1254 :: () => [dev.enabled, webchat.mounted] as const,
+LINE 1308 :: // 开发者终端「＋ → 新建项目」跨组件请求：DevTerminal 只 dispatch，这里统一开面板
+LINE 1369 :: () => [dev.enabled, kid.enabled, mode.mode] as const,
+LINE 1396 :: <template>
+LINE 1420 :: <TabBar v-if="!kid.enabled" />
+LINE 1423 :: <nav v-if="!kid.enabled" class="rail" :class="{ collapsed: railCollapsed }" :style="{ width: railW + 'px' }">
+LINE 1500 :: v-if="!kid.enabled"
+LINE 1508 :: <div class="main-content" :class="{ 'kid-mode': kid.enabled }">
+LINE 1518 :: <section v-if="kid.enabled" class="kid-center">
+LINE 1519 :: <KidHome @open-welfare="openTokenFromKid" />
+LINE 1523 :: <section v-else-if="dev.enabled" class="dev-center">
+LINE 1526 :: <DevTerminal @open-hub="openHubFromDev" />
+LINE 1528 :: <div v-show="!kid.enabled && !dev.enabled && mode.isChat" class="center-web">
+LINE 1533 :: v-show="!kid.enabled && !dev.enabled"
+LINE 1541 :: 'brain-fill': mode.isBuild,
+LINE 1562 :: v-if="layout.consoleOpen || mode.isBuild"
+LINE 1688 :: <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge">
+LINE 1710 :: v-if="!kid.enabled"
+LINE 1770 :: :class="{ 'arc-dev': dev.enabled }"
+END_DONE

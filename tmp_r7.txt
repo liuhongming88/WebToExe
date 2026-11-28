@@ -1,0 +1,80 @@
+6460:       this.status = "待命：在中间网页提问即可开始";
+6461:       this.countdown = 0;
+6462:     },
+6463: 
+6464:     stopTimers() {
+6465:       if (this.timer) {
+6466:         clearTimeout(this.timer);
+6467:         this.timer = null;
+6468:       }
+6469:       if (this.ticker) {
+6470:         clearInterval(this.ticker);
+6471:         this.ticker = null;
+6472:       }
+6473:       if (this.transientTimer !== null) {
+6474:         clearTimeout(this.transientTimer);
+6475:         this.transientTimer = null;
+6476:       }
+6477:     },
+6478: 
+6479:     stop(phase: AgentPhase, status: string) {
+6480:       this.stopTimers();
+6481:       // 瞬态失败自愈：超时/断流/派发失败/格式误判绝不直接中止并退回手动，
+6482:       // 保留自动托管并自动重试（最多 2 次），把控制权强制拉回流水线。
+6483:       if (
+6484:         phase === "failed" &&
+6485:         this.originalRequirement &&
+6486:         this.transientRetries < 2 &&
+6487:         isTransientFailure(status)
+6488:       ) {
+6489:         this.transientRetries += 1;
+6490:         const n = this.transientRetries;
+6491:         this.phase = "waiting";
+6492:         this.countdown = 0;
+6493:         this.status = `? ${status}；正在自动重试（${n}/2）…`;
+6494:         useLogStore().push("AGENT", `[WARN] ${status}，正在自动重试（${n}/2）…`, "warn");
+6495:         useOrchestratorStore().note("repairing");
+6496:         this.transientTimer = window.setTimeout(() => {
+6497:           this.transientTimer = null;
+6498:           // routeAndSend 的防重入看 mode：先复位再重发，重试期间会重新 arm 回 auto
+6499:           this.mode = "manual";
+6500:           void this.routeAndSend(this.originalRequirement);
+6501:         }, 2500);
+6502:         return;
+6503:       }
+6504:       this.mode = "manual";
+6505:       // 只有「任务成功」或「用户主动取消」才算本轮托管真正结束；
+6506:       // failed 只是当前轮失败，网页可能仍在生成代码，抓到后仍要恢复托管并编译。
+6507:       if (phase === "success" || phase === "paused") this.autoRunArmed = false;
+6508:       this.phase = phase;
+6509:       this.countdown = 0;
+6510:       this.status = status;
+6511:       // 自进化评估：任务失败且本轮用过自进化修复 → 记一败。失败即丢弃反思上下文，
+6512:       // 避免陈旧 selfEvoCtx 污染下一轮成功（顺带修掉潜在陈旧上下文误触发自进化）。
+6513:       if (phase === "failed" && this.selfEvoCtx) {
+6514:         this.selfEvoCtx = null;
+6515:         useEvoMetricsStore().noteLoss();
+6516:       }
+6517:       // 总控徽标同步：成功 / 中止 / 暂停 由执行智能体回报给 Orchestrator
+6518:       const orch = useOrchestratorStore();
+6519:       if (phase === "success") orch.note("done");
+6520:       else if (phase === "failed") orch.note("aborted");
+6521:       else if (phase === "paused") orch.note("idle");
+6522:       // 构建彻底失败（含队列熔断）：弹系统通知提醒用户回来看日志
+6523:       if (phase === "failed") {
+6524:         void notifyBuildResult(false, 0);
+6525:       }
+6526:       // 队列中某个任务彻底失败：停止并清空队列，避免错误连环扩散
+6527:       if (phase === "failed" && this.queue.length > 0) {
+6528:         useLogStore().push(
+6529:           "QUEUE",
+6530:           `当前任务失败，队列已停止（剩余 ${this.queue.length} 个任务已清空）`,
+6531:           "err",
+6532:         );
+6533:         this.clearQueue();
+6534:       }
+6535:     },
+6536:   },
+6537: });
+6538: 
+END_DONE

@@ -262,14 +262,33 @@ const disasmResult = ref<{ text: string; svg: string; img: string } | null>(null
 /** 拆解进行中（按钮置灰 + 页面提示，避免孩子以为没反应反复点） */
 const disasmBusy = ref(false);
 
-/** 从模型回复里抽出第一段完整 SVG（并清掉脚本/外链，防注入） */
-function pickSvg(text: string): string {
-  const m = text.match(/<svg[\s\S]*?<\/svg>/i);
-  if (!m) return "";
-  return m[0]
+/** 清掉脚本/外链/事件属性，防注入 */
+function sanitizeSvg(svg: string): string {
+  return svg
     .replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
     .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*')/gi, "");
+}
+
+/** 从模型回复里抽出第一段 SVG（并清掉脚本/外链，防注入）。
+ *  模型常被截断导致没有 </svg>：此时取到最后一个完整 '>' 截掉半截标签，补 </svg> 自闭合，
+ *  保证"半张图"也能渲染成画面，而不是把源码当文字甩给孩子。 */
+function pickSvg(text: string): string {
+  const complete = text.match(/<svg[\s\S]*?<\/svg>/i);
+  if (complete) return sanitizeSvg(complete[0]);
+  const partial = text.match(/<svg\b[\s\S]*$/i);
+  if (!partial) return "";
+  const cut = partial[0].lastIndexOf(">");
+  if (cut < 0) return "";
+  return sanitizeSvg(partial[0].slice(0, cut + 1) + "</svg>");
+}
+
+/** 正文去掉 SVG 源码（含被截断的半截 SVG），只留给孩子看的说明文字 */
+function stripSvg(text: string): string {
+  return text
+    .replace(/<svg[\s\S]*?<\/svg>/gi, "")
+    .replace(/<svg\b[\s\S]*$/gi, "")
+    .trim();
 }
 
 /** 🧩 识图主流程：本地照片 → 直连识图模型（API 通道，不进网页 AI） */

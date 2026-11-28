@@ -889,6 +889,71 @@ fn apply_web_chat_bounds(
     height: f64,
     scale: f64,
 ) -> Result<(f64, f64, f64, f64), AppError> {
+    apply_web_chat_bounds_unit(web, x, y, width, height, scale, false)
+}
+
+/// 同 `apply_web_chat_bounds`，但可指定入参口径。
+///
+/// `physical = true`：入参是**窗口客户区物理像素**（前端用 `devicePixelRatio` 自己乘出来的），
+/// 这里直接 `PhysicalPosition/PhysicalSize` 下发，**完全绕开** tauri 的逻辑→物理 DPI 换算。
+/// 这是「网页不随窗口自适应」的根治手段：CSS zoom + 系统 DPI 两层换算只要有一层对不上，
+/// 矩形就会大一圈（压住左右两栏）或小一圈（右侧留黑边）；前端已经把 zoom 除回、
+/// 并把 CSS 像素乘成物理像素，Rust 侧再做一次换算只会二次失真。
+fn apply_web_chat_bounds_unit(
+    web: &tauri::Webview,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+    physical: bool,
+) -> Result<(f64, f64, f64, f64), AppError> {
+    if physical {
+        let px = x.round() as i32;
+        let py = y.round() as i32;
+        let pw = width.round().max(1.0) as u32;
+        let ph = height.round().max(1.0) as u32;
+        web.set_position(tauri::PhysicalPosition::new(px, py))
+            .map_err(tauri_err)?;
+        web.set_size(tauri::PhysicalSize::new(pw, ph))
+            .map_err(tauri_err)?;
+        // 回读真实落地值（WebView2 的重写在原生侧是异步的，第一次可能仍是旧值，
+        // 这里给一次 12ms 补偿再读）：前端拿它跟 DOM 期望值比对，才能真正发现偏位。
+        let mut tried = 0;
+        loop {
+            let got_p = web.position().ok();
+            let got_s = web.size().ok();
+            let ok = match (got_p, got_s) {
+                (Some(p), Some(s)) => {
+                    (p.x - px).abs() <= 2
+                        && (p.y - py).abs() <= 2
+                        && s.width.abs_diff(pw) <= 2
+                        && s.height.abs_diff(ph) <= 2
+                }
+                _ => true, // 读不到就不判死，避免误报
+            };
+            if ok || tried >= 1 {
+                if !ok {
+                    eprintln!(
+                        "[WebToExeLhm] 子 Webview 物理矩形未生效：期望 ({px},{py}) {pw}×{ph}，读回 {:?} {:?}",
+                        got_p, got_s
+                    );
+                }
+                return Ok(match (got_p, got_s) {
+                    (Some(p), Some(s)) => (
+                        p.x as f64,
+                        p.y as f64,
+                        s.width as f64,
+                        s.height as f64,
+                    ),
+                    _ => (x, y, width, height),
+                });
+            }
+            tried += 1;
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+    }
+
     web.set_position(tauri::LogicalPosition::new(x, y))
         .map_err(tauri_err)?;
     web.set_size(tauri::LogicalSize::new(width, height))
@@ -930,7 +995,18 @@ fn apply_web_chat_bounds(
     // 🔑 不再调用 `SetParentWindow`：WebView2 内容宿主保持在 wry 的 WRY_WEBVIEW
     // （WS_CHILD）容器内，wry 的 set_position/set_size 直接作用于容器，坐标基准稳定；
     // 最小化时 WS_CHILD 子窗由系统自动隐藏，`web.hide()` 也能命中真正的宿主。
-    Ok((x, y, width, height))
+    //
+    // 回读值按**逻辑像素**折回（与入参同口径），让前端能拿它跟 DOM 矩形比；
+    // 之前这里直接回传入参（恒等），前端自检永远看不出「原生层其实没落地」。
+    Ok(match (web.position().ok(), web.size().ok()) {
+        (Some(p), Some(s)) if scale > 0.0 => (
+            p.x as f64 / scale,
+            p.y as f64 / scale,
+            s.width as f64 / scale,
+            s.height as f64 / scale,
+        ),
+        _ => (x, y, width, height),
+    })
 }
 
 /// mount_web_chat({ siteId?, x, y, width, height, themeMode? }) -> { ok, existed, siteId, url }
@@ -954,10 +1030,13 @@ pub async fn mount_web_chat(
     // 初始可见性：启动屏（开机动画）未播完时前端传 false，
     // 原生子 Webview 直接隐藏创建，绝不盖住 HTML 上的动画；缺省视为可见。
     visible: Option<bool>,
+    // true = x/y/width/height 为窗口客户区物理像素（前端已乘 devicePixelRatio）
+    physical: Option<bool>,
 ) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
     check_bounds(x, y, width, height)?;
+    let physical_px = physical.unwrap_or(false);
     let site = state.adapters.resolve(site_id.as_deref())?;
     let theme_mode = normalize_theme_mode(theme_mode.as_deref());
     // 千问等站点的桥接兜底注入要 2.5s 以上，而前端 push 的轮询窗口早就结束了：
@@ -1001,7 +1080,7 @@ pub async fn mount_web_chat(
         // 尺寸同步失败（渲染进程刚重启 / Webview 尚未就绪 / DPI 换算瞬时态）不是致命错误：
         // 网页仍要照常显示，尺寸随后由前端 scheduleBounds(300) 补发一次即可。
         // 直接 ? 抛出去会让前端弹「内部错误，请查看日志」红字，其实网页本身是好的。
-        if let Err(e) = apply_web_chat_bounds(&web, x, y, width, height, scale) {
+        if let Err(e) = apply_web_chat_bounds_unit(&web, x, y, width, height, scale, physical_px) {
             eprintln!("[WebToExeLhm] 子 Webview 尺寸同步暂未生效（忽略，稍后由前端补发）：{e}");
         }
         if !same_site {
@@ -1086,8 +1165,22 @@ pub async fn mount_web_chat(
         .data_directory(webchat_data_dir);
         match window.add_child(
             builder,
-            tauri::LogicalPosition::new(x, y),
-            tauri::LogicalSize::new(width, height),
+            if physical_px {
+                tauri::Position::Physical(tauri::PhysicalPosition::new(
+                    x.round() as i32,
+                    y.round() as i32,
+                ))
+            } else {
+                tauri::Position::Logical(tauri::LogicalPosition::new(x, y))
+            },
+            if physical_px {
+                tauri::Size::Physical(tauri::PhysicalSize::new(
+                    width.round().max(1.0) as u32,
+                    height.round().max(1.0) as u32,
+                ))
+            } else {
+                tauri::Size::Logical(tauri::LogicalSize::new(width, height))
+            },
         ) {
             Ok(_) => {
                 last_err = None;
@@ -1156,6 +1249,8 @@ pub async fn set_web_chat_bounds(
     y: f64,
     width: f64,
     height: f64,
+    // true = x/y/width/height 是窗口客户区物理像素（前端已乘 devicePixelRatio）
+    physical: Option<bool>,
 ) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
@@ -1167,8 +1262,15 @@ pub async fn set_web_chat_bounds(
         .get_window("main")
         .and_then(|w| w.scale_factor().ok())
         .unwrap_or(1.0);
-    let (applied_x, applied_y, applied_w, applied_h) =
-        apply_web_chat_bounds(&web, x, y, width, height, scale)?;
+    let (applied_x, applied_y, applied_w, applied_h) = apply_web_chat_bounds_unit(
+        &web,
+        x,
+        y,
+        width,
+        height,
+        scale,
+        physical.unwrap_or(false),
+    )?;
     Ok(serde_json::json!({
         "ok": true,
         "mounted": true,

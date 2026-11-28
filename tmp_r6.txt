@@ -1,0 +1,142 @@
+560:   },
+561: );
+562: 
+563: /** 忙碌中：路由 / 生成 / 编译 / 测试任意阶段都算 */
+564: const busy = computed(
+565:   () =>
+566:     sending.value ||
+567:     agent.routing ||
+568:     agent.extracting ||
+569:     build.busy ||
+570:     agent.phase === "waiting" ||
+571:     agent.phase === "compiling" ||
+572:     agent.phase === "testing",
+573: );
+574: /** 修复中：AI 写错字了正在重写（冷却回传阶段） */
+575: const repairing = computed(
+576:   () => agent.squashing || agent.phase === "cooldown",
+577: );
+578: 
+579: /** 抬头这句话随状态切换：没做完 → 引导许愿；做完了 → 引导去游戏大厅 */
+580: const askText = computed(() =>
+581:   agent.phase === "success" || build.stage === "done"
+582:     ? "游戏做好啦！快去下面的游戏大厅点开玩吧！"
+583:     : "今天你有什么奇思妙想和愿望需要我帮你实现呀？",
+584: );
+585: 
+586: const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !repairing.value);
+587: 
+588: /** ?? 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针）。
+589:  *  已选照片时走「图片 + 文字」多模态链路（sendWebImage 注入网页附件框并自动发送）；
+590:  *  纯文字则走 orchestrator 常规派发。 */
+591: async function dispatch() {
+592:   if (!canSend.value) return;
+593:   // 复合任务闸门：一句话里好几件事 / 要分析、写报告、改项目 → 儿童模式只告知，不执行
+594:   const notice = kidCompoundNotice(draft.value);
+595:   if (notice) {
+596:     failed.value = false;
+597:     noticeText.value = notice;
+598:     toast.push("这是复合任务，儿童模式做不了哦～", 5000);
+599:     return;
+600:   }
+601:   noticeText.value = "";
+602:   playMagicSfx();
+603:   // 游戏要有个家：没有目录时平台自动建一个，不再弹系统对话框
+604:   if (!project.root) {
+605:     const ok = await project.ensureAuto(draft.value.trim());
+606:     if (!ok) {
+607:       toast.push("项目目录创建失败，请家长点左侧「切换项目」手动选一下哦~");
+608:       return;
+609:     }
+610:   }
+611:   const text = draft.value.trim();
+612:   lastTry.value = text;
+613:   failed.value = false;
+614:   sending.value = true;
+615:   try {
+616:     // ??? 有照片：直接用识图 API 看（不再注入网页 AI —— 网页那边在跑代码任务，会串台）
+617:     if (pendingImage.value) {
+618:       const img = pendingImage.value;
+619:       pendingImage.value = null;
+620:       draft.value = "";
+621:       await startVision(img, text || PHOTO_PROMPT);
+622:       return;
+623:     }
+624:     // ?? 儿童模式只走 API：主通道轮询环（自有 API 优先）→ 全部不通才落内置免费池。
+625:     // 绝不去网页 AI 绕：那个站点现在只剩聊天，抓不到代码，孩子只会干等 5 分钟看到一句残话。
+626:     const ok = await agent.fallbackToApi(text, "儿童模式：API 通道直出游戏", {
+627:       force: true,
+628:       language: "html",
+629:     });
+630:     if (ok) {
+631:       draft.value = "";
+632:       return;
+633:     }
+634:     // 明确告诉孩子/家长没做成，不再静默转网页
+635:     failed.value = true;
+636:     toast.push(
+637:       "这次没做出来：所有通道都试过了。点「再试一次」，或让家长到设置里换一条能写代码的模型～",
+638:       6000,
+639:     );
+640:   } finally {
+641:     sending.value = false;
+642:   }
+643: }
+644: 
+645: 
+646: 
+647: /** ? 开始玩：先真正启动 dist/ 下的 exe，成功后再最小化主窗口把屏幕让给游戏 */
+648: const launching = ref("");
+649: async function play(a: Artifact) {
+650:   const root = a.root ?? project.root;
+651:   if (!root || launching.value) return;
+652:   playMagicSfx();
+653:   launching.value = a.path;
+654:   try {
+655:     await api.runArtifact(root, a.path);
+656:     try {
+657:       await getCurrentWindow().minimize();
+658:     } catch {
+659:       // 极少数环境不允许最小化：不影响游戏启动
+660:     }
+661:   } catch (e) {
+662:     // 启动失败要给孩子看得见的反馈，而不是「点了没反应」
+663:     toast.push("哎呀，这个游戏没打开，请再点一下试试～", 3000);
+664:     console.warn("启动游戏失败", errMsg(e));
+665:   } finally {
+666:     launching.value = "";
+667:   }
+668: }
+669: 
+670: /** ?? 打开：在系统文件管理器中定位并选中产物（「打开」按钮） */
+671: async function reveal(a: Artifact) {
+672:   const root = a.root ?? project.root;
+673:   if (!root) return;
+674:   playMagicSfx();
+675:   try {
+676:     await api.revealArtifact(root, a.path);
+677:   } catch (e) {
+678:     // 定位失败也给孩子看得见的反馈（多数情况是产物被挪走/已删）
+679:     toast.push("没找到这个游戏的位置，请家长看看～", 3000);
+680:     console.warn("打开产物位置失败", errMsg(e));
+681:   }
+682: }
+683: 
+684: /** ?? 删除：删掉 dist/ 下的产物并刷新列表（先过删除确认，见 confirmDel） */
+685: const deleting = ref("");
+686: async function remove(a: Artifact) {
+687:   const root = a.root ?? project.root;
+688:   if (!root || deleting.value) return;
+689:   playMagicSfx();
+690:   deleting.value = a.path;
+691:   try {
+692:     await api.deleteArtifact(root, a.path);
+693:     toast.push("和它说再见啦～", 2500);
+694:     void refreshArtifacts();
+695:   } catch (e) {
+696:     toast.push("没删掉，再试一次吧～", 3000);
+697:     console.warn("删除产物失败", errMsg(e));
+698:   } finally {
+699:     deleting.value = "";
+700:   }
+END_DONE

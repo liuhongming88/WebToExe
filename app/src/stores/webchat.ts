@@ -102,6 +102,36 @@ let panelAnimating = false;
 /** 右栏宽度过渡时长（MainLayout 里 .right 是 220ms，这里留 20ms 余量等布局真正落位） */
 const PANEL_ANIM_MS = 240;
 
+/**
+ * 界面 DPI 缩放比（100% = 1）。
+ *
+ * 🔑 子 Webview 是**物理像素**的原生层，而 `getBoundingClientRect` 给的是 CSS 逻辑像素。
+ * 中间隔着「CSS zoom + 系统 DPI 换算」两层，只要有一层没对齐，矩形就会大一圈或小一圈，
+ * 表现就是网页右侧/底部被裁、或者反过来压住左右两栏。所以这里不再让 Rust 猜：
+ * 前端自己乘出**物理像素**下发，Rust 只做 `PhysicalPosition/PhysicalSize` 的直给。
+ */
+function dpr(): number {
+  const v = typeof window !== "undefined" ? window.devicePixelRatio : 1;
+  return Number.isFinite(v) && v > 1e-6 ? v : 1;
+}
+
+/** CSS 矩形（未缩放）→ 窗口客户区物理像素矩形；超出窗口的部分一律裁掉 */
+function toPhysical(r: Rect): Rect {
+  const s = dpr();
+  const cw = Math.round(window.innerWidth * s);
+  const ch = Math.round(window.innerHeight * s);
+  const x = Math.round(r.x * s);
+  const y = Math.round(r.y * s);
+  const maxW = Math.max(1, cw - x);
+  const maxH = Math.max(1, ch - y);
+  return {
+    x,
+    y,
+    width: Math.min(Math.round(r.width * s), maxW),
+    height: Math.min(Math.round(r.height * s), maxH),
+  };
+}
+
 /** 两个矩形是否一致（1px 容差，消除亚像素抖动） */
 function sameRect(a: Rect, b: Rect): boolean {
   return (
@@ -532,6 +562,12 @@ export const useWebchatStore = defineStore("webchat", {
       };
     },
 
+    /** 右栏在窗口客户区的**物理像素**矩形（下发给原生层的唯一口径） */
+    physicalRect(): Rect | null {
+      const r = this.rect();
+      return r ? toPhysical(r) : null;
+    },
+
     /**
      * 折叠态下的兜底矩形。
      * 右栏折叠后 host 尺寸归零，rect() 会返回 null；但 Webview 仍必须挂载
@@ -555,7 +591,7 @@ export const useWebchatStore = defineStore("webchat", {
     },
 
     /**
-     * 挂载前等待一个「可靠的右栏矩形」。
+     * 挂载前等待一个「可靠的右栏矩形」（**物理像素**，原生层直给口径）。
      * 布局未就绪时（rect 与 fallbackRect 都返回 null）按 120ms 轮询，最多等 timeoutMs；
      * 等不到就放弃本次挂载，交给外层退避重试——宁可不挂，也不要把网页丢到左上角。
      */
@@ -563,7 +599,7 @@ export const useWebchatStore = defineStore("webchat", {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         const r = this.rect() ?? this.fallbackRect();
-        if (r) return r;
+        if (r) return toPhysical(r);
         if (Date.now() >= deadline) return null;
         await new Promise((res) => setTimeout(res, 120));
       }
@@ -652,11 +688,11 @@ export const useWebchatStore = defineStore("webchat", {
         // 保留当前宽高、只做平移（-10000,-10000），不再缩小成 320×200：
         // 否则恢复时 HWND 要从 320×200 放大回真实尺寸，WebView2 重定位会闪白。
         await api.setWebChatVisible(false);
-        const r = this.rect();
+        const r = this.physicalRect();
         if (r) {
-          await api.setWebChatBounds(-10000, -10000, r.width, r.height);
+          await api.setWebChatBounds(-10000, -10000, r.width, r.height, true);
         } else {
-          await api.setWebChatBounds(-10000, -10000, 320, 200);
+          await api.setWebChatBounds(-10000, -10000, 320, 200, true);
         }
         lastSent = null; // 位置已改：自检缓存失效，恢复时重新下发
       } catch (e) {
@@ -745,14 +781,16 @@ export const useWebchatStore = defineStore("webchat", {
             r.height,
             this.themeModeForMount(),
             this.gateVisible,
+            true,
           );
           this.mounted = true;
           lastSent = null;
           lastApplied = null;
           // 落盘诊断：把挂载时用的矩形记下来，出「偏位」问题时可直接比对
+          // 同时记下 DPI / CSS 视口：矩形错位 90% 是这两者与物理像素没对齐
           useLogStore().push(
             "WEB",
-            `[网页挂载] 目标矩形 (${r.x},${r.y}) ${r.width}×${r.height}`,
+            `[网页挂载] 目标矩形(物理) (${r.x},${r.y}) ${r.width}×${r.height} · dpr=${dpr()} · CSS视口 ${window.innerWidth}×${window.innerHeight}`,
             "info",
           );
           await this.applyVisibility();
@@ -796,7 +834,16 @@ export const useWebchatStore = defineStore("webchat", {
       const r = await this.waitMountRect();
       if (!host || !r) return null;
       try {
-        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.themeModeForMount(), this.gateVisible);
+        await api.mountWebChat(
+          siteId,
+          r.x,
+          r.y,
+          r.width,
+          r.height,
+          this.themeModeForMount(),
+          this.gateVisible,
+          true,
+        );
         this.mounted = true;
         lastSent = null;
         await this.applyVisibility();
@@ -820,13 +867,13 @@ export const useWebchatStore = defineStore("webchat", {
       // 折叠态/展开过渡期原生层不可见或布局未定型：此时下发的都是中间值，
       // 每次 setWebChatBounds 都会让 Webview 重排一次，正是展开卡顿的来源。
       if (!force && (!this.shouldShow || panelAnimating)) return;
-      const r = this.rect();
+      const r = this.physicalRect();
       if (!r || !this.mounted) return;
       // 与上次下发的矩形一致就跳过（自检轮询每 1.2s 一次，避免无谓 IPC）
       if (!force && lastSent && sameRect(lastSent, r)) return;
       lastSent = r;
       try {
-        const res = await api.setWebChatBounds(r.x, r.y, r.width, r.height);
+        const res = await api.setWebChatBounds(r.x, r.y, r.width, r.height, true);
         if (!res.mounted) return;
         // Rust 侧回读**位置 + 尺寸**：任一维对不上都说明原生层没落到 DOM 的位置上
         // （SetParentWindow 重定基 / 高 DPI 尺寸未生效），清空缓存让自检继续补发
@@ -872,7 +919,7 @@ export const useWebchatStore = defineStore("webchat", {
      *  DOM 没变化，只比 lastSent 永远修不回来。 */
     selfCheckBounds() {
       if (!this.mounted || !host || !this.shouldShow) return;
-      const r = this.rect();
+      const r = this.physicalRect();
       if (!r) return;
       if (!lastSent || !sameRect(lastSent, r) || !lastApplied || !sameRect(lastApplied, r)) {
         void this.updateBounds(true);

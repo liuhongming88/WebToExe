@@ -1,0 +1,78 @@
+LINE 976 :: tryAcquireMain(tabId: string): boolean {
+LINE 985 :: releaseMain(tabId: string): void {
+LINE 991 :: wakePlugin(pluginId: string, name?: string): void {
+LINE 998 :: clearWokenPlugins(): void {
+LINE 1002 :: async bind(): Promise<void> {
+LINE 1039 :: async onUserPrompt(p: WebAiUserPrompt) {
+LINE 1154 :: async syncWebTakeover(): Promise<void> {
+LINE 1167 :: async onWebSubmitIntent(p: WebAiUserSubmit) {
+LINE 1307 :: async clarifyGate(text: string): Promise<string | null> {
+LINE 1470 :: async persistIntentLedger(
+LINE 1501 :: async onRealPaste(p: WebAiRealPaste) {
+LINE 1520 :: async onRealEnterRequest(p: WebAiRealEnter) {
+LINE 1569 :: async prepare(): Promise<boolean> {
+LINE 1598 :: async syncProductName(requirement: string): Promise<void> {
+LINE 1621 :: async begin() {
+LINE 1658 :: async arm(status: string, note: string) {
+LINE 1722 :: guardWebRequest(): boolean {
+LINE 1738 :: async ensureFreshChat(): Promise<void> {
+LINE 1754 :: async confirmCaptcha(): Promise<void> {
+LINE 1772 :: async tryAutoSolveCaptcha(): Promise<void> {
+LINE 1801 :: async solveCaptchaSlider(geom: SliderGeom): Promise<void> {
+LINE 1842 :: async tryCopyFallback(): Promise<void> {
+LINE 1866 :: async collectCopyBlock(ev: { index: number; total: number; code: string; hasBtn: boolean }): Promise<void> {
+LINE 1892 :: finishCopyFallback(reason: string): void {
+LINE 1932 :: async routeSkill(requirement: string, modelAssist = true): Promise<string | null> {
+LINE 2094 :: async routeAndSend(requirement: string): Promise<boolean> {
+LINE 2669 :: async fallbackToApi(
+LINE 2730 :: async manualApiGenerate(requirement: string): Promise<boolean> {
+LINE 2777 :: async rescueWithTools(detail: string, currentCode: string): Promise<boolean> {
+LINE 2934 :: async trySelfRepairOnAcceptance(detail: string): Promise<boolean> {
+LINE 2961 :: async rescueWithApi(detail: string): Promise<boolean> {
+LINE 3087 :: async flattenCode(code: string): Promise<string | null> {
+LINE 3132 :: async waitSent(timeoutMs = 30000): Promise<boolean> {
+LINE 3167 :: async tryForceCapture(skipValidate = false): Promise<boolean> {
+LINE 3188 :: async recordStat(
+LINE 3202 :: async waitWebReady(timeoutMs = 12000): Promise<boolean> {
+LINE 3216 :: async stopWebCapture(): Promise<void> {
+LINE 3545 :: partialResumeBlock(): string {
+LINE 3565 :: async waitBuildIdle(ms = 3000): Promise<boolean> {
+LINE 4012 :: async refineCode(rawCode: string): Promise<string> {
+LINE 4072 :: async runFirstGenRoundtable(code: string): Promise<void> {
+LINE 4120 :: async applyCode(code: string) {
+LINE 4283 :: async recompileWithLanguage(language: CodeLanguage): Promise<void> {
+LINE 4326 :: scanForbiddenEnv(code: string): string | null {
+LINE 4335 :: async rejectToWeb(prompt: string, label: string, force = false): Promise<boolean> {
+LINE 4393 :: async interceptForbiddenEnv(code: string, lib: string): Promise<boolean> {
+LINE 4416 :: async onWriteRejected(code: string, msg: string): Promise<void> {
+LINE 4456 :: async forceRewrite(reason: string): Promise<void> {
+LINE 4467 :: async onRejectEvent(p: WebAiReject) {
+LINE 4660 :: async proceedAfterBuild(out: string) {
+LINE 4688 :: async runVerifyHooks(out: string): Promise<boolean> {
+LINE 4728 :: async probeAndFinish(out: string, probeMs = PROBE_MS) {
+LINE 4845 :: async runLogicTests(out: string): Promise<"pass" | "skip" | string> {
+LINE 4971 :: async selfReflect(ctx: { req: string; error: string; fixSummary: string }): Promise<void> {
+LINE 5007 :: async selfReflectSummary(ctx: { req: string; error: string; fixSummary: string }): Promise<string> {
+LINE 5038 :: async autoAssembleCombo(): Promise<void> {
+LINE 5086 :: async autoFetchSkill(detail: string, requirement: string): Promise<boolean> {
+LINE 5136 :: async onBuildFailure(stage: BuildStage, detailOverride?: string) {
+LINE 5417 :: async reviewWith(detail: string): Promise<string> {
+LINE 5561 :: async logSnapshots(): Promise<void> {
+LINE 5583 :: async rollbackTo(round: number): Promise<boolean> {
+LINE 5640 :: async preReview(code: string, seq: number | undefined, bytes: number) {
+LINE 5701 :: async compileNow(code: string, bytes: number) {
+LINE 5714 :: async enqueue(items: string[]): Promise<boolean> {
+LINE 5738 :: async runQueueHead(): Promise<boolean> {
+LINE 5774 :: async autoTakeoverToDev(reason: string): Promise<boolean> {
+LINE 5794 :: async retryWith(detail: string) {
+LINE 5932 :: async acceptScraplingCode(code: string, srcLabel: string) {
+LINE 5966 :: async scraplingTakeover(force = false): Promise<boolean> {
+LINE 6042 :: async failoverSite(reasonText = ""): Promise<boolean> {
+LINE 6127 :: guardNoProgress(): boolean {
+LINE 6141 :: async retryNoCode() {
+LINE 6263 :: async squashErrors(raw: string): Promise<string> {
+LINE 6313 :: collectErrors(): string {
+LINE 6338 :: clipError(text: string, max = 12000): string {
+LINE 6368 :: async sendRepair(prompt: string) {
+LINE 6388 :: async tryHeal(kind: "input" | "reply"): Promise<boolean> {
+END_DONE

@@ -1,0 +1,20 @@
+MATCH async function trial @ LINE 377
+MATCH function dispatch @ LINE 591
+MATCH fallbackToApi @ LINE 401
+MATCH fallbackToApi @ LINE 626
+MATCH agent.fallbackToApi @ LINE 401
+MATCH agent.fallbackToApi @ LINE 626
+MATCH agent.apiFallbackEnabled @ LINE 400
+MATCH kidCompoundNotice @ LINE 17
+MATCH kidCompoundNotice @ LINE 594
+MATCH const ok = await @ LINE 389
+MATCH const ok = await @ LINE 401
+MATCH const ok = await @ LINE 605
+MATCH const ok = await @ LINE 626
+MATCH trialUsed.value @ LINE 363
+MATCH trialUsed.value @ LINE 384
+MATCH trialUsed.value @ LINE 404
+MATCH trialUsed.value @ LINE 405
+MATCH trialUsed.value @ LINE 407
+MATCH api.getBrainConfig @ LINE 393
+END_DONE

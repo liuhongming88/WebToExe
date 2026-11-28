@@ -1,0 +1,131 @@
+1: <script setup lang="ts">
+2: import { computed } from "vue";
+3: import LineIcon from "./LineIcon.vue";
+4: import { useKidmodeStore } from "../../stores/kidmode";
+5: import { useDevmodeStore } from "../../stores/devmode";
+6: 
+7: const kid = useKidmodeStore();
+8: const dev = useDevmodeStore();
+9: 
+10: withDefaults(
+11:   defineProps<{ tone?: "auto" | "dark" | "light"; variant?: "tri" | "single" }>(),
+12:   { tone: "auto", variant: "tri" },
+13: );
+14: 
+15: /**
+16:  * 只有儿童一个档：专业模式取消，开发者终端是默认工作台。
+17:  * 这颗按钮只负责「开/关儿童模式」——关掉就回开发者终端，不再有第三态。
+18:  */
+19: const kidOn = computed(() => kid.enabled);
+20: const tip = computed(() =>
+21:   kidOn.value
+22:     ? "儿童模式：点一下关闭，回开发者终端"
+23:     : "儿童模式：点一下开启（一键变简，生成直走内置免费池）",
+24: );
+25: 
+26: /** 开：先退掉开发者终端再进儿童；关：回开发者终端（终端才是默认工作台） */
+27: function toggleKid() {
+28:   if (kid.enabled) {
+29:     void kid.toggle();
+30:     // 儿童关掉后必须落回终端，不能掉进「专业模式」那张空壳工作台
+31:     if (!dev.enabled) dev.setEnabled(true);
+32:     return;
+33:   }
+34:   if (dev.enabled) dev.setEnabled(false);
+35:   void kid.toggle();
+36: }
+37: </script>
+38: 
+39: <template>
+40:   <!-- 单图标版（标题栏）：线性轮廓的儿童头像，配色跟随所在工具栏——
+41:        与旁边的手机 / 网页 AI 图标同一套观感，不再用彩色 emoji -->
+42:   <button
+43:     v-if="variant === 'single'"
+44:     class="one"
+45:     :class="[tone, { on: kidOn }]"
+46:     role="tab"
+47:     :aria-selected="kidOn"
+48:     :aria-label="tip"
+49:     :title="tip"
+50:     @click.stop="toggleKid()"
+51:   >
+52:     <LineIcon name="kid" :size="15" />
+53:   </button>
+54: 
+55:   <!-- 分段版（儿童页内）：同样只有儿童一档，亮起表示当前就在儿童模式 -->
+56:   <div v-else class="seg" :class="tone" role="tablist" aria-label="模式切换">
+57:     <button
+58:       class="seg-item"
+59:       :class="{ on: kidOn }"
+60:       role="tab"
+61:       :aria-selected="kidOn"
+62:       aria-label="儿童"
+63:       :title="tip"
+64:       @click.stop="toggleKid()"
+65:     >
+66:       <span aria-hidden="true">??</span>
+67:       <span class="sr">儿童</span>
+68:     </button>
+69:   </div>
+70: </template>
+71: 
+72: <style scoped>
+73: /* ===== 单图标版（浮动坞 / 终端工具栏） ===== */
+74: .one {
+75:   display: inline-flex; align-items: center; justify-content: center;
+76:   flex-shrink: 0;
+77:   width: 32px; height: 32px; padding: 0;
+78:   border: none; border-radius: 9px;
+79:   background: rgba(0, 0, 0, 0.22);
+80:   font-size: 16px; line-height: 1; cursor: pointer;
+81:   user-select: none;
+82:   transition: opacity 0.3s ease, transform 0.24s ease, background 0.4s ease;
+83: }
+84: .one:hover { transform: scale(1.08); }
+85: .one:active { transform: scale(0.94); }
+86: .one.dark { background: rgba(255, 255, 255, 0.07); }
+87: .one.light { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
+88: :global(:root[data-theme="light"]) .one.auto {
+89:   background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4;
+90: }
+91: /* 儿童模式开启时点亮描边，一眼看出当前在哪一档 */
+92: .one.on { box-shadow: inset 0 0 0 1px rgba(91, 157, 255, 0.65); }
+93: 
+94: /* ===== 分段版（儿童页内）===== */
+95: .seg {
+96:   position: relative;
+97:   display: inline-flex; align-items: stretch; flex-shrink: 0;
+98:   padding: 2px; border-radius: 9px;
+99:   background: rgba(0, 0, 0, 0.22);
+100:   user-select: none;
+101: }
+102: .seg-item {
+103:   position: relative; z-index: 1;
+104:   width: 30px; height: 26px; padding: 0;
+105:   display: flex; align-items: center; justify-content: center;
+106:   border: none; border-radius: 7px; background: transparent;
+107:   color: #9aa0ab; font-size: 13px; line-height: 1;
+108:   cursor: pointer; opacity: 0.75;
+109:   transition: opacity 0.3s ease, color 0.3s ease, transform 0.24s ease, background 0.3s ease;
+110: }
+111: .seg-item:hover { opacity: 0.95; }
+112: .seg-item:active { transform: scale(0.94); }
+113: .seg-item.on { opacity: 1; background: rgba(255, 255, 255, 0.16); }
+114: .seg.dark { background: rgba(255, 255, 255, 0.07); }
+115: .seg.dark .seg-item { color: #c9d1d9; }
+116: .seg.light { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
+117: .seg.light .seg-item { color: #6b7078; }
+118: .seg.light .seg-item.on { background: #ffffff; box-shadow: 0 1px 4px rgba(24, 32, 48, 0.14); }
+119: :global(:root[data-theme="light"]) .seg.auto { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
+120: :global(:root[data-theme="light"]) .seg.auto .seg-item { color: #6b7078; }
+121: :global(:root[data-theme="light"]) .seg.auto .seg-item.on {
+122:   background: #ffffff; box-shadow: 0 1px 4px rgba(24, 32, 48, 0.14);
+123: }
+124: 
+125: .sr {
+126:   position: absolute; width: 1px; height: 1px; overflow: hidden;
+127:   clip: rect(0 0 0 0); white-space: nowrap;
+128: }
+129: </style>
+130: 
+END_DONE
