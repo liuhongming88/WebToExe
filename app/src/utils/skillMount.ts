@@ -670,7 +670,11 @@ export async function loadRoutedSkillBlock(
     try {
       const body = await deps.readSkill(id);
       if (!body.trim()) continue;
-      const block = `【技能自动命中 · ${routed.title}（${id}，触发词：${[...routed.strong, ...routed.weak].slice(0, 3).join("/")}）】\n${clipText(body, TAGGED_BUDGET)}`;
+      // 路由类技能（如 gamedev_router 的引擎指纹表 + 79 条索引）需要比 900 字更长的入口，
+      // 由 skillRoute.json 的 budget 字段单独放宽；其余技能维持原护栏。
+      const budget =
+        typeof routed.budget === "number" && routed.budget > 0 ? routed.budget : TAGGED_BUDGET;
+      const block = `【技能自动命中 · ${routed.title}（${id}，触发词：${[...routed.strong, ...routed.weak].slice(0, 3).join("/")}）】\n${clipText(body, budget)}`;
       return {
         block,
         log: [`需求命中第三方技能 ${id}（得分 ${routed.score}），已自动挂载入口节选`],

@@ -3536,6 +3536,19 @@ pub struct BrainProtocolOutcome {
 /// 本地技能全文单条上限（**按需注入时**截断）：防用户自定义大技能包撑爆上下文。
 const MAX_LOCAL_SKILL_PROMPT_CHARS: usize = 10_000;
 
+/// 游戏技能包单条上限：上游 79 个技能里有 28 个超过 1 万字（最长 2.6 万字），
+/// 按 1 万字截会把「版本基线 / 常见坑」这类正文后段切掉，所以对 gamedev 包单独放宽。
+const MAX_GAMEDEV_SKILL_PROMPT_CHARS: usize = 18_000;
+
+/// 单条技能全文的注入上限（按来源区分，其余技能维持 1 万字护栏）。
+fn local_skill_prompt_cap(id: &str) -> usize {
+    if crate::gamedev_skills::is_pack_id(id) {
+        MAX_GAMEDEV_SKILL_PROMPT_CHARS
+    } else {
+        MAX_LOCAL_SKILL_PROMPT_CHARS
+    }
+}
+
 /// 聚合主脑 System Prompt——**清单常驻、全文按需**（Anthropic Agent Skills 式分层）。
 ///
 /// 纯函数（便于单测）：`local` 是本地技能元数据，`external` 是外部 skill 插件元数据。
@@ -3636,6 +3649,16 @@ async fn build_brain_system_prompt(selected: Option<&[String]>) -> (String, Vec<
     for e in &external {
         known.push(e.id.clone());
     }
+    // 游戏技能包（79 个）刻意不进常驻清单（frontmatter 共约 3.4 万字符，每轮都背不值），
+    // 但要把 id 注册进 known：主脑从 gamedev_router 拿到 id 后，输出 [技能:<id>] /
+    // load_tool 才认得出、才加载得了全文。
+    if selected.is_none() {
+        for (id, _) in crate::gamedev_skills::skills() {
+            if id != "router" && !known.iter().any(|k| k == id) {
+                known.push(id.to_string());
+            }
+        }
+    }
     let system = aggregate_system_prompt(
         crate::orchestrator::BRAIN_PROTOCOL_SYSTEM,
         &local,
@@ -3669,7 +3692,7 @@ async fn load_tool_manual(tool_id: &str) -> Option<String> {
     if let Ok(full) = crate::skills::read_skill(tool_id.to_string()).await {
         return Some(crate::plugin_runtime::truncate_chars(
             &full,
-            MAX_LOCAL_SKILL_PROMPT_CHARS,
+            local_skill_prompt_cap(tool_id),
         ));
     }
     let base = crate::commands::plugins::plugins_dir();
@@ -3873,8 +3896,7 @@ where
             let mut ext_ids: Vec<String> = Vec::new();
             for name in &new_refs {
                 if let Ok(full) = crate::skills::read_skill(name.clone()).await {
-                    let full =
-                        crate::plugin_runtime::truncate_chars(&full, MAX_LOCAL_SKILL_PROMPT_CHARS);
+                    let full = crate::plugin_runtime::truncate_chars(&full, local_skill_prompt_cap(name));
                     system.push_str(&format!("\n\n### 技能全文（按需加载）：{name}\n{full}"));
                     loaded_skills.insert(name.clone());
                 } else {

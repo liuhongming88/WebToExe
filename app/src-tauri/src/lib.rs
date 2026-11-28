@@ -12,6 +12,8 @@ mod events;
 mod exe_analysis;
 mod ext_env;
 mod evolve;
+/// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
+mod gamedev_skills;
 mod gitee_tokens;
 pub mod gateway;
 /// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
@@ -840,6 +842,13 @@ pub fn run() {
 
             // 技能系统：首次启动在 %APPDATA%/WebToExeLhm/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
+
+            // 游戏开发技能包：79 个引擎/学科技能落到 skills/gamedev/（不进主脑常驻清单，
+            // 由 gamedev_router 按引擎指纹 + 任务类型按需路由 2–3 个）
+            match gamedev_skills::ensure_gamedev_skills() {
+                Ok(dir) => println!("[WebToExeLhm] 游戏技能包目录：{}", dir.display()),
+                Err(e) => eprintln!("[WebToExeLhm] 游戏技能包释放失败：{e}"),
+            }
 
             // 内置游戏产物：安装后自动建 %APPDATA%/WebToExeLhm/games/，不写代码目录
             match kid_games::ensure_builtin_games() {

@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 18] = [
+const BUILTIN_SKILLS: [&str; 19] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -167,6 +167,9 @@ const BUILTIN_SKILLS: [&str; 18] = [
     "html_material_design",
     // Logo 设计：标志类任务自动挂载（先定方向 → 纯黑 / 小尺寸验证 → 纯矢量 SVG 四套变体）
     "logo_design",
+    // 游戏开发路由：79 个引擎/学科技能（skills/gamedev/）+ 指纹表 + 版本基线，
+    // 命中游戏开发任务时只加载 2–3 个技能，具体正文走 load_tool / [技能:<id>]
+    "gamedev_router",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -1644,9 +1647,14 @@ fn external_skills() -> Vec<SkillMeta> {
     out
 }
 
+/// 游戏开发路由技能（原创中文正文，来自 resources/gamedev/_router.md）：
+/// 引擎指纹表 + 版本基线 + 79 个技能索引 + 加载规则（只加载 2–3 个）。
+/// 正文单独放文件而不是内联常量，便于后续按上游 v2.x 更新索引。
+const GAMEDEV_ROUTER_MD: &str = include_str!("../resources/gamedev/_router.md");
+
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 16;
+const BUILTIN_SKILL_VERSION: u32 = 17;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -1695,6 +1703,8 @@ pub fn ensure_default_skills() {
         ("knowledge-work-md.md", KNOWLEDGE_WORK_MD),
         // V8.5 内置工具技能：yt-dlp 音视频获取与解析
         ("yt_dlp_downloader.md", YT_DLP_DOWNLOADER_MD),
+        // 游戏开发路由（v2.0.0 技能包入口）：79 个技能正文在 skills/gamedev/<id>/SKILL.md
+        ("gamedev_router.md", GAMEDEV_ROUTER_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -1783,6 +1793,69 @@ fn scan_local_skill_dir(dir: &std::path::Path) -> Option<SkillMeta> {
     })
 }
 
+/// 散装 md 技能的「一句话描述」（进主脑常驻清单用，截到 200 字）：
+/// 1) 有 YAML frontmatter（内置文件头可能先有 `<!-- wte-builtin -->` 标记行）→ 取 description；
+/// 2) 否则取第一个非标题、非表格、非代码块的正文行。
+///
+/// 为什么要它：内置技能原来 description 恒为空，主脑清单里只显示「（全文见 read_skill）」，
+/// 选择信号极弱。补上描述后主脑才可能判断「这个游戏任务该不该挂 gamedev_router」。
+fn md_skill_description(body: &str) -> String {
+    const MAX: usize = 200;
+    let mut lines = body.lines().skip_while(|l| l.trim_start().starts_with("<!--"));
+    let mut first = lines.next().unwrap_or("").trim();
+    // frontmatter：`---` 开头，到下一条 `---` 结束；description 支持 `>` 折叠与缩进续行
+    if first == "---" {
+        let mut desc: Vec<String> = Vec::new();
+        let mut in_desc = false;
+        for l in lines.by_ref() {
+            let t = l.trim_end();
+            if t.trim() == "---" {
+                break;
+            }
+            if in_desc {
+                if t.starts_with(' ') || t.starts_with('\t') {
+                    desc.push(t.trim().to_string());
+                    continue;
+                }
+                in_desc = false;
+            }
+            if let Some(rest) = t.strip_prefix("description:") {
+                let v = rest.trim().trim_start_matches('>').trim().to_string();
+                if !v.is_empty() {
+                    desc.push(v);
+                }
+                in_desc = true;
+            }
+        }
+        let joined = desc.join(" ");
+        if !joined.is_empty() {
+            return clip_chars(&joined, MAX);
+        }
+        first = lines.next().unwrap_or("").trim();
+    }
+    for l in std::iter::once(first).chain(lines) {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with('|') || t.starts_with("```") {
+            continue;
+        }
+        return clip_chars(t, MAX);
+    }
+    String::new()
+}
+
+/// 按字符（非字节）截断，避免中文 skill 描述在 200 字处被切出半个字。
+fn clip_chars(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// 列出技能目录下全部技能：散装 .md + 技能包目录（manifest+prompt 或 SKILL.md），按 id 排序。
 #[tauri::command]
 pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
@@ -1828,7 +1901,7 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             title,
             bytes: body.len(),
             language,
-            description: String::new(),
+            description: md_skill_description(&body),
             version: String::new(),
             packaged: false,
             role: String::new(),
@@ -1905,6 +1978,13 @@ pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> 
             .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
     }
     let path = dir.join(format!("{name}.md"));
+    // 游戏开发技能包：skills/gamedev/<id>/SKILL.md（顶层 gamedev 目录不是技能包，
+    // 所以这 79 个技能不进 get_skills() 常驻清单，只在这里按 id 精确读取）
+    let gd = dir.join("gamedev").join(&name).join("SKILL.md");
+    if gd.is_file() {
+        return std::fs::read_to_string(&gd)
+            .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
+    }
     let body = std::fs::read_to_string(&path).map_err(|_| {
         crate::error::AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不存在"))
     })?;

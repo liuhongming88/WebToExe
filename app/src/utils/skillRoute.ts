@@ -18,6 +18,8 @@ export interface SkillRouteRule {
   kind?: "skill-package" | "external" | "builtin";
   mode: SkillRouteMode;
   priority?: number;
+  /** 命中后注入正文的字符预算（缺省 900）：索引/路由类技能需要更长入口，按规则单独放宽。 */
+  budget?: number;
   triggers: { strong?: string[]; weak?: string[] };
   negative?: string[];
 }
@@ -29,6 +31,7 @@ export interface SkillRouteMatch {
   score: number;
   strong: string[];
   weak: string[];
+  budget?: number;
 }
 
 const RULES: SkillRouteRule[] = ((raw as { rules?: SkillRouteRule[] }).rules ?? []).filter(
@@ -98,7 +101,7 @@ export function matchSkillRoute(
       score > best.score ||
       (score === best.score && (priority > bestPriority || (priority === bestPriority && strong.length > best.strong.length)))
     ) {
-      best = { id, title: rule.title ?? id, mode: rule.mode, score, strong, weak };
+      best = { id, title: rule.title ?? id, mode: rule.mode, score, strong, weak, budget: rule.budget };
       bestPriority = priority;
     }
   }
