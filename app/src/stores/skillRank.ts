@@ -212,11 +212,16 @@ export const useSkillRankStore = defineStore("skillRank", {
         if (repoPage) all.push(...repoPage.items.map(toRank));
         for (const p of mpPages) if (p) all.push(...p.items.map(toRank));
 
-        // 去重（owner/repo/name 不区分大小写）+ 按 Star 降序（同分按名字）
+        // 去重：按「仓库 + 技能名 + 描述」规范化后比对。
+        // 归一化很关键——三源返回的同类条目常带不可见差异（尾随空格、大小写、
+        // `.md` / `-` / `_` 等标点、零宽字符），只做 toLowerCase 会漏掉，
+        // 实测出现过同一仓库同一技能连排 7 张「discord-clawd」重复卡。
         const seen = new Set<string>();
         const merged: RankSkill[] = [];
+        const norm = (v: string) =>
+          (v || "").toLowerCase().replace(/[\s\u200b-\u200f\ufeff._\-/]/g, "");
         for (const s of all) {
-          const key = `${s.owner}/${s.repo}/${s.name}`.toLowerCase();
+          const key = `${norm(s.owner)}/${norm(s.repo)}/${norm(s.name)}|${norm(s.desc)}`;
           if (seen.has(key)) continue;
           seen.add(key);
           merged.push(s);

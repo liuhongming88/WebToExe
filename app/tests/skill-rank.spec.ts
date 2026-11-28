@@ -171,10 +171,17 @@ describe("译中文（技能榜单 + 并行任务）", () => {
 
   it("技能榜单：翻译缓存落 localStorage，失败提示真实原因", () => {
     const src = read("src/components/skills/SkillRankPanel.vue");
-    expect(src).toContain('TRANS_CACHE_KEY = "wte.skillRankZh.v1"');
+    expect(src).toContain('TRANS_CACHE_KEY = "wte.skillRankZh.v2"');
     expect(src).toContain("saveTransCache()");
     expect(src).toContain("翻译未生效");
     expect(src).not.toContain("可能已全部中文");
+  });
+
+  // 回归锁：缓存键必须带技能名。实测 bug——键只用「来源:owner/repo」时，
+  // SkillsMP 同一仓库下的多个技能共用一条中文缓存，整页渲染成 7 张重复卡。
+  it("翻译缓存键必须含 name，否则同仓库多技能会显示成一排重复卡", () => {
+    const src = read("src/components/skills/SkillRankPanel.vue");
+    expect(src).toContain("${s.owner}/${s.repo}:${s.name.trim().toLowerCase()}");
   });
 
   it("并行任务：交付摘要与统一汇总都有译中文入口，失败保持原文", () => {

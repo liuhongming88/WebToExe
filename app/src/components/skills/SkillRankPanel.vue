@@ -35,8 +35,10 @@ const transFailed = ref(false);
 const rootEl = ref<HTMLElement | null>(null);
 /** 单批条数：小批量让「译好一条显示一条」，也避免大 JSON 被模型截断 */
 const TRANS_BATCH = 8;
-/** 翻译缓存的本地持久化键：重启/刷新后中文结果不再丢，避免每次重新消耗免费池额度 */
-const TRANS_CACHE_KEY = "wte.skillRankZh.v1";
+/** 翻译缓存的本地持久化键：重启/刷新后中文结果不再丢，避免每次重新消耗免费池额度。
+ *  v1 → v2：v1 的 key 只用「仓库」做唯一键，同一仓库下的多个技能共用一个中文名，
+ *  于是整页出现 7 张一模一样的「discord-clawd」卡片（用户实测），v1 缓存作废重来。 */
+const TRANS_CACHE_KEY = "wte.skillRankZh.v2";
 /** 汉字的宽松判定：翻译结果必须至少含一个汉字，否则不算中文 */
 const CJK_RE = /[\u4e00-\u9fa5]/;
 /** 翻译缓存：key → 中文 {name,desc}；不改 store 源数据，天然可撤销/可复用 */
@@ -72,9 +74,11 @@ function saveTransCache() {
   }
 }
 
-/** 条目唯一 key（与后端 TransPair.key 一致） */
+/** 条目唯一 key（与后端 TransPair.key 一致）。
+ *  必须带上 name：SkillsMP 一个仓库下会挂多个技能，只用「来源:owner/repo」做键时
+ *  同仓库的所有条目会共用同一条中文缓存 → 榜单显示成一排重复卡（实测 discord-clawd 7 连）。 */
 function keyOf(s: RankSkill): string {
-  return `${s.source}:${s.owner}/${s.repo}`;
+  return `${s.source}:${s.owner}/${s.repo}:${s.name.trim().toLowerCase()}`;
 }
 /** 展示名：有中文缓存优先，否则原文 */
 function displayName(s: RankSkill): string {
