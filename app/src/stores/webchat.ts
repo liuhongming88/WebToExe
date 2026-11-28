@@ -115,9 +115,42 @@ function dpr(): number {
   return Number.isFinite(v) && v > 1e-6 ? v : 1;
 }
 
+/**
+ * CSS 像素 → 物理像素的**真实**倍率（1 = 不缩放）。
+ *
+ * 不能用 `devicePixelRatio` 硬算：进程 DPI 未感知时 Windows 会把坐标虚拟化，
+ * dpr 报 1、实际屏却是 175%，两者差一倍以上。唯一可信的来源是原生窗口自己报的
+ * `innerSize()`（物理）除以 `window.innerWidth`（CSS），这个比值同时把
+ * 系统 DPI 虚拟化和 CSS zoom 都算进去，乘出来的矩形必然落在窗口的真实像素空间里。
+ * 读不到时退回 devicePixelRatio。
+ */
+let nativeScale = 0;
+
+function cssToPhysical(): number {
+  if (nativeScale > 0) return nativeScale;
+  return dpr();
+}
+
+/** 从原生窗口刷新倍率（挂载 / 窗口尺寸变化时调用；失败保留旧值） */
+async function refreshNativeScale(): Promise<void> {
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const w = getCurrentWindow();
+    const size = await w.innerSize();
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    if (cw > 0 && ch > 0 && size.width > 0 && size.height > 0) {
+      // 宽高各自算一遍取平均，容忍取整误差
+      nativeScale = ((size.width / cw) + (size.height / ch)) / 2;
+    }
+  } catch {
+    // 浏览器预览 / 桥接未就绪：保留旧值
+  }
+}
+
 /** CSS 矩形（未缩放）→ 窗口客户区物理像素矩形；超出窗口的部分一律裁掉 */
 function toPhysical(r: Rect): Rect {
-  const s = dpr();
+  const s = cssToPhysical();
   const cw = Math.round(window.innerWidth * s);
   const ch = Math.round(window.innerHeight * s);
   const x = Math.round(r.x * s);
@@ -512,7 +545,8 @@ export const useWebchatStore = defineStore("webchat", {
         // window resize：最大化/还原时强制重设矩形（绕过 lastSent 缓存），否则宽度会停在旧值
         windowResizeHandler = () => {
           forceBurst = true;
-          scheduleBounds(50);
+          // 窗口尺寸变化时倍率可能变（跨屏/DPI 切换）：先刷新再排期下发
+          void refreshNativeScale().then(() => scheduleBounds(50));
         };
         window.addEventListener("resize", windowResizeHandler);
         // 自检轮询：布局矩形与「最后一次生效的矩形」不一致就补发，
@@ -540,32 +574,49 @@ export const useWebchatStore = defineStore("webchat", {
       // 下限从 240×200 放宽到 80×60：布局过渡期间的瞬时尺寸也应该同步，
       // 否则 Webview 会停在旧位置留下黑边（窗口最大化瞬间右栏还没完全展开）
       if (r.width < 80 || r.height < 60) return null;
-      // 🔑 全局 UI 缩放走 CSS zoom（theme.ts 写 --ui-scale，默认 110%）：
-      // getBoundingClientRect 返回的是被 zoom 放大的「视觉值」，而原生子 Webview
-      // 不吃 zoom。必须除回物理视口坐标再下发，否则矩形比窗口宽/高出一截，
-      // 网页右侧、底部被裁——正是「网页不是自适应窗口」的根因。
-      const s =
-        parseFloat(
-          getComputedStyle(document.documentElement).getPropertyValue("--ui-scale"),
-        ) || 1;
-      const left = r.left / s;
-      const top = r.top / s;
-      const right = r.right / s;
-      const bottom = r.bottom / s;
-      const x = Math.floor(left);
-      const y = Math.floor(top);
-      return {
-        x,
-        y,
-        width: Math.ceil(right) - x,
-        height: Math.ceil(bottom) - y,
-      };
+      // 🔑 直接取**视觉矩形**，不要按 zoom 折算。
+      // 全局 UI 缩放走 CSS zoom，`getBoundingClientRect` 返回的已经是放大后的视觉值，
+      // 而原生子 Webview 是画在 HTML 之上的物理层：它必须**盖在栏位肉眼可见的位置**上，
+      // 所以口径就是视觉矩形。（曾经为了「消除 10% 溢出」把它除以 zoom，结果每边缩 10%，
+      // 网页缩在栏中间、右侧留黑——那是把 DPI 虚拟化的锅算到了 zoom 头上。）
+      const x = Math.floor(r.left);
+      const y = Math.floor(r.top);
+      const w = Math.ceil(r.right) - x;
+      const h = Math.ceil(r.bottom) - y;
+      return { x, y, width: w, height: h };
     },
 
     /** 右栏在窗口客户区的**物理像素**矩形（下发给原生层的唯一口径） */
     physicalRect(): Rect | null {
       const r = this.rect();
       return r ? toPhysical(r) : null;
+    },
+
+    /** 几何诊断：一次性把「CSS 视口 / dpr / 原生客户区 / DOM 矩形」全落盘。
+     *  矩形偏位只可能是这几项之一对不上，落盘后一眼能定位，不必再靠猜。 */
+    async logGeometry(sent: Rect): Promise<void> {
+      let native = "";
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        const w = getCurrentWindow();
+        const size = await w.innerSize();
+        native = `${size.width}×${size.height}@${await w.scaleFactor()}`;
+      } catch {
+        native = "n/a";
+      }
+      let dom = "";
+      try {
+        const r = host?.getBoundingClientRect();
+        if (r) dom = `(${Math.round(r.left)},${Math.round(r.top)}) ${Math.round(r.width)}×${Math.round(r.height)}`;
+      } catch {
+        dom = "n/a";
+      }
+      useLogStore().push(
+        "WEB",
+        `[网页挂载] 目标(物理) (${sent.x},${sent.y}) ${sent.width}×${sent.height} · dpr=${dpr()} · ` +
+          `CSS视口 ${window.innerWidth}×${window.innerHeight} · 原生客户区 ${native} · DOM原始 ${dom}`,
+        "info",
+      );
     },
 
     /**
@@ -596,6 +647,8 @@ export const useWebchatStore = defineStore("webchat", {
      * 等不到就放弃本次挂载，交给外层退避重试——宁可不挂，也不要把网页丢到左上角。
      */
     async waitMountRect(timeoutMs = 4000): Promise<Rect | null> {
+      // 先把「CSS→物理」倍率从原生窗口取准（DPI 虚拟化 + CSS zoom 都在里面）
+      await refreshNativeScale();
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         const r = this.rect() ?? this.fallbackRect();
@@ -787,12 +840,8 @@ export const useWebchatStore = defineStore("webchat", {
           lastSent = null;
           lastApplied = null;
           // 落盘诊断：把挂载时用的矩形记下来，出「偏位」问题时可直接比对
-          // 同时记下 DPI / CSS 视口：矩形错位 90% 是这两者与物理像素没对齐
-          useLogStore().push(
-            "WEB",
-            `[网页挂载] 目标矩形(物理) (${r.x},${r.y}) ${r.width}×${r.height} · dpr=${dpr()} · CSS视口 ${window.innerWidth}×${window.innerHeight}`,
-            "info",
-          );
+          // 同时记下 DPI / CSS 视口 / 原生客户区：矩形错位 90% 是这三者没对齐
+          void this.logGeometry(r);
           await this.applyVisibility();
           // 页面初次加载可能触发 Webview 内部尺寸重置；挂载后连发几轮矩形把它钉住。
           for (const delay of [300, 900, 1800]) {

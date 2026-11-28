@@ -658,6 +658,28 @@ mod ghost_guard {
         out
     }
 
+    /// 诊断用：把所有 WRY_WEBVIEW 容器的屏幕矩形拼成字符串
+    /// （`(l,t,r,b)` 逐个列出，附「相对客户区原点」的偏移），用于定位子 Webview 落到哪。
+    pub fn wry_child_hwnds_rects(window: &tauri::Window) -> String {
+        let hwnds = wry_child_hwnds(window);
+        let origin = window.hwnd().ok().and_then(|h| super::client_origin(h.0 as isize));
+        let mut s = String::new();
+        for h in hwnds {
+            match super::hwnd_screen_rect(h) {
+                Some((l, t, r, b)) => {
+                    let rel = origin.map(|(ox, oy)| (l - ox, t - oy));
+                    s.push_str(&format!(
+                        "[{l},{t},{r},{b} w={} h={} rel={rel:?}]",
+                        r - l,
+                        b - t
+                    ));
+                }
+                None => s.push_str("[?]"),
+            }
+        }
+        s
+    }
+
     /// 挂载时捕获 web-chat 容器 HWND：add_child 前后枚举差集 = 本次新建的容器。
     pub fn capture_containers(window: &tauri::Window, before: HashSet<isize>) {
         let after = wry_child_hwnds(window);
@@ -881,6 +903,49 @@ fn sub_webview_data_dir(app: &tauri::AppHandle, label: &str) -> Result<PathBuf, 
 /// 高 DPI（125%/150%）下 `set_size(LogicalSize)` 有时只生效一部分（最大化后宽度停在旧值），
 /// 同理靠回读 + 物理像素兜底。
 /// 返回实际生效的 (x, y, width, height)（逻辑像素，读不到时退回入参）。
+/// 子 Webview 矩形的原生几何探针（仅 Windows，用于诊断偏位/缩水）。
+#[cfg(windows)]
+fn hwnd_screen_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    extern "system" {
+        fn GetWindowRect(h: isize, r: *mut [i32; 4]) -> i32;
+        fn IsWindow(h: isize) -> i32;
+    }
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return None;
+    }
+    let mut r = [0i32; 4];
+    if unsafe { GetWindowRect(hwnd, &mut r as *mut _) } == 0 {
+        return None;
+    }
+    Some((r[0], r[1], r[2], r[3]))
+}
+
+#[cfg(windows)]
+fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
+    extern "system" {
+        fn ClientToScreen(h: isize, p: *mut [i32; 2]) -> i32;
+    }
+    let mut p = [0i32; 2];
+    if unsafe { ClientToScreen(hwnd, &mut p as *mut _) } == 0 {
+        None
+    } else {
+        Some((p[0], p[1]))
+    }
+}
+
+#[cfg(windows)]
+fn client_size(hwnd: isize) -> Option<(i32, i32)> {
+    extern "system" {
+        fn GetClientRect(h: isize, r: *mut [i32; 4]) -> i32;
+    }
+    let mut r = [0i32; 4];
+    if unsafe { GetClientRect(hwnd, &mut r as *mut _) } == 0 {
+        None
+    } else {
+        Some((r[2] - r[0], r[3] - r[1]))
+    }
+}
+
 fn apply_web_chat_bounds(
     web: &tauri::Webview,
     x: f64,
@@ -917,6 +982,20 @@ fn apply_web_chat_bounds_unit(
             .map_err(tauri_err)?;
         web.set_size(tauri::PhysicalSize::new(pw, ph))
             .map_err(tauri_err)?;
+        // 落盘诊断（决定性证据）：直接量原生 HWND 的屏幕矩形 + 主窗口客户区原点。
+        // 三者一比就能看出「请求值 → Windows 实际值」中间被谁缩放了。
+        {
+            use tauri::Manager;
+            if let Some(win) = web.app_handle().get_window("main") {
+                eprintln!(
+                    "[WebToExeLhm][bounds] 请求物理 ({px},{py}) {pw}×{ph} | 客户区 origin={:?} size={:?} | WRY_WEBVIEW={} scale={:.3}",
+                    win.hwnd().ok().and_then(|h| client_origin(h.0 as isize)),
+                    win.hwnd().ok().and_then(|h| client_size(h.0 as isize)),
+                    ghost_guard::wry_child_hwnds_rects(&win),
+                    scale
+                );
+            }
+        }
         // 回读真实落地值（WebView2 的重写在原生侧是异步的，第一次可能仍是旧值，
         // 这里给一次 12ms 补偿再读）：前端拿它跟 DOM 期望值比对，才能真正发现偏位。
         let mut tried = 0;
