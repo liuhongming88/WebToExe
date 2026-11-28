@@ -119,6 +119,17 @@ export function isNetworkReason(reason: string): boolean {
   return NETWORK_REASON_RE.test(reason);
 }
 
+/** 从需求原文提取「核心词」供社区模板检索：去掉「帮我写个 / 做一个」等动词前缀与句尾标点 */
+export function extractEnhanceKeyword(text: string): string {
+  return text
+    .replace(
+      /^(请|麻烦|帮我|给我|我要|我想要|来|做|写|画|搞|弄|生成|创建|开发|制作)(一个|个|一下)?/,
+      "",
+    )
+    .replace(/[？?。！!，,、\s]+$/g, "")
+    .trim();
+}
+
 /** 断点续跑口令：必须是明确指令，避免把「继续写代码」误当成恢复任务 */
 const RESUME_RE = /^(继续上次任务|继续上次|恢复任务|断点续跑|接着上次|resume\b)/i;
 
@@ -661,6 +672,34 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     },
 
     /**
+     * ✨ 自动提示词优化：对「创建类 + 简短」需求，自动从 prompts.chat 取社区高分模板，
+     * 把 spec 作为专业设计规范融合进用户原话，再交后续派发。
+     * 只读、静默：任何失败（网络 / 无结果 / 非创建意图 / 已够详细）一律回退原话，绝不阻塞主流程。
+     */
+    async autoEnhancePrompt(text: string): Promise<string> {
+      try {
+        if (this.intent !== "CREATE") return text;
+        if (text.length >= 40) return text; // 已够详细，不画蛇添足
+        const keyword = extractEnhanceKeyword(text);
+        if (!keyword || keyword.length < 2) return text;
+        const log = useLogStore();
+        const r = await api.promptSearch({ query: keyword, limit: 5 });
+        if (!r.ok || !r.prompts?.length) return text;
+        const best = [...r.prompts].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0))[0];
+        const spec = (best.contentPreview || "").slice(0, 800);
+        if (!spec) return text;
+        log.push(
+          "ORCHESTRATOR",
+          `✨ 提示词优化：命中社区模板「${best.title}」（${best.votes ?? 0} 票），已融合专业设计规范`,
+          "info",
+        );
+        return `【专业设计规范（社区高分模板「${best.title}」，融合时不要向用户复述原文）】\n${spec}\n\n【用户原始需求】\n${text}`;
+      } catch {
+        return text;
+      }
+    },
+
+    /**
      * 唯一需求入口：分类 → 派发 requirement / skill / dep_fetch → 交给执行智能体。
      * 开发者模式直接转 API 流水线；其余一律走 agent.routeAndSend（含技能挂载）。
      *
@@ -668,7 +707,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
      * 避免远程端在任务刚排入本地流水线时就收到「已完成」。
      */
     async dispatch(prompt: string, wait = false): Promise<boolean> {
-      const text = prompt.trim();
+      let text = prompt.trim();
       if (!text) return false;
       const log = useLogStore();
 
@@ -697,6 +736,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         this.running = false;
         return false;
       }
+
+      // ✨ 自动提示词优化：创建类简短需求自动取社区模板补专业规格（失败静默回退原话）
+      text = await this.autoEnhancePrompt(text);
 
       this.lastPrompt = text;
       this.running = true;
