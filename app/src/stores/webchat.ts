@@ -510,13 +510,25 @@ export const useWebchatStore = defineStore("webchat", {
       // 下限从 240×200 放宽到 80×60：布局过渡期间的瞬时尺寸也应该同步，
       // 否则 Webview 会停在旧位置留下黑边（窗口最大化瞬间右栏还没完全展开）
       if (r.width < 80 || r.height < 60) return null;
-      const x = Math.floor(r.left);
-      const y = Math.floor(r.top);
+      // 🔑 全局 UI 缩放走 CSS zoom（theme.ts 写 --ui-scale，默认 110%）：
+      // getBoundingClientRect 返回的是被 zoom 放大的「视觉值」，而原生子 Webview
+      // 不吃 zoom。必须除回物理视口坐标再下发，否则矩形比窗口宽/高出一截，
+      // 网页右侧、底部被裁——正是「网页不是自适应窗口」的根因。
+      const s =
+        parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--ui-scale"),
+        ) || 1;
+      const left = r.left / s;
+      const top = r.top / s;
+      const right = r.right / s;
+      const bottom = r.bottom / s;
+      const x = Math.floor(left);
+      const y = Math.floor(top);
       return {
         x,
         y,
-        width: Math.ceil(r.right) - x,
-        height: Math.ceil(r.bottom) - y,
+        width: Math.ceil(right) - x,
+        height: Math.ceil(bottom) - y,
       };
     },
 
