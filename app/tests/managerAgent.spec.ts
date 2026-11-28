@@ -44,6 +44,23 @@ describe("L6 · classifyTaskRole 判角色", () => {
     expect(classifyTaskRole("你好")).toBe("chat");
     expect(classifyTaskRole("")).toBe("chat");
   });
+
+  it("正则 miss 但有副脑意图兜底 → 纠正角色（wanwan 融合）", () => {
+    expect(classifyTaskRole("帮我弄高级点", { intentHint: { uiType: "web" } })).toBe("ui");
+    expect(classifyTaskRole("整个能用的东西", { intentHint: { uiType: "dashboard" } })).toBe("ui");
+    expect(classifyTaskRole("搞个桌面小玩意", { intentHint: { uiType: "console" } })).toBe("code");
+    expect(classifyTaskRole("帮我看下这个", { intentHint: { intentType: "analyze" } })).toBe("research");
+  });
+
+  it("闲聊信号/无兜底线索优先，正则命中不被兜底覆盖", () => {
+    // 明确闲聊信号（你好）优先于副脑兜底，避免误纠正
+    expect(classifyTaskRole("你好", { intentHint: { uiType: "web" } })).toBe("chat");
+    // 正则已命中的，兜底不覆盖
+    expect(classifyTaskRole("写一个游戏", { intentHint: { uiType: "console" } })).toBe("ui");
+    // 无兜底线索 → 保持 chat（不误判）
+    expect(classifyTaskRole("帮我弄高级点")).toBe("chat");
+    expect(classifyTaskRole("帮我弄高级点", { intentHint: {} })).toBe("chat");
+  });
 });
 
 describe("L6 · rolesForTask 多角色计划", () => {

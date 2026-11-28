@@ -2234,7 +2234,16 @@ export const useDevmodeStore = defineStore("devmode", {
         // L6 多智能体编排 · 角色化：平台自主判角色计划（编码/界面/研究/桌面），
         // runOrchestratedLoop 按计划依次驱动：首角色失败 → 换下一角色重跑（注入新角色
         // 工作规范 + 按角色裁剪工具），任一成功即聚合成功。与工程/设计智能层互补。
-        const plan = rolesForTask(req, { language: skills.language, devmode: true });
+        const plan = rolesForTask(req, {
+          language: skills.language,
+          devmode: true,
+          // 副脑意图兜底：正则角色判定 miss 时，用副脑已判的形态/动作纠正角色（对齐 wanwan 的 model.classify 思路）
+          intentHint: {
+            uiType: requirement.intentDecision?.ui_type,
+            domain: requirement.intentDecision?.domain,
+            intentType: requirement.intentDecision?.intent_type,
+          },
+        });
         const role = plan[0] ?? "chat";
         this.log(
           "sys",

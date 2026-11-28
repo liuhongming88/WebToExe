@@ -15,6 +15,12 @@ export interface RoleContext {
   devmode?: boolean;
   /** 是否儿童模式 */
   kidmode?: boolean;
+  /** 副脑已判出的意图线索（复用 requirement.spec，不额外调模型）；正则 miss 时的角色纠正依据 */
+  intentHint?: {
+    uiType?: string;
+    domain?: string;
+    intentType?: string;
+  };
 }
 
 /** 真实桌面操作信号（最高优先级角色）：复用 agent 的 classifyExecutionMode 语义 */
@@ -48,7 +54,7 @@ const CHAT_ONLY_RE =
   /(你好|谢谢|再见|什么是|解释一下|讲一下|聊聊|讨论|推荐|建议你|你觉得|怎么样|吗\?|吧$|呢$)/i;
 
 /** 需求 → 主角色（优先级从高到低，取第一个命中；未命中任何执行信号 → chat） */
-export function classifyTaskRole(text: string, _ctx: RoleContext = {}): AgentRole {
+export function classifyTaskRole(text: string, ctx: RoleContext = {}): AgentRole {
   const t = String(text ?? "").trim();
   if (!t) return "chat";
   if (OS_RE.test(t)) return "os";
@@ -58,6 +64,17 @@ export function classifyTaskRole(text: string, _ctx: RoleContext = {}): AgentRol
   if (HEAVY_RE.test(t)) return "ui"; // 超纲 → 界面/复杂（默认 ui，可被 code 覆盖）
   if (UI_RE.test(t)) return "ui";
   if (CODE_RE.test(t)) return "code";
+  // 正则 miss：先看是否明确闲聊（聊天信号优先，避免副脑误判把「你好」纠正成 ui）；
+  // 否则复用副脑已判出的意图线索做角色纠正（对齐 wanwan 的 model.classify 兜底思路，
+  // 但不重复调模型——副脑在 requirement 层已判过一次，直接吃它的结果，零额外 token 成本）。
+  if (CHAT_ONLY_RE.test(t)) return "chat";
+  const hint = ctx.intentHint;
+  if (hint) {
+    if (hint.intentType === "analyze") return "research";
+    const ui = hint.uiType;
+    if (ui === "web" || ui === "dashboard" || ui === "mobile" || ui === "gui") return "ui";
+    if (ui === "console") return "code";
+  }
   return "chat";
 }
 
