@@ -5031,6 +5031,24 @@ fn is_quota_exhausted(e: &AppError) -> bool {
 /// HTTP 错误文案：429 若网关给了明确原因（如今日额度用完），直接用网关原话，
 /// 只留「HTTP 429」会让用户误以为所有模型都挂了。
 fn http_error_message(status: u16, raw: &str, endpoint: &str) -> String {
+    // 402 是**账户余额不足**（硅基流动 code 30001 / OpenRouter 等同一口径），不是「你额度用超了」。
+    // 只说「HTTP 402」会让用户误以为平台在偷偷限额——实测这一条就是「还没用就限额」的错觉来源。
+    if status == 402 {
+        let reason = serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .or_else(|| v.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.trim().to_string())
+            })
+            .filter(|s| !s.is_empty());
+        return match reason {
+            Some(m) => format!("该上游 Key 余额不足（HTTP 402）：{m}"),
+            None => "该上游 Key 余额不足（HTTP 402）".to_string(),
+        };
+    }
     if status == 429 {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
             if let Some(msg) = v
