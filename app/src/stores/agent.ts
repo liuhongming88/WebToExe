@@ -2648,13 +2648,14 @@ export const useAgentStore = defineStore("agent", {
         }
 
         const reason = `路由派发失败：${lastErr || "没有可用站点"}`;
-        if (await this.fallbackToApi(text, reason)) return true;
+        // 专业/儿童模式最终兜底不允许「没结果」：未配置副脑也强制走内置免费池（默认免费路由）
+        if (await this.fallbackToApi(text, reason, { force: true })) return true;
         this.stop("failed", reason);
         return false;
       } catch (e) {
         const reason = `路由派发失败：${errMsg(e)}`;
         log.push("SYS", reason, "err");
-        if (await this.fallbackToApi(text, reason)) return true;
+        if (await this.fallbackToApi(text, reason, { force: true })) return true;
         this.stop("failed", reason);
         return false;
       } finally {
@@ -3772,7 +3773,7 @@ export const useAgentStore = defineStore("agent", {
           // D4：先判空转上限，超过 5 分钟直接停，不再无限切站重发
           if (this.guardNoProgress()) return;
           log.push("SYS", "连续 3 次强制抓取仍无代码：判定当前站点本轮无产出，切换备用站点", "warn");
-          if (this.mode === "auto") void this.failoverSite("连续 3 次强制抓取无代码");
+          if (this.mode === "auto") void this.webExhaustedFallback("连续 3 次强制抓取无代码");
         }
         return;
       }
@@ -3781,7 +3782,7 @@ export const useAgentStore = defineStore("agent", {
         // 绝不回传纠正指令死等，直接按路由顺位切下一个站点并重发。
         this.noCodeHint = "";
         log.push("WEB", p.message || "当前网站限流，自动切换下一个站点", "warn");
-        if (this.mode === "auto") void this.failoverSite(p.message || "");
+        if (this.mode === "auto") void this.webExhaustedFallback(p.message || "当前网站限流");
         return;
       }
       if (p.stage === "reply-timeout") {
@@ -3987,10 +3988,11 @@ export const useAgentStore = defineStore("agent", {
     /** 输入框失效的最终兜底：自愈未果后，API 兜底生成或判定失败 */
     handleInputMissingFinal(p: WebAiStatus) {
       const log = useLogStore();
-      // 所有站点都失败且启用兜底：改用 API 直接生成
-      if (this.apiFallbackEnabled && this.originalRequirement && !this.apiFallbackBusy) {
+      // 所有站点都失败：改用 API 直接生成。专业/儿童模式不许「没结果」——
+      // 不再卡设置页开关，未配置副脑也强制走内置免费池（默认免费路由）。
+      if (this.originalRequirement && !this.apiFallbackBusy) {
         const reason = p.message || "网页输入框不可用";
-        void this.fallbackToApi(this.originalRequirement, reason).then((ok) => {
+        void this.fallbackToApi(this.originalRequirement, reason, { force: true }).then((ok) => {
           if (!ok) this.stop("failed", `${reason}；API 兜底未成功，请人工接管`);
         });
         return;
@@ -6124,17 +6126,42 @@ export const useAgentStore = defineStore("agent", {
      * 真机历史日志：开自动编译后无新需求，平台每 20 秒强制抓取、每 3 次切站，
      * 从 21:21 持续到 22:23（约 60 分钟、上百次重试、零产出、无提示）。
      */
+    /**
+     * 网页通道彻底走尽时的最终兜底（2026-11-28 口径：专业/儿童不许「没结果」）：
+     * 先按顺位切备用站点；无站可切 → 强制内置免费池出码；再不成才判失败。
+     */
+    async webExhaustedFallback(reason: string) {
+      if (this.mode !== "auto" || this.siteFailovering) return;
+      const moved = await this.failoverSite(reason);
+      if (moved || this.siteFailovering) return;
+      if (this.originalRequirement && !this.apiFallbackBusy) {
+        const ok = await this.fallbackToApi(this.originalRequirement, reason, { force: true });
+        if (ok) return;
+      }
+      this.stop("failed", `${reason}；免费池兜底也未成功，请人工接管`);
+    },
+
     guardNoProgress(): boolean {
       if (this.mode !== "auto" || !this.autoStartedAt) return false;
       const LIMIT_MS = 5 * 60_000;
       if (Date.now() - this.autoStartedAt < LIMIT_MS) return false;
-      const msg = "网页连续 5 分钟没有产出任何代码，已自动停止抓取（避免无限空转）。请手动重发需求或更换站点。";
+      const msg = "网页连续 5 分钟没有产出任何代码，已自动停止抓取（避免无限空转）。";
       this.autoStartedAt = 0;
       this.autoRunArmed = false;
       useLogStore().push("SYS", msg, "err");
-      useToastStore().push(msg, 8000);
-      this.stop("failed", msg);
       void this.stopWebCapture();
+      // 不许「没结果」：停止网页空转后强制走内置免费池做最终兜底，兜底也不成才判失败
+      if (this.originalRequirement && !this.apiFallbackBusy) {
+        void this.fallbackToApi(this.originalRequirement, msg, { force: true }).then((ok) => {
+          if (!ok) {
+            useToastStore().push(`${msg} 免费池兜底也未成功，请手动重发需求或更换站点。`, 8000);
+            this.stop("failed", msg);
+          }
+        });
+        return true;
+      }
+      useToastStore().push(`${msg} 请手动重发需求或更换站点。`, 8000);
+      this.stop("failed", msg);
       return true;
     },
 
@@ -6169,8 +6196,9 @@ export const useAgentStore = defineStore("agent", {
           "err",
         );
         useToastStore().push("检测到 API 输出截断，已调大 max_tokens，请重试", 4000);
-        if (this.apiFallbackEnabled && this.originalRequirement) {
-          const ok = await this.fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）");
+        if (this.originalRequirement) {
+          // 不许「没结果」：未配置副脑也强制走内置免费池兜底
+          const ok = await this.fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）", { force: true });
           if (ok) return;
         }
         this.stop("failed", "API 输出被截断，备用通道兜底失败");
@@ -6194,7 +6222,12 @@ export const useAgentStore = defineStore("agent", {
           goOn = false;
         }
         if (!goOn) {
-          log.push("SYS", "用户选择停止重试：网页连续 3 轮未产出代码，自动托管停止", "err");
+          log.push("SYS", "用户选择停止重试：网页连续 3 轮未产出代码，停止网页注入，转内置免费池兜底", "err");
+          // 停止的是「网页重试」（防封号），不是任务本身：免费池兜底不碰网页，仍要给出结果
+          if (this.originalRequirement) {
+            const ok = await this.fallbackToApi(this.originalRequirement, "网页连续 3 轮未吐出代码（用户停止网页重试）", { force: true });
+            if (ok) return;
+          }
           this.stop("failed", "网页连续 3 轮未吐出代码，已按用户选择停止重试");
           return;
         }
@@ -6213,21 +6246,27 @@ export const useAgentStore = defineStore("agent", {
           `网页连续 ${this.noCodeRounds} 轮未输出代码块，自动降级到备用 API 生成…`,
           "warn",
         );
-        if (this.apiFallbackEnabled && this.originalRequirement) {
+        if (this.originalRequirement) {
+          // 不许「没结果」：未配置副脑也强制走内置免费池
           const ok = await this.fallbackToApi(
             this.originalRequirement,
             `网页连续 ${this.noCodeRounds} 轮未抓到代码`,
+            { force: true },
           );
           if (ok) return;
           this.stop("failed", "网页连续多轮未输出代码，备用 API 兜底也失败");
           return;
         }
-        this.stop("failed", "网页连续多轮未输出代码，且未启用备用 API");
+        this.stop("failed", "网页连续多轮未输出代码，且需求上下文为空无法兜底");
         return;
       }
       // ④ 前 2 轮：未到阈值，回传纠正指令让内置 RPA 继续重试
       if (this.round >= this.maxRounds) {
-        log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，自动托管停止`, "err");
+        log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，转内置免费池做最终兜底`, "err");
+        if (this.originalRequirement) {
+          const ok = await this.fallbackToApi(this.originalRequirement, `网页已重试 ${this.maxRounds} 轮仍未拿到代码`, { force: true });
+          if (ok) return;
+        }
         this.stop("failed", `已重试 ${this.maxRounds} 轮仍未拿到代码，自动托管停止`);
         return;
       }

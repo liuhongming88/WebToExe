@@ -1,0 +1,79 @@
+// 2026-11-28 三模式完整链路闭环的回归锁（源码契约）。
+// 刘总口径：
+//   1. 儿童 / 专业模式必须「网页 AI 最终兜底」，不许以「没结果」收场；
+//   2. 开发者模式 API 兜底（工具闭环失败 → 纯 API 流水线）；
+//   3. UI 必须有专业模式入口（此前只剩儿童一档、关掉强制落开发者终端，专业工作台无入口）；
+//   4. 儿童模式按钮对应功能必须真实落地（API 命令均有 Rust 实现）。
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
+const MODE = "../src/components/common/ModeSwitch.vue";
+const TITLEBAR = "../src/components/layout/TitleBar.vue";
+const KID = "../src/components/kid/KidHome.vue";
+const AGENT = "../src/stores/agent.ts";
+const DEVMODE = "../src/stores/devmode.ts";
+
+describe("三档模式切换 · 专业模式入口恢复", () => {
+  it("ModeSwitch 三档齐全：kid / pro / dev 都能选，进专业会恢复网页会话形态", () => {
+    const src = read(MODE);
+    expect(src).toContain("select('kid')");
+    expect(src).toContain("select('pro')");
+    expect(src).toContain("select('dev')");
+    // 专业 = 退儿童 + 退终端 + 会话切回聊天（网页 AI 工作台露出）
+    expect(src).toMatch(/dev\.setEnabled\(false\);\s*\n\s*if \(!session\.isChat\) session\.setMode\("chat"\)/);
+    // 不再存在「关掉儿童强制进开发者终端」的旧逻辑
+    expect(src).not.toContain("if (!dev.enabled) dev.setEnabled(true)");
+  });
+
+  it("标题栏常驻三档切换（儿童态也可见），不再有强制回终端的单独退出键", () => {
+    const tb = read(TITLEBAR);
+    expect(tb).toContain('<ModeSwitch class="tb-kid" variant="single"');
+    expect(tb).not.toContain('v-if="!kid.enabled" class="tb-kid"');
+    expect(tb).not.toContain("exitKid");
+    expect(tb).not.toContain("tb-exit");
+  });
+});
+
+describe("儿童模式 · API 失败 → 网页 AI 最终兜底", () => {
+  it("dispatch 在 API 兜底失败后转总控派发（网页 AI 出码 → RPA 抓取 → 编译），两路皆败才如实告知", () => {
+    const src = read(KID);
+    const apiAt = src.indexOf('agent.fallbackToApi(text, "儿童模式：API 通道直出游戏"');
+    const webAt = src.indexOf("const webOk = await orchestrator.dispatch(text)");
+    expect(apiAt).toBeGreaterThan(-1);
+    expect(webAt).toBeGreaterThan(apiAt);
+    // 网页兜底成功同样清空输入框；失败才置 failed
+    expect(src).toMatch(/if \(webOk\) \{\s*\n\s*draft\.value = "";\s*\n\s*return;\s*\n\s*\}/);
+    expect(src).toContain("API 和网页 AI 都试过了");
+  });
+});
+
+describe("专业模式 · 网页通道走尽不许「没结果」", () => {
+  it("routeAndSend 终局兜底强制走内置免费池（不再卡设置页开关）", () => {
+    const src = read(AGENT);
+    const hits = src.match(/fallbackToApi\(text, reason, \{ force: true \}\)/g) ?? [];
+    expect(hits.length).toBe(2);
+  });
+
+  it("输入框失效终局 / 空转上限 / 站点走尽 / 截断 / 轮次上限 都有强制免费池兜底", () => {
+    const src = read(AGENT);
+    // 输入框失效：不再以 apiFallbackEnabled 为闸门
+    expect(src).toMatch(/handleInputMissingFinal[\s\S]{0,400}fallbackToApi\(this\.originalRequirement, reason, \{ force: true \}\)/);
+    // 站点走尽统一收口
+    expect(src).toContain("async webExhaustedFallback(reason: string)");
+    expect(src).toContain('void this.webExhaustedFallback("连续 3 次强制抓取无代码")');
+    // 空转上限：停抓取后强制兜底
+    expect(src).toMatch(/guardNoProgress\(\)[\s\S]{0,900}fallbackToApi\(this\.originalRequirement, msg, \{ force: true \}\)/);
+    // 截断与轮次上限
+    expect(src).toContain('fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）", { force: true })');
+    expect(src).toMatch(/fallbackToApi\(this\.originalRequirement, `网页已重试 \$\{this\.maxRounds\} 轮仍未拿到代码`, \{ force: true \}\)/);
+  });
+});
+
+describe("开发者模式 · API 兜底链", () => {
+  it("工具闭环未完成 → 回退纯 API 流水线 generate（brain.rs 动态语言兜底）", () => {
+    const src = read(DEVMODE);
+    expect(src).toMatch(/工具闭环未完成[\s\S]{0,260}await this\.generate\(req\)/);
+  });
+});
