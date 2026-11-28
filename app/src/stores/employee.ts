@@ -891,11 +891,21 @@ export const useEmployeeStore = defineStore("employee", {
           if (!target) {
             return `已召唤「@${alias}」。请描述你的问题，例如：@${alias} 帮我定位这个编译报错`;
           }
+          // 🎯 专家技能落地闭环（V9.0.2）：专家声明的主技能（cpp_qt / python / mobile_web…）
+          //    派发前挂载为当前技能 → skillBlock()（systemProtocol）把该技能知识库全文注入 Prompt，
+          //    而不是只换一句人设开场白。此前这里只注入 persona、忽略 emp.skills（声明技能≠挂载技能）。
+          //    挂载走标准 skills.select（manual 锁定）→ orchestrator.dispatch → routeAndSend → routeSkill
+          //    非 auto 直接尊重，skillBlock 生效；remember=false 不污染用户偏好库。
+          const mounted = await this.mountExpertSkill(emp);
           const persona = this.expertPrompts[emp.id] ?? "";
           const text = persona
             ? `【专家模式 · ${emp.name}】${persona}\n\n【任务】${target}`
             : target;
-          log.push("SYS", `🧑‍💼 专家「${emp.name}」接管：${target}`, "info");
+          log.push(
+            "SYS",
+            `🧑‍💼 专家「${emp.name}」接管：${target}${mounted ? `（已挂载技能「${mounted}」知识库）` : ""}`,
+            "info",
+          );
           const { useOrchestratorStore } = await import("./orchestrator");
           const ok = await useOrchestratorStore().dispatch(text);
           return ok
@@ -921,6 +931,31 @@ export const useEmployeeStore = defineStore("employee", {
       const emp = this.experts.find((e) => e.id === expertId);
       if (!emp) return "专家不存在或清单未加载";
       return this.routeEmployee(emp, task);
+    },
+
+    /**
+     * 🎯 专家技能落地闭环（V9.0.2）：把专家声明的主技能挂载为当前技能，
+     * 让 skillBlock()（systemProtocol）把该技能知识库全文注入 Prompt——
+     * 而不是只换一句人设开场白、专家专业技能与编译约束根本进不了模型。
+     * 挂载失败/技能库无此项一律静默返回空串：挂载是增强，绝不阻断专家派发。
+     * @returns 实际挂载的技能名；未挂载返回 ""。
+     */
+    async mountExpertSkill(emp: EmployeeMeta): Promise<string> {
+      const primary = emp.skills?.map((s) => (s || "").trim()).find((s) => s);
+      if (!primary) return "";
+      try {
+        const { useSkillsStore } = await import("./skills");
+        const skills = useSkillsStore();
+        // 技能库未加载/无此项：不挂载，交给原技能（避免把专家派发绑到不存在的技能上）
+        if (!skills.list.some((s) => s.name === primary)) return "";
+        if (skills.current === primary) return primary; // 已是目标技能，无需切换
+        const err = await skills.select(primary, false); // remember=false：不沉淀成用户偏好
+        if (err) return "";
+        useLogStore().push("SKILL", `🧑‍💼 专家技能落地：已挂载「${primary}」知识库进派发 Prompt`, "ok");
+        return primary;
+      } catch {
+        return "";
+      }
     },
 
     /**

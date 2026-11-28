@@ -14,6 +14,8 @@ const TITLEBAR = "../src/components/layout/TitleBar.vue";
 const KID = "../src/components/kid/KidHome.vue";
 const AGENT = "../src/stores/agent.ts";
 const DEVMODE = "../src/stores/devmode.ts";
+const PROMPTS = "../src/stores/agentPrompts.ts";
+const EMPLOYEE = "../src/stores/employee.ts";
 
 describe("三档模式切换 · 专业模式入口恢复", () => {
   it("ModeSwitch 三档齐全：kid / pro / dev 都能选，进专业会恢复网页会话形态", () => {
@@ -92,5 +94,41 @@ describe("三模式最终兜底 · finalFallback 按模式分流（V9.0.2 真链
     const src = read(AGENT);
     expect(src).toContain("finalFallbackBusy: false");
     expect(src).toMatch(/if \(this\.finalFallbackBusy \|\| this\.apiFallbackBusy\) return false/);
+  });
+});
+
+describe("游戏技能接入儿童板块 · 网页首轮注入技能知识库（V9.0.2）", () => {
+  it("liteProtocol 极简分支：儿童模式注入 skillBlock（kid_game_ui 全文），专业保持极简", () => {
+    const src = read(PROMPTS);
+    const start = src.indexOf("function liteProtocol(");
+    const seg = src.slice(start, src.indexOf("export function systemProtocol(", start));
+    // 儿童极简分支：kidSkill（skillBlock）在 compileConstraint 之前，最高优先级
+    expect(seg).toMatch(
+      /isPlainWebMode\(\)[\s\S]{0,300}const kidSkill = useKidmodeStore\(\)\.enabled \? skillBlock\(\) : ""/,
+    );
+    expect(seg).toMatch(/return \[\s*\n\s*kidSkill,\s*\n\s*compileConstraintBlock\(language\)/);
+    // 马卡龙风视觉规则仍然保留
+    expect(seg).toContain("kidStyleRule(language)");
+  });
+});
+
+describe("专家技能落地闭环 · 派发前挂载声明技能（V9.0.2）", () => {
+  it("routeEmployee 专家分支调用 mountExpertSkill 挂载技能知识库", () => {
+    const src = read(EMPLOYEE);
+    // 专家派发前先挂载技能
+    expect(src).toMatch(
+      /if \(emp\.kind === "expert"\)[\s\S]{0,600}const mounted = await this\.mountExpertSkill\(emp\)/,
+    );
+  });
+
+  it("mountExpertSkill 取声明主技能并 select（manual 锁定 → skillBlock 生效）", () => {
+    const src = read(EMPLOYEE);
+    expect(src).toContain("async mountExpertSkill(emp: EmployeeMeta)");
+    // 取专家声明的第一个非空技能
+    expect(src).toContain('emp.skills?.map((s) => (s || "").trim()).find((s) => s)');
+    // 技能库无此项不挂载（防把派发绑到不存在技能）
+    expect(src).toMatch(/if \(!skills\.list\.some\(\(s\) => s\.name === primary\)\) return "";/);
+    // manual 锁定 + remember=false（不污染用户偏好），select 后 skillBlock 注入知识库
+    expect(src).toMatch(/async mountExpertSkill[\s\S]{0,600}await skills\.select\(primary, false\)/);
   });
 });

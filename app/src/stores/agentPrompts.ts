@@ -1029,7 +1029,18 @@ export function liteProtocol(requirement: string, siteId: string, contextBlock =
   // 专业 / 儿童模式：网页 AI 本来就懂用户意图，这里只给编译约束块 + 需求本体，
   // 平台规则、设计基调、站点偏好一概不发——用户要的就是「贴需求 → 收码 → 编译」。
   if (isPlainWebMode()) {
-    return [compileConstraintBlock(language), kidStyleRule(language), contextBlock, "【用户需求】" + requirement]
+    // 🎮 游戏技能接入儿童板块（V9.0.2 真链路）：儿童模式网页首轮也要注入当前技能知识库
+    //    （kid_game_ui），否则网页 AI 只拿到通用马卡龙规则、丢掉游戏技能正文
+    //    （果冻风 H5 规范 + 角色美术 + 游戏机制 + 对比度铁律）——技能知识只在 API 兜底链路生效、
+    //    网页主链路断掉。专业模式保持极简（贴需求→收码），不加技能正文，行为不变。
+    const kidSkill = useKidmodeStore().enabled ? skillBlock() : "";
+    return [
+      kidSkill,
+      compileConstraintBlock(language),
+      kidStyleRule(language),
+      contextBlock,
+      "【用户需求】" + requirement,
+    ]
       .filter(Boolean)
       .join("\n\n");
   }

@@ -44,8 +44,10 @@ describe("专家中心", () => {
     expect(src).not.toContain("暂无会话通道");
     const at = src.indexOf('if (emp.kind === "expert")');
     expect(at).toBeGreaterThan(-1);
-    const branch = src.slice(at, at + 700);
+    // 窗口 1200：V9.0.2 起专家分支先挂载声明技能（mountExpertSkill）再注入 persona、派发
+    const branch = src.slice(at, at + 1200);
     expect(branch).toContain("expertPrompts");
+    expect(branch).toContain("mountExpertSkill");
     expect(branch).toContain("dispatch(");
     expect(src).toContain("dispatchExpert");
   });
