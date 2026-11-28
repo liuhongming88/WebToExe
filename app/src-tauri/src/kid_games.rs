@@ -188,7 +188,8 @@ pub async fn kid_disassemble(image_path: String, prompt: Option<String>) -> Resu
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| DISASM_ASK.to_string());
     let system = "你是儿童科普图解老师：用孩子能懂的话讲清物品的内部结构，短句、亲切。\
-回答里必须包含一段完整的 3D 立体爆炸分解图 SVG——零件要立体（有厚度、有明暗面）、\
+回答最开头先单独写一行物品类别标签：【物品】名称（2-4个字，如【物品】闹钟），\
+然后回答里必须包含一段完整的 3D 立体爆炸分解图 SVG——零件要立体（有厚度、有明暗面）、\
 从中心爆炸式散开、等轴测/透视视角有纵深，绝不能是平面果冻色块图。";
     crate::brain::chat_vision(&data_url, &ask, system, 2400)
         .await

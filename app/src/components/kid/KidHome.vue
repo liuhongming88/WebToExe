@@ -10,6 +10,7 @@ import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
 import LineIcon from "../common/LineIcon.vue";
 import KidMathSticks from "./KidMathSticks.vue";
+import KidItem3D from "./KidItem3D.vue";
 import {
   contrastText,
   KID_PALETTE,
@@ -255,10 +256,22 @@ const DISASM_PROMPT =
   "帮我画这个物品的内部解剖图解：外壳半透明，内部零件每个都用中文标签+引线标注名称和作用，" +
   "马卡龙果冻风大圆角高对比配色。";
 
-/** 🧩 拆解结果：{ text: 文字说明, svg: 图解（可空）, img: 原图预览 } */
-const disasmResult = ref<{ text: string; svg: string; img: string } | null>(null);
+/** 🧩 拆解结果：{ text: 文字说明, svg: 图解（可空）, item: 物品类别, img: 原图预览 } */
+const disasmResult = ref<{ text: string; svg: string; img: string; item: string } | null>(null);
 /** 拆解进行中（按钮置灰 + 页面提示，避免孩子以为没反应反复点） */
 const disasmBusy = ref(false);
+
+/** 从模型回复里提取物品类别标签：【物品】名称 */
+function pickItemName(text: string): string {
+  const m = text.match(/【物品】\s*([^\s\n】]{1,8})/);
+  return m ? m[1].trim() : "";
+}
+
+/** 物品是否命中内置 3D 模型库（闹钟 / 车 / 机器人），命中才渲染 3D 构建图 */
+function matchItem3D(item: string): boolean {
+  const n = item.replace(/\s/g, "");
+  return /闹钟|钟|表/.test(n) || /车|汽车|小车|玩具车|卡车/.test(n) || /机器人|机人|机甲|机器/.test(n);
+}
 
 /** 清掉脚本/外链/事件属性，防注入 */
 function sanitizeSvg(svg: string): string {
@@ -297,16 +310,21 @@ async function startVision(
   if (disasmBusy.value) return;
   disasmBusy.value = true;
   toast.push("🔧 马上开始拆解，请稍后…", 3600);
-  disasmResult.value = { text: "正在拆开看看…", svg: "", img: img.url };
+  disasmResult.value = { text: "正在拆开看看…", svg: "", img: img.url, item: "" };
   try {
     const raw = await api.kidDisassemble(img.path, prompt);
     const svg = pickSvg(raw);
-    // 去掉正文里的 SVG 源码，只留给孩子看的说明文字
-    const text = raw.replace(/<svg[\s\S]*?<\/svg>/gi, "").trim();
+    const item = pickItemName(raw);
+    // 去掉正文里的 SVG 源码与物品类别标签，只留给孩子看的说明文字
+    const text = raw
+      .replace(/<svg[\s\S]*?<\/svg>/gi, "")
+      .replace(/【物品】\s*[^\s\n】]{1,8}/, "")
+      .trim();
     disasmResult.value = {
       text: text || "拆好啦！看看下面的图解～",
       svg,
       img: img.url,
+      item,
     };
     toast.push(svg ? "✅ 拆开啦！看看里面的零件～" : "✅ 拆开啦！下面的说明看清楚哦～", 3200);
   } catch (e) {
@@ -804,6 +822,11 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
           </div>
           <div class="disasm-info">
             <div v-if="disasmBusy" class="disasm-loading">马上开始拆解，请稍后…</div>
+            <KidItem3D
+              v-else-if="disasmResult.item && matchItem3D(disasmResult.item)"
+              :item-name="disasmResult.item"
+              class="disasm-3d"
+            />
             <div v-else-if="disasmResult.svg" class="disasm-svg" v-html="disasmResult.svg"></div>
             <p v-if="disasmResult.text" class="disasm-text">{{ disasmResult.text }}</p>
           </div>
@@ -1698,6 +1721,11 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   padding: 40px 8px;
   font-size: 17px;
   color: #6b5f66;
+}
+
+.disasm-3d {
+  width: 100%;
+  height: 320px;
 }
 
 .disasm-svg {
