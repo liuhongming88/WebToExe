@@ -173,11 +173,8 @@ async function closeWin() {
   }
 }
 
-/** 儿童模式唯一退出入口（图标不写中文，避免标题栏出现文字堆叠）。 */
-async function exitKid() {
-  await kid.set(false);
-  if (!dev.enabled) dev.setEnabled(true);
-}
+// 儿童模式退出不再单独放 🚀：标题栏常驻三档 ModeSwitch（👦/🛠/🚀），
+// 家长点 🛠 回专业工作台、点 🚀 回开发者终端，专业模式入口由此恢复。
 </script>
 
 <template>
@@ -207,21 +204,9 @@ async function exitKid() {
 
     <div class="tb-spacer"></div>
 
-    <!-- 儿童模式：唯一退出入口（🚀 回开发者终端），不再额外占一条 48px 顶栏 -->
-    <button
-      v-if="kid.enabled"
-      class="tb-exit"
-      type="button"
-      title="回到开发者终端"
-      aria-label="回到开发者终端"
-      @click.stop="exitKid"
-      @mousedown.stop
-    >
-      🚀
-    </button>
-
-    <!-- 👦 儿童模式入口：从底部坞搬到标题栏，放在手机图标左边（坞里不再为它单占一条） -->
-    <ModeSwitch v-if="!kid.enabled" class="tb-kid" variant="single" @mousedown.stop />
+    <!-- 三档模式切换（👦 儿童 / 🛠 专业 / 🚀 开发者）：常驻标题栏、手机图标左边。
+         儿童模式下同样可见——家长由此退出儿童进入专业 / 开发者，不再只有「强制回终端」一条路 -->
+    <ModeSwitch class="tb-kid" variant="single" @mousedown.stop />
 
     <!-- 右：📱 手机直连（紧贴最小化按钮左侧）→ 扩展中心【手机遥控】Tab -->
     <button
@@ -357,50 +342,43 @@ async function exitKid() {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
 }
-/* 儿童模式退出入口：只放图标，标题栏不出现中文字符堆叠 */
-.tb-exit {
-  width: 30px;
-  height: 26px;
-  margin-right: 4px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: transparent;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all .15s ease;
-}
-.tb-exit:hover {
-  border-color: var(--kid-primary, #FFB6C1);
-  background: var(--kid-primary-light, rgba(255, 182, 193, 0.18));
-  transform: translateY(-1px);
-}
-
-/* ---- 👦 儿童模式入口：与右侧手机图标同尺寸同悬停反馈（覆盖 ModeSwitch 自带的 .one） ---- */
+/* ---- 三档模式切换（👦/🛠/🚀）：根是三颗图标的并排组，尺寸交给 ModeSwitch 自身，
+       这里只留间距与标题栏内的悬停观感（覆盖到组内每颗 .one） ---- */
 .tb .tb-kid {
-  width: 32px;
-  height: 26px;
   margin-right: 2px;
-  border-radius: var(--r-sm, 8px);
-  background: transparent;
-  font-size: 15px;
   color: var(--text-muted);
 }
-.tb .tb-kid:hover {
+.tb .tb-kid :deep(.one) {
+  width: 30px;
+  height: 26px;
+  border-radius: var(--r-sm, 8px);
+  background: transparent;
+}
+.tb .tb-kid :deep(.one:hover) {
   transform: none;
   color: #23d5d5;
   background: rgba(35, 213, 213, 0.14);
   box-shadow: 0 0 0 1px rgba(35, 213, 213, 0.45) inset;
 }
-.tb .tb-kid:active { transform: scale(0.92); }
+.tb .tb-kid :deep(.one:active) { transform: scale(0.92); }
+.tb .tb-kid :deep(.one.on) {
+  color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset;
+}
 :global(:root[data-theme="light"]) .tb .tb-kid {
-  background: transparent;
-  box-shadow: none;
   color: #5b6472;
 }
-:global(:root[data-theme="light"]) .tb .tb-kid:hover {
+:global(:root[data-theme="light"]) .tb .tb-kid :deep(.one) {
+  background: transparent;
+  box-shadow: none;
+}
+:global(:root[data-theme="light"]) .tb .tb-kid :deep(.one:hover) {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent) inset;
+}
+:global(:root[data-theme="light"]) .tb .tb-kid :deep(.one.on) {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset;
 }
 
 /* 中间可拖拽空白 */

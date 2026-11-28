@@ -3,9 +3,11 @@ import { computed } from "vue";
 import LineIcon from "./LineIcon.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useSessionModeStore } from "../../stores/sessionMode";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
+const session = useSessionModeStore();
 
 withDefaults(
   defineProps<{ tone?: "auto" | "dark" | "light"; variant?: "tri" | "single" }>(),
@@ -13,70 +15,141 @@ withDefaults(
 );
 
 /**
- * 只有儿童一个档：专业模式取消，开发者终端是默认工作台。
- * 这颗按钮只负责「开/关儿童模式」——关掉就回开发者终端，不再有第三态。
+ * 三档模式切换（2026-11-28 恢复专业模式入口）：
+ *   👦 儿童 = 极简游戏大厅；🛠 专业 = 默认工作台（网页 AI + 主脑指令台）；🚀 开发者 = API 终端。
+ * 之前只剩儿童一档、关掉强制落开发者终端，专业模式整张工作台没有任何入口能到达——本次修复。
  */
-const kidOn = computed(() => kid.enabled);
-const tip = computed(() =>
-  kidOn.value
-    ? "儿童模式：点一下关闭，回开发者终端"
-    : "儿童模式：点一下开启（一键变简，生成直走内置免费池）",
+const current = computed<"kid" | "pro" | "dev">(() =>
+  kid.enabled ? "kid" : dev.enabled ? "dev" : "pro",
 );
 
-/** 开：先退掉开发者终端再进儿童；关：回开发者终端（终端才是默认工作台） */
-function toggleKid() {
-  if (kid.enabled) {
-    void kid.toggle();
-    // 儿童关掉后必须落回终端，不能掉进「专业模式」那张空壳工作台
-    if (!dev.enabled) dev.setEnabled(true);
+const TIPS: Record<"kid" | "pro" | "dev", string> = {
+  kid: "儿童模式：一键变简，生成直走内置免费池，失败自动兜底网页 AI",
+  pro: "专业模式：上方网页 AI 干活 + 下方主脑指令台（默认工作台）",
+  dev: "开发者模式：API 直连终端，工具闭环落盘编译",
+};
+
+/** 切档：三态互斥。进专业 = 退儿童 + 退终端 + 恢复网页会话形态（70/30 工作台） */
+async function select(target: "kid" | "pro" | "dev") {
+  if (target === current.value) return;
+  if (target === "kid") {
+    if (dev.enabled) dev.setEnabled(false);
+    await kid.set(true);
     return;
   }
-  if (dev.enabled) dev.setEnabled(false);
-  void kid.toggle();
+  if (kid.enabled) await kid.set(false);
+  if (target === "dev") {
+    dev.setEnabled(true);
+    return;
+  }
+  // 专业模式：开发者终端退出后 WebView 由 devmode.setEnabled(false) / MainLayout watcher 恢复；
+  // 会话用途切回「聊天」让上方网页 AI 重新露出（专业工作台的既定形态）。
+  dev.setEnabled(false);
+  if (!session.isChat) session.setMode("chat");
 }
 </script>
 
 <template>
-  <!-- 单图标版（标题栏）：线性轮廓的儿童头像，配色跟随所在工具栏——
+  <!-- 单图标版（标题栏）：三颗线性轮廓图标并排，配色跟随所在工具栏——
        与旁边的手机 / 网页 AI 图标同一套观感，不再用彩色 emoji -->
-  <button
+  <div
     v-if="variant === 'single'"
-    class="one"
-    :class="[tone, { on: kidOn }]"
-    role="tab"
-    :aria-selected="kidOn"
-    :aria-label="tip"
-    :title="tip"
-    @click.stop="toggleKid()"
+    class="one-group"
+    :class="tone"
+    role="tablist"
+    aria-label="模式切换"
   >
-    <LineIcon name="kid" :size="15" />
-  </button>
+    <button
+      class="one"
+      :class="[tone, { on: current === 'kid' }]"
+      role="tab"
+      :aria-selected="current === 'kid'"
+      :aria-label="TIPS.kid"
+      :title="TIPS.kid"
+      @click.stop="select('kid')"
+    >
+      <LineIcon name="kid" :size="15" />
+    </button>
+    <button
+      class="one"
+      :class="[tone, { on: current === 'pro' }]"
+      role="tab"
+      :aria-selected="current === 'pro'"
+      :aria-label="TIPS.pro"
+      :title="TIPS.pro"
+      @click.stop="select('pro')"
+    >
+      <LineIcon name="wrench" :size="15" />
+    </button>
+    <button
+      class="one"
+      :class="[tone, { on: current === 'dev' }]"
+      role="tab"
+      :aria-selected="current === 'dev'"
+      :aria-label="TIPS.dev"
+      :title="TIPS.dev"
+      @click.stop="select('dev')"
+    >
+      <LineIcon name="rocket" :size="15" />
+    </button>
+  </div>
 
-  <!-- 分段版（儿童页内）：同样只有儿童一档，亮起表示当前就在儿童模式 -->
+  <!-- 分段版（儿童页内 / 坞内）：三档齐全，亮起表示当前所在档位 -->
   <div v-else class="seg" :class="tone" role="tablist" aria-label="模式切换">
     <button
       class="seg-item"
-      :class="{ on: kidOn }"
+      :class="{ on: current === 'kid' }"
       role="tab"
-      :aria-selected="kidOn"
+      :aria-selected="current === 'kid'"
       aria-label="儿童"
-      :title="tip"
-      @click.stop="toggleKid()"
+      :title="TIPS.kid"
+      @click.stop="select('kid')"
     >
       <span aria-hidden="true">👦</span>
       <span class="sr">儿童</span>
+    </button>
+    <button
+      class="seg-item"
+      :class="{ on: current === 'pro' }"
+      role="tab"
+      :aria-selected="current === 'pro'"
+      aria-label="专业"
+      :title="TIPS.pro"
+      @click.stop="select('pro')"
+    >
+      <span aria-hidden="true">🛠</span>
+      <span class="sr">专业</span>
+    </button>
+    <button
+      class="seg-item"
+      :class="{ on: current === 'dev' }"
+      role="tab"
+      :aria-selected="current === 'dev'"
+      aria-label="开发者"
+      :title="TIPS.dev"
+      @click.stop="select('dev')"
+    >
+      <span aria-hidden="true">🚀</span>
+      <span class="sr">开发者</span>
     </button>
   </div>
 </template>
 
 <style scoped>
-/* ===== 单图标版（浮动坞 / 终端工具栏） ===== */
+/* ===== 单图标版（标题栏 / 终端工具栏）：三颗并排 ===== */
+.one-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
 .one {
   display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0;
   width: 32px; height: 32px; padding: 0;
   border: none; border-radius: 9px;
   background: rgba(0, 0, 0, 0.22);
+  color: inherit;
   font-size: 16px; line-height: 1; cursor: pointer;
   user-select: none;
   transition: opacity 0.3s ease, transform 0.24s ease, background 0.4s ease;
@@ -88,10 +161,10 @@ function toggleKid() {
 :global(:root[data-theme="light"]) .one.auto {
   background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4;
 }
-/* 儿童模式开启时点亮描边，一眼看出当前在哪一档 */
+/* 当前档位点亮描边，一眼看出在哪一档 */
 .one.on { box-shadow: inset 0 0 0 1px rgba(91, 157, 255, 0.65); }
 
-/* ===== 分段版（儿童页内）===== */
+/* ===== 分段版（儿童页内 / 坞内）===== */
 .seg {
   position: relative;
   display: inline-flex; align-items: stretch; flex-shrink: 0;

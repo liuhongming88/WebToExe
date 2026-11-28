@@ -12,9 +12,9 @@ const DOCK = "workbench/FloatingDock.vue";
 const LAYOUT = "layout/MainLayout.vue";
 
 describe("📐 真机审查第 2 轮 · 儿童模式入口", () => {
-  it("标题栏里有 👦，且排在手机图标左边；底部坞里不再有它", () => {
+  it("标题栏里有模式切换（三档常驻，2026-11-28 恢复专业入口后不再按儿童态隐藏），且排在手机图标左边；底部坞里不再有它", () => {
     const tb = read(TITLEBAR);
-    const kidAt = tb.indexOf('<ModeSwitch v-if="!kid.enabled" class="tb-kid" variant="single"');
+    const kidAt = tb.indexOf('<ModeSwitch class="tb-kid" variant="single"');
     const phoneAt = tb.indexOf('class="tb-phone"');
     expect(kidAt).toBeGreaterThan(-1);
     expect(phoneAt).toBeGreaterThan(kidAt);
