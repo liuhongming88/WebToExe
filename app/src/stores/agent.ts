@@ -3819,7 +3819,14 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", p.message || "[RPA] 网页状态异常或被风控，请手动刷新或更换网页！", "err");
         this.status = "⚠ 网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页";
         if (this.mode === "auto") {
-          this.stop("failed", "网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页后重新发起");
+          // 不许「没结果」：网页风控熔断后强制内置免费池兜底（不碰网页，无风控风险）
+          if (this.originalRequirement && !this.apiFallbackBusy) {
+            void this.fallbackToApi(this.originalRequirement, "网页状态异常或被风控", { force: true }).then((ok) => {
+              if (!ok) this.stop("failed", "网页状态异常或被风控，免费池兜底也未成功，请手动刷新或更换网页后重新发起");
+            });
+          } else {
+            this.stop("failed", "网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页后重新发起");
+          }
         }
         return;
       }
@@ -4349,9 +4356,16 @@ export const useAgentStore = defineStore("agent", {
           log.push("AGENT", msg, "err");
           useToastStore().push(msg, 8000);
           this.autoRunArmed = false; // 熔断=本轮彻底结束，禁止抓到页面残留代码后又自动复活
-          this.stop("failed", msg);
           // 熔断属于「本轮彻底结束」：物理停掉网页侧抓取，别让日志判中止后 RPA 还在跑
           void this.stopWebCapture();
+          // 不许「没结果」：网页反复不合规 → 强制内置免费池重新出码（全新来源，非页面残留）
+          if (this.originalRequirement && !this.apiFallbackBusy) {
+            void this.fallbackToApi(this.originalRequirement, msg, { force: true }).then((ok) => {
+              if (!ok) this.stop("failed", msg);
+            });
+          } else {
+            this.stop("failed", msg);
+          }
         }
         return true;
       }
