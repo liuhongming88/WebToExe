@@ -299,6 +299,8 @@ export type ModelChatFn = (
   messages: unknown[],
   tools: unknown[],
   maxTokens?: number,
+  /** L6 角色（chat/research/architect/ui/code/os）：仅用于本机网关档位选择 */
+  role?: string,
 ) => Promise<ModelChatResponse>;
 
 export interface ModelToolLoopOptions extends ToolContext {
@@ -490,8 +492,8 @@ export interface ModelToolLoopResult {
   planHistory: Plan[];
 }
 
-const defaultChat: ModelChatFn = (messages, tools, maxTokens) =>
-  api.chatWithTools(messages, tools, maxTokens);
+const defaultChat: ModelChatFn = (messages, tools, maxTokens, role) =>
+  api.chatWithTools(messages, tools, maxTokens, role);
 
 /** 值转字符串（写盘回读校验用：兼容 string / 数字 / undefined） */
 function str(v: unknown): string {
@@ -985,6 +987,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           messages,
           toolSchemasForModel({ disclosed, role: opts.role, allowedTools: opts.allowedTools }),
           opts.maxTokens,
+          // 角色档位透给后端：仅本机网关会据此在 auto / fast 之间取档，私有 Key 直连时不生效
+          opts.role,
         ),
         { shouldStop: () => stopRequested(opts), lastActivity: lastDevStreamBeatAt },
       );

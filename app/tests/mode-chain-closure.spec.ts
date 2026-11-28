@@ -37,10 +37,10 @@ describe("三档模式切换 · 专业模式入口恢复", () => {
 });
 
 describe("儿童模式 · API 失败 → 网页 AI 最终兜底", () => {
-  it("dispatch 在 API 兜底失败后转总控派发（网页 AI 出码 → RPA 抓取 → 编译），两路皆败才如实告知", () => {
+  it("dispatch 在 API 兜底失败后转三模式最终兜底（儿童=网页 AI 出码 → RPA 抓取 → 编译），两路皆败才如实告知", () => {
     const src = read(KID);
     const apiAt = src.indexOf('agent.fallbackToApi(text, "儿童模式：API 通道直出游戏"');
-    const webAt = src.indexOf("const webOk = await orchestrator.dispatch(text)");
+    const webAt = src.indexOf("const webOk = await agent.finalFallback(text");
     expect(apiAt).toBeGreaterThan(-1);
     expect(webAt).toBeGreaterThan(apiAt);
     // 网页兜底成功同样清空输入框；失败才置 failed
@@ -50,24 +50,24 @@ describe("儿童模式 · API 失败 → 网页 AI 最终兜底", () => {
 });
 
 describe("专业模式 · 网页通道走尽不许「没结果」", () => {
-  it("routeAndSend 终局兜底强制走内置免费池（不再卡设置页开关）", () => {
+  it("routeAndSend 终局兜底强制走三模式最终兜底（不再卡设置页开关）", () => {
     const src = read(AGENT);
-    const hits = src.match(/fallbackToApi\(text, reason, \{ force: true \}\)/g) ?? [];
+    const hits = src.match(/finalFallback\(text, reason, \{ force: true \}\)/g) ?? [];
     expect(hits.length).toBe(2);
   });
 
-  it("输入框失效终局 / 空转上限 / 站点走尽 / 截断 / 轮次上限 都有强制免费池兜底", () => {
+  it("输入框失效终局 / 空转上限 / 站点走尽 / 截断 / 轮次上限 都有三模式最终兜底", () => {
     const src = read(AGENT);
     // 输入框失效：不再以 apiFallbackEnabled 为闸门
-    expect(src).toMatch(/handleInputMissingFinal[\s\S]{0,400}fallbackToApi\(this\.originalRequirement, reason, \{ force: true \}\)/);
+    expect(src).toMatch(/handleInputMissingFinal[\s\S]{0,400}finalFallback\(this\.originalRequirement, reason, \{ force: true \}\)/);
     // 站点走尽统一收口
     expect(src).toContain("async webExhaustedFallback(reason: string)");
     expect(src).toContain('void this.webExhaustedFallback("连续 3 次强制抓取无代码")');
     // 空转上限：停抓取后强制兜底
-    expect(src).toMatch(/guardNoProgress\(\)[\s\S]{0,900}fallbackToApi\(this\.originalRequirement, msg, \{ force: true \}\)/);
+    expect(src).toMatch(/guardNoProgress\(\)[\s\S]{0,900}finalFallback\(this\.originalRequirement, msg, \{ force: true \}\)/);
     // 截断与轮次上限
-    expect(src).toContain('fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）", { force: true })');
-    expect(src).toMatch(/fallbackToApi\(this\.originalRequirement, `网页已重试 \$\{this\.maxRounds\} 轮仍未拿到代码`, \{ force: true \}\)/);
+    expect(src).toContain('finalFallback(this.originalRequirement, "API 输出被截断（max_tokens 不足）", { force: true })');
+    expect(src).toMatch(/finalFallback\(this\.originalRequirement, `网页已重试 \$\{this\.maxRounds\} 轮仍未拿到代码`, \{ force: true \}\)/);
   });
 });
 
@@ -75,5 +75,22 @@ describe("开发者模式 · API 兜底链", () => {
   it("工具闭环未完成 → 回退纯 API 流水线 generate（brain.rs 动态语言兜底）", () => {
     const src = read(DEVMODE);
     expect(src).toMatch(/工具闭环未完成[\s\S]{0,260}await this\.generate\(req\)/);
+  });
+});
+
+describe("三模式最终兜底 · finalFallback 按模式分流（V9.0.2 真链路）", () => {
+  it("finalFallback 存在且按平台分流：开发者→API 兜底，儿童/专业→网页 AI（routeAndSend）", () => {
+    const src = read(AGENT);
+    expect(src).toContain("async finalFallback(");
+    expect(src).toMatch(/platform === "developer"[\s\S]{0,120}return this\.fallbackToApi\(req, reason, opts\)/);
+    // 儿童/专业：不再直接「没结果」，把需求送回网页 AI 流水线（busy 防重入闸 → routeAndSend）
+    expect(src).toMatch(/if \(this\.finalFallbackBusy \|\| this\.apiFallbackBusy\) return false[\s\S]{0,300}const ok = await this\.routeAndSend\(req\)/);
+    expect(src).toMatch(/platform: "developer" \| "kid" \| "professional"/);
+  });
+
+  it("finalFallbackBusy 防重入：已兜底进行中不再二次触发", () => {
+    const src = read(AGENT);
+    expect(src).toContain("finalFallbackBusy: false");
+    expect(src).toMatch(/if \(this\.finalFallbackBusy \|\| this\.apiFallbackBusy\) return false/);
   });
 });

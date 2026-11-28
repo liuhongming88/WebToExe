@@ -46,8 +46,8 @@ describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
   it("儿童模式纯文字：API 主通道 + 网页 AI 最终兜底（2026-11-28 刘总口径：不许没结果）", () => {
     const src = read(KID);
     expect(src).toContain("儿童模式：API 通道直出游戏");
-    // API 全通道失败后必须转总控派发走网页 AI，而不是直接报「没做出来」
-    expect(src).toContain("const webOk = await orchestrator.dispatch(text)");
+    // API 全通道失败后必须转三模式最终兜底（儿童=网页 AI），而不是直接报「没做出来」
+    expect(src).toContain("const webOk = await agent.finalFallback(text");
     expect(src).toMatch(/这次没做出来/);
   });
 });

@@ -212,12 +212,15 @@ export const miscApi = {
   /** language 按当前技能传 cpp/python/html：H5 兜底必须生成 HTML，不能按 C++ 提取 */
   generateViaApi: (requirement: string, language?: string) =>
     invoke<ApiGenerateResult>("generate_via_api", { requirement, language }),
-/** P1 工具循环：带 OpenAI function calling 的副脑对话（后端只透传，工具由前端执行） */
-  chatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number) =>
+/** P1 工具循环：带 OpenAI function calling 的副脑对话（后端只透传，工具由前端执行）。
+ *  role：L6 编排的当前角色，仅用于本机网关的档位选择（chat/research → fast，其余 auto）；
+ *  私有 Key 直连时后端忽略该参数，不会换掉用户的模型。 */
+  chatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number, role?: string) =>
     invoke<ToolChatResult>("chat_with_tools", {
       messages,
       tools,
       maxTokens: maxTokens ?? null,
+      role: role ?? null,
     }),
 /** P1 工具循环 · 开发者模式：走「开发者网关」配置（顶层 baseUrl/model/apiKey），
    *  不受 API 兜底开关限制；DevTerminal 需求经 toolRegistry 调 write_file / compile。 */

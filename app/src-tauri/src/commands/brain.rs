@@ -226,13 +226,22 @@ pub async fn refine_code(raw_code: String, language: Option<String>) -> brain::R
 
 /// P1 工具循环：带 OpenAI function calling 的一轮副脑对话。
 /// messages / tools 由前端 Agent Loop 维护，后端只做透传，不执行任何工具。
+/// `role`：L6 编排的当前角色（chat / research / architect / ui / code / os）。
+/// 只用来决定本机网关的档位（chat/research → fast，其余 auto），私有 Key 直连时完全无效。
 #[tauri::command]
 pub async fn chat_with_tools(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: Option<u32>,
+    role: Option<String>,
 ) -> Result<brain::ToolChatOutcome, AppError> {
-    brain::chat_with_tools(messages, tools, max_tokens.unwrap_or(8192)).await
+    brain::chat_with_tools(
+        messages,
+        tools,
+        max_tokens.unwrap_or(8192),
+        role.as_deref(),
+    )
+    .await
 }
 
 /// P1 工具循环 · 开发者模式：带 OpenAI function calling 的对话，走「开发者网关」配置

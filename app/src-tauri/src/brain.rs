@@ -7292,10 +7292,25 @@ pub struct ToolChatOutcome {
 /// P1 带工具的副脑对话（OpenAI function calling）：
 /// 后端只做「请求 + 透传」，不执行任何工具；工具执行与循环由前端 Agent Loop 负责。
 /// 配置与 `generate_code` 共用「API 兜底」通道，未启用时返回结构化错误由前端降级。
+/// P0 · 角色 → 网关档位（只调「档位」，绝不换厂商、绝不换 Key）。
+///
+/// 借鉴 oh-my-openagent 的 category→模型链：委派时不点名模型，只说任务类别。
+/// 我们真正有调度差异的只有本机网关的 `auto` / `fast` 两档：
+/// - 闲聊 / 检索（chat、research）走 `fast`：够用、首包快、不占免费池高分模型预算；
+/// - 架构 / 界面 / 编码 / 桌面操作（architect、ui、code、os）保持 `auto`：要质量。
+/// 非本机网关（私有 Key 直连如 Agnes / 硅基流动）一律返回 None —— 用户的模型不许被我们偷换。
+pub fn tier_for_role(role: &str) -> Option<&'static str> {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "chat" | "research" => Some("fast"),
+        _ => None,
+    }
+}
+
 pub async fn chat_with_tools(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: u32,
+    role: Option<&str>,
 ) -> Result<ToolChatOutcome, AppError> {
     let cfg = load_config();
     let fb = cfg.api_fallback.clone();
@@ -7304,7 +7319,17 @@ pub async fn chat_with_tools(
             .with_detail("工具循环需要可在设置中启用并保存 API 兜底配置"));
     }
     let base = crate::gateway::rewrite_local_url(&normalize_fallback_addr(&fb.base_url));
-    let model = fb.model.trim().to_string();
+    let mut model = fb.model.trim().to_string();
+    // 角色档位（P0）：只有本机网关认 auto/fast 这两档；别家网关收到 "fast" 会直接报模型不存在，
+    // 所以先判 base 是不是内置网关，再改档位。改完照原样当模型名发出去，不额外加工。
+    if let Some(tier) = role.and_then(tier_for_role) {
+        if is_builtin_gateway_url(&base) && (model.eq_ignore_ascii_case("auto") || model.is_empty()) {
+            if model != tier {
+                diag(&format!("[brain] 角色档位 {tier}（role={role:?}，原档位 {model}）"));
+            }
+            model = tier.to_string();
+        }
+    }
     if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::new(
             "BRAIN_CONFIG_INVALID",
@@ -10088,5 +10113,24 @@ mod code_gate_tests {
             Some(c) => !html_looks_complete(&c),
             None => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod role_tier_tests {
+    use super::tier_for_role;
+
+    /// P0 角色档位：chat / research 走 fast，其余角色不动档位（保持 auto）。
+    #[test]
+    fn tier_mapping_is_conservative() {
+        assert_eq!(tier_for_role("chat"), Some("fast"));
+        assert_eq!(tier_for_role("research"), Some("fast"));
+        assert_eq!(tier_for_role(" RESEARCH "), Some("fast"));
+        // 编码 / 架构 / 界面 / 桌面操作：要质量，绝不被降档
+        assert_eq!(tier_for_role("code"), None);
+        assert_eq!(tier_for_role("ui"), None);
+        assert_eq!(tier_for_role("architect"), None);
+        assert_eq!(tier_for_role("os"), None);
+        assert_eq!(tier_for_role(""), None);
     }
 }

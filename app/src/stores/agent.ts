@@ -748,6 +748,8 @@ export const useAgentStore = defineStore("agent", {
     apiFallbackEnabled: false,
     /** 兜底调用进行中，避免重复触发 */
     apiFallbackBusy: false,
+    /** 三模式最终兜底进行中（防重入：开发者=API、儿童/专业=网页 AI） */
+    finalFallbackBusy: false,
     /** 情境参谋最近一次的情境说明（模式/通道口径，供派发文本引用） */
     lastScoutNote: "",
     /** 情境参谋建议先问用户的那个问题（为空表示不需要澄清） */
@@ -2648,14 +2650,14 @@ export const useAgentStore = defineStore("agent", {
         }
 
         const reason = `路由派发失败：${lastErr || "没有可用站点"}`;
-        // 专业/儿童模式最终兜底不允许「没结果」：未配置副脑也强制走内置免费池（默认免费路由）
-        if (await this.fallbackToApi(text, reason, { force: true })) return true;
+        // 三模式最终兜底：开发者=API、儿童/专业=网页 AI（不许「没结果」）
+        if (await this.finalFallback(text, reason, { force: true })) return true;
         this.stop("failed", reason);
         return false;
       } catch (e) {
         const reason = `路由派发失败：${errMsg(e)}`;
         log.push("SYS", reason, "err");
-        if (await this.fallbackToApi(text, reason, { force: true })) return true;
+        if (await this.finalFallback(text, reason, { force: true })) return true;
         this.stop("failed", reason);
         return false;
       } finally {
@@ -2720,6 +2722,55 @@ export const useAgentStore = defineStore("agent", {
         return false;
       } finally {
         this.apiFallbackBusy = false;
+      }
+    },
+
+    /**
+     * 🌐 三模式最终兜底（V9.0.2 真链路）：
+     *  - 开发者模式 → API 兜底（副脑 / 自定义 API / 内置免费池），沿用 fallbackToApi。
+     *  - 儿童模式 / 专业模式 → 网页 AI 最终兜底：把需求送回网页 AI 站点的 RPA 桥接流水线
+     *    （发送 → 网页生成 → 抓取 → refine → 写盘 → 编译 → 探针），
+     *    绝不在这两个模式下直接「没结果」。只有当网页 AI 兜底也失败时，调用方才如实收口失败。
+     * @returns true = 本轮已交给对应引擎兜底；false = 兜底也失败，调用方应 stop("failed")。
+     */
+    async finalFallback(
+      requirement: string,
+      reason: string,
+      opts?: { force?: boolean; language?: string },
+    ): Promise<boolean> {
+      const log = useLogStore();
+      const req = requirement.trim();
+      if (!req) return false;
+      const dev = useDevmodeStore();
+      const kid = useKidmodeStore();
+      const platform: "developer" | "kid" | "professional" = dev.enabled
+        ? "developer"
+        : kid.enabled
+          ? "kid"
+          : "professional";
+      if (platform === "developer") {
+        // 开发者模式：API 兜底（不改变既有语义，force 原样透传）
+        return this.fallbackToApi(req, reason, opts);
+      }
+      // 儿童 / 专业模式：网页 AI 最终兜底（防重入，避免与主路由互相打架）
+      if (this.finalFallbackBusy || this.apiFallbackBusy) return false;
+      this.finalFallbackBusy = true;
+      log.push("SYS", `${reason}，启用网页 AI 最终兜底生成…`, "warn");
+      this.status = "网页 AI 最终兜底：正在把需求送回网页站点生成…";
+      try {
+        const ok = await this.routeAndSend(req);
+        if (ok) {
+          log.push("SYS", "网页 AI 最终兜底已接管（发送 → 生成 → 抓取 → 编译）", "ok");
+          return true;
+        }
+        log.push("SYS", "网页 AI 最终兜底未产生可编译结果", "err");
+        return false;
+      } catch (e) {
+        const m = errMsg(e);
+        log.push("SYS", `网页 AI 最终兜底异常：${m}`, "err");
+        return false;
+      } finally {
+        this.finalFallbackBusy = false;
       }
     },
 
@@ -3820,9 +3871,9 @@ export const useAgentStore = defineStore("agent", {
         this.status = "⚠ 网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页";
         if (this.mode === "auto") {
           // 不许「没结果」：网页风控熔断后强制内置免费池兜底（不碰网页，无风控风险）
-          if (this.originalRequirement && !this.apiFallbackBusy) {
-            void this.fallbackToApi(this.originalRequirement, "网页状态异常或被风控", { force: true }).then((ok) => {
-              if (!ok) this.stop("failed", "网页状态异常或被风控，免费池兜底也未成功，请手动刷新或更换网页后重新发起");
+          if (this.originalRequirement && !this.apiFallbackBusy && !this.finalFallbackBusy) {
+            void this.finalFallback(this.originalRequirement, "网页状态异常或被风控", { force: true }).then((ok) => {
+              if (!ok) this.stop("failed", "网页状态异常或被风控，最终兜底也未成功，请手动刷新或更换网页后重新发起");
             });
           } else {
             this.stop("failed", "网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页后重新发起");
@@ -3992,15 +4043,15 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
-    /** 输入框失效的最终兜底：自愈未果后，API 兜底生成或判定失败 */
+    /** 输入框失效的最终兜底：自愈未果后，三模式最终兜底生成或判定失败 */
     handleInputMissingFinal(p: WebAiStatus) {
       const log = useLogStore();
-      // 所有站点都失败：改用 API 直接生成。专业/儿童模式不许「没结果」——
-      // 不再卡设置页开关，未配置副脑也强制走内置免费池（默认免费路由）。
-      if (this.originalRequirement && !this.apiFallbackBusy) {
+      // 所有站点都失败：改用三模式最终兜底。开发者=API、儿童/专业=网页 AI，
+      // 专业/儿童模式不许「没结果」——不再卡设置页开关，最终兜底会强制生效。
+      if (this.originalRequirement && !this.apiFallbackBusy && !this.finalFallbackBusy) {
         const reason = p.message || "网页输入框不可用";
-        void this.fallbackToApi(this.originalRequirement, reason, { force: true }).then((ok) => {
-          if (!ok) this.stop("failed", `${reason}；API 兜底未成功，请人工接管`);
+        void this.finalFallback(this.originalRequirement, reason, { force: true }).then((ok) => {
+          if (!ok) this.stop("failed", `${reason}；最终兜底未成功，请人工接管`);
         });
         return;
       }
@@ -4359,8 +4410,8 @@ export const useAgentStore = defineStore("agent", {
           // 熔断属于「本轮彻底结束」：物理停掉网页侧抓取，别让日志判中止后 RPA 还在跑
           void this.stopWebCapture();
           // 不许「没结果」：网页反复不合规 → 强制内置免费池重新出码（全新来源，非页面残留）
-          if (this.originalRequirement && !this.apiFallbackBusy) {
-            void this.fallbackToApi(this.originalRequirement, msg, { force: true }).then((ok) => {
+          if (this.originalRequirement && !this.apiFallbackBusy && !this.finalFallbackBusy) {
+            void this.finalFallback(this.originalRequirement, msg, { force: true }).then((ok) => {
               if (!ok) this.stop("failed", msg);
             });
           } else {
@@ -6148,11 +6199,11 @@ export const useAgentStore = defineStore("agent", {
       if (this.mode !== "auto" || this.siteFailovering) return;
       const moved = await this.failoverSite(reason);
       if (moved || this.siteFailovering) return;
-      if (this.originalRequirement && !this.apiFallbackBusy) {
-        const ok = await this.fallbackToApi(this.originalRequirement, reason, { force: true });
+      if (this.originalRequirement && !this.apiFallbackBusy && !this.finalFallbackBusy) {
+        const ok = await this.finalFallback(this.originalRequirement, reason, { force: true });
         if (ok) return;
       }
-      this.stop("failed", `${reason}；免费池兜底也未成功，请人工接管`);
+      this.stop("failed", `${reason}；最终兜底也未成功，请人工接管`);
     },
 
     guardNoProgress(): boolean {
@@ -6165,10 +6216,10 @@ export const useAgentStore = defineStore("agent", {
       useLogStore().push("SYS", msg, "err");
       void this.stopWebCapture();
       // 不许「没结果」：停止网页空转后强制走内置免费池做最终兜底，兜底也不成才判失败
-      if (this.originalRequirement && !this.apiFallbackBusy) {
-        void this.fallbackToApi(this.originalRequirement, msg, { force: true }).then((ok) => {
+      if (this.originalRequirement && !this.apiFallbackBusy && !this.finalFallbackBusy) {
+        void this.finalFallback(this.originalRequirement, msg, { force: true }).then((ok) => {
           if (!ok) {
-            useToastStore().push(`${msg} 免费池兜底也未成功，请手动重发需求或更换站点。`, 8000);
+            useToastStore().push(`${msg} 最终兜底也未成功，请手动重发需求或更换站点。`, 8000);
             this.stop("failed", msg);
           }
         });
@@ -6210,9 +6261,9 @@ export const useAgentStore = defineStore("agent", {
           "err",
         );
         useToastStore().push("检测到 API 输出截断，已调大 max_tokens，请重试", 4000);
-        if (this.originalRequirement) {
-          // 不许「没结果」：未配置副脑也强制走内置免费池兜底
-          const ok = await this.fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）", { force: true });
+        if (this.originalRequirement && !this.finalFallbackBusy) {
+          // 三模式最终兜底：开发者=API、儿童/专业=网页 AI（不许「没结果」）
+          const ok = await this.finalFallback(this.originalRequirement, "API 输出被截断（max_tokens 不足）", { force: true });
           if (ok) return;
         }
         this.stop("failed", "API 输出被截断，备用通道兜底失败");
@@ -6237,9 +6288,9 @@ export const useAgentStore = defineStore("agent", {
         }
         if (!goOn) {
           log.push("SYS", "用户选择停止重试：网页连续 3 轮未产出代码，停止网页注入，转内置免费池兜底", "err");
-          // 停止的是「网页重试」（防封号），不是任务本身：免费池兜底不碰网页，仍要给出结果
-          if (this.originalRequirement) {
-            const ok = await this.fallbackToApi(this.originalRequirement, "网页连续 3 轮未吐出代码（用户停止网页重试）", { force: true });
+          // 停止的是「网页重试」（防封号），不是任务本身：最终兜底仍要给出结果
+          if (this.originalRequirement && !this.finalFallbackBusy) {
+            const ok = await this.finalFallback(this.originalRequirement, "网页连续 3 轮未吐出代码（用户停止网页重试）", { force: true });
             if (ok) return;
           }
           this.stop("failed", "网页连续 3 轮未吐出代码，已按用户选择停止重试");
@@ -6260,15 +6311,15 @@ export const useAgentStore = defineStore("agent", {
           `网页连续 ${this.noCodeRounds} 轮未输出代码块，自动降级到备用 API 生成…`,
           "warn",
         );
-        if (this.originalRequirement) {
-          // 不许「没结果」：未配置副脑也强制走内置免费池
-          const ok = await this.fallbackToApi(
+        if (this.originalRequirement && !this.finalFallbackBusy) {
+          // 三模式最终兜底：开发者=API、儿童/专业=网页 AI（不许「没结果」）
+          const ok = await this.finalFallback(
             this.originalRequirement,
             `网页连续 ${this.noCodeRounds} 轮未抓到代码`,
             { force: true },
           );
           if (ok) return;
-          this.stop("failed", "网页连续多轮未输出代码，备用 API 兜底也失败");
+          this.stop("failed", "网页连续多轮未输出代码，最终兜底也失败");
           return;
         }
         this.stop("failed", "网页连续多轮未输出代码，且需求上下文为空无法兜底");
@@ -6276,9 +6327,9 @@ export const useAgentStore = defineStore("agent", {
       }
       // ④ 前 2 轮：未到阈值，回传纠正指令让内置 RPA 继续重试
       if (this.round >= this.maxRounds) {
-        log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，转内置免费池做最终兜底`, "err");
-        if (this.originalRequirement) {
-          const ok = await this.fallbackToApi(this.originalRequirement, `网页已重试 ${this.maxRounds} 轮仍未拿到代码`, { force: true });
+        log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，转三模式最终兜底`, "err");
+        if (this.originalRequirement && !this.finalFallbackBusy) {
+          const ok = await this.finalFallback(this.originalRequirement, `网页已重试 ${this.maxRounds} 轮仍未拿到代码`, { force: true });
           if (ok) return;
         }
         this.stop("failed", `已重试 ${this.maxRounds} 轮仍未拿到代码，自动托管停止`);

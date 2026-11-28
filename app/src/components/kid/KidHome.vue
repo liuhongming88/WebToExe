@@ -21,13 +21,11 @@ import {
   useKidmodeStore,
   withAlpha,
 } from "../../stores/kidmode";
-import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 
 const agent = useAgentStore();
-const orchestrator = useOrchestratorStore();
 const build = useBuildStore();
 const kid = useKidmodeStore();
 const project = useProjectStore();
@@ -408,16 +406,11 @@ async function trial() {
     const ok = await project.ensureAuto(draft.value.trim());
     if (!ok) return;
   }
-  // 体验通道依赖副大脑 API 配置（设置页「副大脑 → 高级设置」里启用 API 兜底）
-  const cfg = await api.getBrainConfig().catch(() => null);
-  if (!cfg?.apiFallback?.enabled) {
-    toast.push("家长请先在「设置 → 副大脑 → 高级设置 → API 兜底生成」里启用兜底，或登录网页版（免费无限次）", 6000);
-    return;
-  }
+  // 体验通道：儿童模式最终兜底 = 网页 AI（免费网页版，无需 API 配置）。
+  // 不再被「设置页 API 兜底开关」挡死：网页 AI 是免费无限次的兜底通道。
   trialBusy.value = true;
   try {
-    agent.apiFallbackEnabled = true; // 配置已确认启用，直接放行
-    const ok = await agent.fallbackToApi(draft.value.trim(), "🎁 官方体验通道");
+    const ok = await agent.finalFallback(draft.value.trim(), "🎁 官方体验通道");
     if (ok) {
       const today = new Date().toISOString().slice(0, 10);
       trialUsed.value += 1;
@@ -606,7 +599,7 @@ const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !re
 
 /** 🚀 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针）。
  *  已选照片时走「图片 + 文字」多模态链路（sendWebImage 注入网页附件框并自动发送）；
- *  纯文字则走 orchestrator 常规派发。 */
+ *  纯文字则走主循环：API 通道优先 → 三模式最终兜底（儿童=网页 AI）接管。 */
 async function dispatch() {
   if (!canSend.value) return;
   // 复合任务闸门：一句话里好几件事 / 要分析、写报告、改项目 → 儿童模式只告知，不执行
@@ -649,11 +642,14 @@ async function dispatch() {
       draft.value = "";
       return;
     }
-    // 🌐 网页 AI 最终兜底（2026-11-28 刘总口径：儿童/专业必须网页 AI 兜底，不许"没结果"）：
-    // API 全通道失败 → 转总控派发 → 网页 AI 出码 → RPA 抓取 → 本地编译，全程进度条可见。
+    // 🌐 三模式最终兜底（2026-11-28 刘总口径：儿童/专业必须网页 AI 兜底，不许"没结果"）：
+    // API 全通道失败 → 转总控最终兜底 → 网页 AI 出码 → RPA 抓取 → 本地编译，全程进度条可见。
     // 网页也没登录/不可用时才如实告知失败，绝不静默吞掉。
     toast.push("API 通道没做出来，正在请网页 AI 帮忙变出来…", 4200);
-    const webOk = await orchestrator.dispatch(text);
+    const webOk = await agent.finalFallback(text, "儿童模式：网页 AI 最终兜底", {
+      force: true,
+      language: "html",
+    });
     if (webOk) {
       draft.value = "";
       return;
