@@ -27,7 +27,7 @@ default = ["custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["unstable", "tray-icon", "image-png", "image-ico"] }
+tauri = { version = "2", features = ["unstable", "tray-icon", "image-png", "image-ico", "protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
