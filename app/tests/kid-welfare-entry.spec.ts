@@ -43,10 +43,11 @@ describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
     // 识别不出结果时要有明确提示，不能静默
     expect(src).toMatch(/这次没拆开/);
   });
-  it("儿童模式纯文字只走 API 通道，不再兜底去网页 AI（那边现在只剩聊天，抓不到代码）", () => {
+  it("儿童模式纯文字：API 主通道 + 网页 AI 最终兜底（2026-11-28 刘总口径：不许没结果）", () => {
     const src = read(KID);
     expect(src).toContain("儿童模式：API 通道直出游戏");
-    expect(src).not.toContain("orchestrator.dispatch(text)");
+    // API 全通道失败后必须转总控派发走网页 AI，而不是直接报「没做出来」
+    expect(src).toContain("const webOk = await orchestrator.dispatch(text)");
     expect(src).toMatch(/这次没做出来/);
   });
 });

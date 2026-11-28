@@ -621,8 +621,7 @@ async function dispatch() {
       await startVision(img, text || PHOTO_PROMPT);
       return;
     }
-    // 👦 儿童模式只走 API：主通道轮询环（自有 API 优先）→ 全部不通才落内置免费池。
-    // 绝不去网页 AI 绕：那个站点现在只剩聊天，抓不到代码，孩子只会干等 5 分钟看到一句残话。
+    // 👦 儿童模式主通道走 API：主通道轮询环（自有 API 优先）→ 全部不通才落内置免费池。
     const ok = await agent.fallbackToApi(text, "儿童模式：API 通道直出游戏", {
       force: true,
       language: "html",
@@ -631,10 +630,19 @@ async function dispatch() {
       draft.value = "";
       return;
     }
-    // 明确告诉孩子/家长没做成，不再静默转网页
+    // 🌐 网页 AI 最终兜底（2026-11-28 刘总口径：儿童/专业必须网页 AI 兜底，不许"没结果"）：
+    // API 全通道失败 → 转总控派发 → 网页 AI 出码 → RPA 抓取 → 本地编译，全程进度条可见。
+    // 网页也没登录/不可用时才如实告知失败，绝不静默吞掉。
+    toast.push("API 通道没做出来，正在请网页 AI 帮忙变出来…", 4200);
+    const webOk = await orchestrator.dispatch(text);
+    if (webOk) {
+      draft.value = "";
+      return;
+    }
+    // 两条通道都没做成：明确告诉孩子/家长，并给「再试一次」
     failed.value = true;
     toast.push(
-      "这次没做出来：所有通道都试过了。点「再试一次」，或让家长到设置里换一条能写代码的模型～",
+      "这次没做出来：API 和网页 AI 都试过了。点「再试一次」，或让家长登录网页版 / 到设置里换一条能写代码的模型～",
       6000,
     );
   } finally {
