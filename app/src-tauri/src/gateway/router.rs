@@ -526,7 +526,10 @@ async fn chat_completions(
     if !crate::gateway::test_unlimited() {
         if crate::quota_core::enabled() {
             if let Some(core) = crate::quota_core::global() {
-                let req_limit = crate::gateway::quota::daily_request_max();
+                // v2 额度路径的请求限额与旧路径同源：`state.quota` 已把「env/默认」或
+                // 测试注入（with_limits）固定到 request_limit。此前 v2 单独读 env，导致
+                // start_server_with_limits 注入的限额被忽略（smoke_quota_exceeded 拿不到 429）。
+                let req_limit = state.quota.lock().unwrap().request_limit();
                 if core.requests_today() >= req_limit {
                     return json_error(
                         429,
@@ -540,11 +543,19 @@ async fn chat_completions(
                     Ok(r) => v2_res = r,
                     Err(e) => return json_error(429, e.message(), "quota_exceeded"),
                 }
+            } else {
+                // v2 开启但核心未 boot（集成测试进程不调 lib.rs::boot()，global() 为 None）：
+                // 回退旧路径。配额门绝不能因核心缺失而静默关闭（否则异常态/测试下形同虚设）。
+                if let Some(err) = check_quota(&state.quota) {
+                    return err;
+                }
+                state.quota.lock().unwrap().record_request();
             }
         } else if let Some(err) = check_quota(&state.quota) {
             return err;
         }
         // 旧口径：请求次数按「进入网关」计（防空消息爆破）；v2 已在上面 `note_request` 计过。
+        // v2 disabled 时上方 else-if 只 check 未 record，这里补 record；v2 enabled 时此分支不执行。
         if !crate::quota_core::enabled() {
             state.quota.lock().unwrap().record_request();
         }

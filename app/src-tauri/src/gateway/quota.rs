@@ -140,6 +140,12 @@ impl QuotaState {
         }
     }
 
+    /// 请求次数限额（生产=env/默认；测试可经 `with_limits` 注入）。
+    /// v2 额度路径也从此读取：保证与旧路径同源，注入的限额不再被 v2 忽略。
+    pub fn request_limit(&self) -> u64 {
+        self.request_limit
+    }
+
     /// 跨天则重置（返回是否重置）。
     fn rollover(&mut self) -> bool {
         let today = today_key();
