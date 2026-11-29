@@ -959,6 +959,30 @@ export const useEmployeeStore = defineStore("employee", {
     },
 
     /**
+     * 📱 远程协同保留员工/专家身份（断点4 修复）：手机/远程下发的 @员工 任务此前被
+     * `remote://task` 剥掉身份、退化为普通派发。这里按专家身份注入 persona + 挂载技能，
+     * 让远程专家任务与本地召唤行为一致。id 先按规范 id 匹配，再按别名/名称兜底；
+     * 非专家或未知一律返回原文本（降级普通派发），绝不阻断远程执行。
+     */
+    async prepareRemoteDispatch(empId: string, task: string): Promise<string> {
+      const id = String(empId || "").trim();
+      if (!id) return task;
+      try {
+        if (!this.loaded) await this.loadEmployees();
+        const norm = (v: string) => String(v || "").trim().toLowerCase();
+        const emp =
+          this.experts.find((e) => norm(e.id) === norm(id) || norm(e.name) === norm(id)) ??
+          this.experts.find((e) => (e.aliases ?? []).some((a) => norm(a) === norm(id)));
+        if (!emp || emp.kind !== "expert") return task; // 仅专家注入身份；其他降级原派发
+        await this.mountExpertSkill(emp);
+        const persona = this.expertPrompts[emp.id] ?? "";
+        return persona ? `【专家模式 · ${emp.name}】${persona}\n\n【任务】${task}` : task;
+      } catch {
+        return task;
+      }
+    },
+
+    /**
      * 员工指令总入口（P1 + P2）：text → 解析 → 路由 → 结果回灌对话流。
      * 返回 true = 本指令已被员工体系接管（调用方不再走常规派发）。
      * @not_found：友好提示 + 候选清单 + 回退原样发给总控（P0 §7.2，不静默）。

@@ -16,6 +16,7 @@ import { useDevmodeStore } from "./stores/devmode";
 import { useLogStore } from "./stores/log";
 import { useToastStore } from "./stores/toast";
 import { useOrchestratorStore } from "./stores/orchestrator";
+import { useEmployeeStore } from "./stores/employee";
 import { clipboardFeedback, type ClipboardWatchPayload } from "./utils/clipboardFeedback";
 import { api, errMsg } from "./api/invoke";
 
@@ -114,9 +115,15 @@ listen("remote://task", async (e) => {
   let ok = false;
   let reason = "";
   try {
+    // 远程协同保留员工/专家身份（断点4 修复）：手机下发的 @专家 任务不再退化为普通派发，
+    // 而是按专家身份注入 persona + 挂载技能，再交给本机真实总控；未知员工降级原派发。
+    const empId = String(p?.employee || "").trim();
+    const finalPrompt = empId
+      ? await useEmployeeStore(pinia).prepareRemoteDispatch(empId, prompt)
+      : prompt;
     // wait=true：开发者模式也等工具闭环真正结束，避免提前报「已完成」
-    ok = await orch.dispatch(prompt, true);
-    if (!ok) reason = "本机总控执行失败";
+    ok = await orch.dispatch(finalPrompt, true);
+    if (!ok) reason = empId ? "远程员工派发失败" : "本机总控执行失败";
   } catch (err) {
     reason = errMsg(err);
   } finally {

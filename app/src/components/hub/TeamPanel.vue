@@ -3,7 +3,7 @@
 // 数据源：agent_registry.json（v6.0 名册，L0/L1 实体 + L3 工人池）+ experts.json（L2）+ 已装插件（L4）。
 // 2026-11-18 用户反馈后合并：原「专家中心」页签并入本页 —— 专家卡选人 + 写任务 + 召唤留在同一处，
 // 避免两个页签各说一遍专家（团队页列名单、专家页能召唤却看不到组织关系）。
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { nameAlias, useEmployeeStore, type EmployeeMeta } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
 import { useTeamWorkStore } from "../../stores/teamWork";
@@ -11,6 +11,7 @@ import { useTeamCollaborationStore } from "../../stores/teamCollaboration";
 import type { CollaborationSession, CollaborationTask, CollaborationTaskStatus } from "../../utils/teamCollaboration";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useAgentStore } from "../../stores/agent";
 import { api } from "../../api/invoke";
 
 interface WorkerRow {
@@ -257,12 +258,55 @@ async function summonExpert() {
   expertBusy.value = true;
   expertResult.value = "";
   try {
-    expertResult.value = await employee.dispatchExpert(expertSelected.value.id, t);
+    const receipt = await employee.dispatchExpert(expertSelected.value.id, t);
+    expertResult.value = receipt;
     expertTask.value = "";
+    // 断点2 修复：后台跟踪本轮任务终态，把真实「生成→编译→验证」结果补进回执，
+    // 不再只停留在「已接管」受理文案（否则用户在专家面板看不到任务编译过没过）。
+    void trackExpertOutcome(receipt);
   } finally {
     expertBusy.value = false;
   }
 }
+
+// —— 断点2：召唤台回执的终态跟踪（token 防过期回写；卸载即放弃） ——
+let expertOutcomeToken = 0;
+
+async function trackExpertOutcome(receipt: string) {
+  const agent = useAgentStore();
+  const token = ++expertOutcomeToken;
+  const initialPhase = agent.phase;
+  let sawRunning = false; // 本轮任务是否已进入运行态（区分「本轮回执」与「上一任务残留终态」）
+  const t0 = Date.now();
+  while (Date.now() - t0 < 600_000) {
+    if (token !== expertOutcomeToken) return; // 新一轮召唤已开始，放弃过期回写
+    const ph = agent.phase;
+    if (ph === "success" || ph === "failed") {
+      // 终态且（相位已偏离初始 或 本轮见过运行态）→ 确属本轮任务的新终态，落结果
+      if (ph !== initialPhase || sawRunning) {
+        if (token !== expertOutcomeToken) return;
+        expertResult.value =
+          ph === "success"
+            ? `✅ ${receipt}\n✔ 编译验证通过`
+            : `❌ ${receipt}\n✘ 未通过：${(agent.status || "请查看构建日志").slice(0, 200)}`;
+        return;
+      }
+      // 相位未变且未见过运行态：可能是上一任务残留的终态，继续等本轮真正启动
+    } else if (ph !== "idle") {
+      sawRunning = true; // waiting/compiling/testing/cooldown/paused 等运行态
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  // 超时：如实保留「执行中」，绝不静默吞掉
+  if (token === expertOutcomeToken && !expertResult.value.includes("✅") && !expertResult.value.includes("❌")) {
+    expertResult.value = `${receipt}\n⏳ 仍在执行中（详见左侧构建进度 / 日志面板）`;
+  }
+}
+
+onBeforeUnmount(() => {
+  // 离开面板即放弃所有在途的终态跟踪，防止卸载后回写 DOM 状态
+  expertOutcomeToken += 1;
+});
 
 const LAYERS = [
   { id: "L0", label: "L0 总控（CEO）", icon: "👑", tip: "唯一入口：分类 / 派单 / 仲裁 / 广播" },

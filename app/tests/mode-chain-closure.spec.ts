@@ -16,6 +16,8 @@ const AGENT = "../src/stores/agent.ts";
 const DEVMODE = "../src/stores/devmode.ts";
 const PROMPTS = "../src/stores/agentPrompts.ts";
 const EMPLOYEE = "../src/stores/employee.ts";
+const MAIN = "../src/main.ts";
+const TEAMPANEL = "../src/components/hub/TeamPanel.vue";
 
 describe("三档模式切换 · 专业模式入口恢复", () => {
   it("ModeSwitch 三档齐全：kid / pro / dev 都能选，进专业会恢复网页会话形态", () => {
@@ -130,5 +132,40 @@ describe("专家技能落地闭环 · 派发前挂载声明技能（V9.0.2）", 
     expect(src).toMatch(/if \(!skills\.list\.some\(\(s\) => s\.name === primary\)\) return "";/);
     // manual 锁定 + remember=false（不污染用户偏好），select 后 skillBlock 注入知识库
     expect(src).toMatch(/async mountExpertSkill[\s\S]{0,600}await skills\.select\(primary, false\)/);
+  });
+});
+
+describe("专家召唤台回执 · 显示真实编译验证结果（断点2 修复）", () => {
+  it("summonExpert 派发后调用 trackExpertOutcome 跟踪终态", () => {
+    const src = read(TEAMPANEL);
+    expect(src).toContain("async function summonExpert()");
+    expect(src).toMatch(/const receipt = await employee\.dispatchExpert[\s\S]{0,200}void trackExpertOutcome\(receipt\)/);
+  });
+
+  it("trackExpertOutcome 按 agent.phase 终态落结果（success→✔ / failed→✘），token 防过期回写", () => {
+    const src = read(TEAMPANEL);
+    expect(src).toContain("async function trackExpertOutcome(receipt: string)");
+    expect(src).toContain("expertOutcomeToken");
+    expect(src).toMatch(/if \(ph === "success" \|\| ph === "failed"\)/);
+    expect(src).toContain("编译验证通过");
+    expect(src).toContain("未通过：");
+    // 卸载即放弃在途跟踪，防止卸载后回写
+    expect(src).toMatch(/onBeforeUnmount\(\(\) => \{[\s\S]{0,120}expertOutcomeToken \+= 1/);
+  });
+});
+
+describe("远程协同保留员工/专家身份（断点4 修复）", () => {
+  it("employee 提供 prepareRemoteDispatch：按 id/别名/名称匹配专家，注入 persona+挂载技能", () => {
+    const src = read(EMPLOYEE);
+    expect(src).toContain("async prepareRemoteDispatch(empId: string, task: string)");
+    expect(src).toContain("emp.kind !== \"expert\"");
+    expect(src).toMatch(/prepareRemoteDispatch[\s\S]{0,700}await this\.mountExpertSkill\(emp\)/);
+    expect(src).toMatch(/return persona \? `【专家模式[^`]*\$\{emp\.name\}】\$\{persona\}[^`]*【任务】\$\{task\}` : task;/);
+  });
+
+  it("main.ts remote://task 使用 prepareRemoteDispatch 保留远程专家身份（不再退化普通派发）", () => {
+    const src = read(MAIN);
+    expect(src).toContain('useEmployeeStore(pinia).prepareRemoteDispatch(empId, prompt)');
+    expect(src).toContain("const empId = String(p?.employee || \"\").trim();");
   });
 });
