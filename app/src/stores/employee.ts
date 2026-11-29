@@ -12,6 +12,7 @@ import { errMsg } from "../api/invoke";
 import { useChatStore } from "./chat";
 import { useLogStore } from "./log";
 import { usePluginStore } from "./pluginStore";
+import { useExpertsStore } from "./experts";
 import { ROLE_LABELS, ROLE_TAGS } from "../utils/skillMount";
 import type { IntentTaskDraft } from "../utils/intentUnderstanding";
 import type { TaskStepAssignment } from "./taskGraph";
@@ -1017,6 +1018,19 @@ export const useEmployeeStore = defineStore("employee", {
         return true;
       }
       if (!emp) {
+        // 领域专家点名：@slug 命中 experts.rs 领域专家池（法务/金融/网文…），
+        // 原样交总控，主脑按「@专家点名铁律」summon_expert 对应专家，不再提示「未找到员工」。
+        const expertsStore = useExpertsStore();
+        if (!expertsStore.loaded) await expertsStore.load();
+        const expert = expertsStore.experts.find((e) => e.slug.toLowerCase() === m.token!.trim().toLowerCase());
+        if (expert) {
+          chat.push("user", trimmed);
+          log.push("SYS", `@领域专家「${expert.name}」→ 交总控召唤（summon_expert ${expert.slug}）`, "info");
+          const { useOrchestratorStore } = await import("./orchestrator");
+          await useOrchestratorStore().dispatch(trimmed);
+          this.lastResult = `【@${expert.slug} · ${expert.name}】已点名，总控将召唤该专家视角处理`;
+          return true;
+        }
         // @not_found：友好错误（建议候选清单），不静默吞掉，回退原样发给总控调度
         const candidates = this.all
           .slice(0, 8)
