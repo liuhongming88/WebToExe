@@ -3840,6 +3840,8 @@ where
     let mut loaded_skills: HashSet<String> = HashSet::new();
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
+    // V9.1 极简模式（caveman）：set_minimal_mode 切换，开启后 system 追加极简约束、关闭追加恢复指令。
+    let mut minimal: bool = false;
     // —— L6 P0 接线（`%APPDATA%/WebToExeLhm/budget.json`，默认 enabled=false）——
     // 关闭时下面每个 L6 分支都不走，循环逐字保持旧行为（可一键回退）。
     // 打开后：判停交给 TaskBudget（轮次/墙钟/金额），失败交给 Reflector 升级阶梯。
@@ -3990,6 +3992,9 @@ where
             }
             crate::orchestrator::BrainAction::SummonExpert { expert } => expert.clone(),
             crate::orchestrator::BrainAction::SummonExpertTeam { team } => team.clone(),
+            crate::orchestrator::BrainAction::SetMinimalMode { enabled } => {
+                format!("极简模式({})", if *enabled { "开" } else { "关" })
+            }
         };
 
         // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
@@ -4200,6 +4205,46 @@ where
                 &cfg,
                 &system,
                 &next_user,
+                stage,
+                Some(ktier),
+                &mut on_event,
+            )
+            .await?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            text = t;
+            continue;
+        }
+
+        // —— V9.1 极简模式（set_minimal_mode）：主脑识别用户「少废话」诉求后切换输出风格 ——
+        // `{"action":"set_minimal_mode","enabled":true}`：切换循环内 minimal 状态，
+        // 往 system 追加 caveman 极简约束（开）或恢复指令（关），下一轮继续。不落盘、不编译。
+        if let crate::orchestrator::BrainAction::SetMinimalMode { enabled } = &action {
+            let enabled = *enabled;
+            if enabled && !minimal {
+                system.push_str(crate::orchestrator::CAVEMAN_MINIMAL_CONSTRAINT);
+                minimal = true;
+                let line = "[主脑动作] set_minimal_mode -> 已开启极简模式（删客套、少废话、省 token）".to_string();
+                log.push(line.clone());
+                on_event("log", "minimal_mode".to_string(), line);
+            } else if !enabled && minimal {
+                system.push_str("\n\n【极简模式已关闭】恢复详细输出：按正常篇幅完整说明，必要时展开背景与依据。");
+                minimal = false;
+                let line = "[主脑动作] set_minimal_mode -> 已关闭极简模式，恢复详细输出".to_string();
+                log.push(line.clone());
+                on_event("log", "minimal_mode".to_string(), line);
+            } else {
+                let line = format!(
+                    "[主脑动作] set_minimal_mode -> 已是{}，跳过",
+                    if minimal { "极简" } else { "详细" }
+                );
+                log.push(line);
+            }
+            turns += 1;
+            let (t, usage) = call_brain(
+                root,
+                &cfg,
+                &system,
+                &crate::orchestrator::build_brain_user_prompt(req, None),
                 stage,
                 Some(ktier),
                 &mut on_event,
