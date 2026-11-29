@@ -10,7 +10,10 @@
     "skill:convert": "node --experimental-strip-types scripts/skill_converter.ts",
     "build": "node scripts/gen-qa-stats.mjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "update:latest": "node ../scripts/update_latest_json.js",
+    "verify:latest": "node ../scripts/update_latest_json.js --check",
+    "verify:self": "node ../scripts/verify-self-signature.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

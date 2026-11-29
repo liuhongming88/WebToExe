@@ -16,6 +16,31 @@ use std::process::exit;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // --verify 模式：鲁棒校验「已签 exe 是否真的能通过验签」（复用运行时同一套 verify）。
+    if args.len() >= 2 && args[1] == "--verify" {
+        if args.len() < 3 {
+            eprintln!("用法: wte_sign --verify <exe路径> [sig路径]");
+            exit(2);
+        }
+        let exe_path = &args[2];
+        let exe = std::path::Path::new(exe_path);
+        let result = if let Some(sig) = args.get(3) {
+            web_to_exe_lib::gateway::integrity::verify_exe_with(exe, std::path::Path::new(sig))
+        } else {
+            web_to_exe_lib::gateway::integrity::verify_exe(exe)
+        };
+        match result {
+            Ok(()) => {
+                println!("[verify] PASS: {} 验签通过（与分发 .sig 字节一致）", exe_path);
+                exit(0);
+            }
+            Err(e) => {
+                eprintln!("[verify] FAIL: {} 验签失败: {e}", exe_path);
+                eprintln!("[verify] 提示：若为「3 字节 bundle-type patch」错位，说明签名与最终安装字节不一致，发版前必须修复。");
+                exit(1);
+            }
+        }
+    }
     if args.len() < 3 {
         eprintln!("用法: wte_sign <私钥路径> <exe路径> [trusted_comment]");
         eprintln!("示例: wte_sign C:\\Users\\<user>\\.tauri\\webtoexe-nopass.key target\\release\\web-to-exe.exe");

@@ -136,11 +136,13 @@ def check_latest_json(repo: Path, rep: Report, current_version: str) -> None:
     elif not uniq_sig:
         rep.add("2 latest.json", FAIL, f"{len(files)} 份都缺 windows-x86_64.signature", "填 signature")
     elif lag:
+        # 强制拦截（刘总指令 2026-11-29）：清单版本 ≠ 当前版本 = "未统一版本"，
+        # 漏刷任意一份都会让线上更新失败。跑 `npm run update:latest -- --version <v> --sig <file>` 一键全刷。
         rep.add(
             "2 latest.json",
-            WARN,
+            FAIL,
             f"{len(files)} 份同签，但清单版本落后于当前 {current_version}: {', '.join(lag)}",
-            "发版前按技能 §5 刷新 version/pub_date/signature；未发版可忽略",
+            "npm run update:latest -- --version <当前版本> --sig <最新 .sig>（改一次全刷四处）",
         )
     else:
         rep.add("2 latest.json", PASS, f"{len(files)} 份同签且版本 = {current_version}")
