@@ -968,12 +968,18 @@ export const useDevmodeStore = defineStore("devmode", {
       if (!hit) return false;
       const security = useSecurityStore();
       const toast = useToastStore();
+      const quotaHit = /quota_exceeded|rate.?limit|too many|每日赠送额度|今日.{0,10}(额度|请求次数).{0,10}用完|HTTP\s*429|\b429\b/i.test(errText || "");
+      const downHit = /upstream_failed|HTTP\s*5\d\d|网关返回 HTTP 5|免费池|健康池|限额击穿|BRAIN_FREE_POOL_DOWN/i.test(errText || "");
       const go = await security.request({
-        title: "网关限流：切换到你的 API 通道继续？",
-        subtitle: `${stage}被内置网关以 429 拦下。取消 = 任务暂停；确定 = 改用你自己的 API Key 继续本次任务。`,
+        title: downHit ? "网关/上游不可用：切换到你的 API 通道继续？" : "网关限流：切换到你的 API 通道继续？",
+        subtitle: downHit
+          ? `${stage}：内置网关的上游免费池耗尽（返回 ${/HTTP\s*5\d\d/.test(errText || "") ? errText.match(/HTTP\s*5\d\d/)?.[0] : "5xx"}）。取消 = 任务暂停；确定 = 改用你自己的 API Key 继续本次任务。`
+          : `${stage}被内置网关以 429 拦下。取消 = 任务暂停；确定 = 改用你自己的 API Key 继续本次任务。`,
         items: [
           `网关原话：${errText.slice(0, 300)}`,
-          "平台每日赠送额度用完后当天不会恢复；切到 API 通道后按你自己的 Key 计费。",
+          downHit
+            ? "免费池全黑且密钥通道未就绪；切到 API 通道后按你自己的 Key 计费（Agnes/硅基/百炼等）。"
+            : "平台每日赠送额度用完后当天不会恢复；切到 API 通道后按你自己的 Key 计费。",
         ],
         level: "warn",
         confirmText: "确定：连接 API 并继续",
