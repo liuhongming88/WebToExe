@@ -133,7 +133,7 @@ export const useIngestStore = defineStore("ingest", {
             return "写入后 src/ 下仍未检测到 C++ 源码文件，已取消编译（避免 PROJECT_NO_SOURCE）";
           }
           // M2 语法预检门禁：g++ -fsyntax-only 快检（<1s），确定语法错误直接打回网页 AI 重写，
-          // 绝不浪费一整轮全量构建（对照 TRAE finish 后强制验证的门禁哲学）。
+          // 绝不浪费一整轮全量构建（finish 后强制验证的门禁哲学）。
           // 工具链异常/超时一律放行（checked=0），门禁自身绝不卡死编译流水线。
           try {
             const gate = await api.syntaxCheck(root);

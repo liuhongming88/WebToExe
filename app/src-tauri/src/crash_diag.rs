@@ -1,9 +1,9 @@
-//! 崩溃诊断闭环（抄自 Omarchy 的 "Make sense of a crash"）：
+//! 崩溃诊断闭环：
 //! 当平台自身 / 插件子进程 / MCP 服务器 / 目标程序发生异常时，把散乱的 stderr、
 //! 退出码、上下文收敛成结构化「崩溃报告」，再生成一段只读诊断指令交给 agent 分析
 //! ——失败路径从「一堆十六进制墙」变成「通向 agent」。
 //!
-//! 边界（对齐 Omarchy 的爆炸半径原则）：
+//! 边界（最小爆炸半径原则）：
 //! - 本模块 **只读分析**：生成诊断 prompt、发事件；绝不自动改代码 / 改配置 / 上报外网；
 //! - 是否修复、是否上报由用户在 agent 对话里决定（平台已有的安全网关继续生效）；
 //! - 诊断走开发者网关（外脑对话），不进写盘 / 编译流水线。
@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
-/// 崩溃来源。覆盖 Omarchy 盯的「进程崩溃」在平台里的四种对应形态。
+/// 崩溃来源：平台里「进程崩溃」的四种对应形态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CrashSource {

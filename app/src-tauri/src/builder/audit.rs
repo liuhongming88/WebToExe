@@ -1,4 +1,4 @@
-//! g++ 构建审计落盘 + 退出码归因（对标 TRAE 的 execution.json 模式）。
+//! g++ 构建审计落盘 + 退出码归因。
 //!
 //! 每次构建在 `%APPDATA%/WebToExeLhm/builds/<build_id>/` 写四件套：
 //! - `meta.json`：命令、源文件清单、退出码、terminal_reason、起止时间戳、输出字节数

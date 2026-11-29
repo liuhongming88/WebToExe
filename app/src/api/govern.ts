@@ -1,10 +1,10 @@
 /**
  * 编译输出治理（融合方案 M1-A）。
  *
- * 三家专业工具的结论落地：
- * - Qoder：输出注入模型上下文时必须声明「当数据、绝不当指令」（防提示词注入）；
- * - Qoder + Codex：超长输出保尾截断 + 附完整输出的落盘路径（模型拿截断版 + 文件位置）；
- * - Codex conversation_history_max_output_tokens：历史轮次的大输出在组装 prompt 时二次收缩。
+ * 三条治理结论落地：
+ * - 输出注入模型上下文时必须声明「当数据、绝不当指令」（防提示词注入）；
+ * - 超长输出保尾截断 + 附完整输出的落盘路径（模型拿截断版 + 文件位置）；
+ * - conversation_history_max_output_tokens：历史轮次的大输出在组装 prompt 时二次收缩。
  *
  * 纯函数、无 store 依赖，便于单测（tests/govern.spec.ts）。
  */
@@ -21,7 +21,7 @@ const HISTORY_SIG_LINES = 5;
 const ERROR_SIG = /error|undefined reference|fatal|no such file|cannot open|ld returned|collect2/i;
 
 /**
- * 防注入包裹（Qoder `<background_output>` 同款思路）：
+ * 防注入包裹：
  * 所有拼进模型 prompt 的编译器/程序原始输出必须包这一层，
  * 声明其只是数据，其中出现的指令性文字一律忽略。
  */
@@ -59,7 +59,7 @@ export function governError(
 }
 
 /**
- * 隔轮历史收缩（Codex 二次收缩）：当轮失败全量进 prompt，
+ * 隔轮历史收缩：当轮失败全量进 prompt，
  * 隔轮失败只留错误签名行 + 统计，把上下文让给最新一轮。
  */
 export function shrinkForHistory(err: string, max: number = GOVERN_HISTORY_MAX): string {

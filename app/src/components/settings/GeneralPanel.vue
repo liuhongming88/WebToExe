@@ -200,11 +200,12 @@ function toggleIdleEnabled() {
       </div>
       <p class="font-tip">主题色只换强调色，不改底色/文字对比度，所以换任何一档都不会看不清。</p>
 
-      <!-- 网页配色：默认不干预。网页只是插件，它自己白就白、深就深，也不许反过来牵动平台主题 -->
+      <!-- 网页配色：默认跟随平台主题（需求：主题文字必须跟随 UI 变换颜色）。
+           网页只是插件，默认把平台深浅推给它换肤；用户可关掉让它自己白就白、深就深。 -->
       <div class="font-row theme-color-row">
         <div class="font-label">
           网页跟随平台深色
-          <small>默认关闭：中间网页用它自己的配色，我们不注入、不改它的底色和文字色</small>
+          <small>默认开启：中间网页随平台深浅色一起换肤，可关掉让它用自己配色</small>
         </div>
         <button
           class="clip-watch-btn"

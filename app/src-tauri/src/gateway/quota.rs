@@ -207,7 +207,7 @@ pub fn estimate_tokens(bytes: usize) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// FreeLLMAPI 灵魂：四维账本（RPM / RPD / TPM / TPD）
+// 四维账本（RPM / RPD / TPM / TPD）
 //
 // 与旧模块的分工（并存，不互相替代）：
 // - `QuotaState`：设备级 RPD/TPD 总闸；
@@ -357,7 +357,7 @@ impl Dim4Block {
     }
 }
 
-/// FreeLLMAPI 式四维账本（内存 + 落盘）。
+/// 四维账本（内存 + 落盘）。
 #[derive(Debug, Default)]
 pub struct Dim4Ledger {
     windows: Mutex<std::collections::HashMap<String, Dim4Window>>,

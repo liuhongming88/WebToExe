@@ -2245,7 +2245,7 @@ export const useDevmodeStore = defineStore("devmode", {
         const plan = rolesForTask(req, {
           language: skills.language,
           devmode: true,
-          // 副脑意图兜底：正则角色判定 miss 时，用副脑已判的形态/动作纠正角色（对齐 wanwan 的 model.classify 思路）
+          // 副脑意图兜底：正则角色判定 miss 时，用副脑已判的形态/动作纠正角色
           intentHint: {
             uiType: requirement.intentDecision?.ui_type,
             domain: requirement.intentDecision?.domain,

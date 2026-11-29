@@ -844,7 +844,7 @@ export function splitRequirements(text: string): string[] {
  * contextBlock 可选：Project RAG 注入的「现有项目代码」，插在规则与需求之间。
  */
 /** 增量修改协议：让 AI 只输出 SEARCH/REPLACE 补丁，避免大项目全量重写；
- *  多文件场景借鉴 Cursor 精准修改：按 // filename: 分块，未修改部分严禁省略 */
+ *  多文件场景精准修改：按 // filename: 分块，未修改部分严禁省略 */
 export const DIFF_RULE = [
   "",
   "【增量修改协议】如果是修改现有项目，请不要输出完整文件。请使用以下 Diff 格式输出修改部分：",
@@ -879,7 +879,7 @@ export const ENV_LOCK = [
   "5. 违反以上任意一条，平台会直接拒绝落盘并打回重写，请一次写对。",
 ].join("\n");
 
-/** 全局行为规则（借鉴 .cursorrules）：所有发给网页 AI 的 Prompt 都必须把它放在最前面，
+/** 全局行为规则：所有发给网页 AI 的 Prompt 都必须把它放在最前面，
  *  优先级高于角色身份与技能约束——简洁输出、完整代码块、禁止不兼容第三方库。 */
 export const GLOBAL_RULES = [
   "【重要全局规则 · 最高优先级】",
@@ -1267,7 +1267,7 @@ export function systemProtocol(requirement: string, siteId?: string, contextBloc
         ].join("\n")
       : "";
   return [
-    // 全局规则永远第一（.cursorrules 机制）；技能/角色约束紧随其后
+    // 全局规则永远第一；技能/角色约束紧随其后
     GLOBAL_RULES,
     memoryBlock(),
     skillBlock(),

@@ -67,7 +67,7 @@ pub struct GatewayState {
     pub health: Arc<ProviderHealthPool>,
     /// 渠道级频控账本（每渠道窗口内超阈值跳过，防 IP 被封）。
     pub ratelimit: Arc<RateLedger>,
-    /// 渠道级每日 Token 预算（单渠道吃干即自动跳过，FreeLLMAPI 式分散）。
+    /// 渠道级每日 Token 预算（单渠道吃干即自动跳过）。
     pub budget: Arc<BudgetLedger>,
     /// 多端协同 WS（第三战役 P3：与网关同生共死，`/v1/ws`）。
     pub ws: Arc<WsShared>,

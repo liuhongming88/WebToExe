@@ -45,7 +45,7 @@ describe("L6 · classifyTaskRole 判角色", () => {
     expect(classifyTaskRole("")).toBe("chat");
   });
 
-  it("正则 miss 但有副脑意图兜底 → 纠正角色（wanwan 融合）", () => {
+  it("正则 miss 但有副脑意图兜底 → 纠正角色", () => {
     expect(classifyTaskRole("帮我弄高级点", { intentHint: { uiType: "web" } })).toBe("ui");
     expect(classifyTaskRole("整个能用的东西", { intentHint: { uiType: "dashboard" } })).toBe("ui");
     expect(classifyTaskRole("搞个桌面小玩意", { intentHint: { uiType: "console" } })).toBe("code");

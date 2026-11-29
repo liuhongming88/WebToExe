@@ -5,7 +5,7 @@
 //! - Token 只存在本机 %APPDATA%/WebToExeLhm/publish.json，不进日志、不上遥测；
 //! - 只允许发布 .exe / .msi / .apk 文件，防任意文件上传；
 //! - Windows 安装包发布后自动生成带签名的 latest.json（见 updater_manifest），
-//!   闭环自动更新（对标 ToDesktop）；
+//!   闭环自动更新；
 //! - 发布过程通过 `publish://log` 事件把进度实时推给左侧日志（[PUBLISH]）。
 
 use crate::error::AppError;
@@ -113,7 +113,7 @@ pub(crate) fn friendly_http_error(status: reqwest::StatusCode, body: &str) -> Ap
 /// 流程：创建 Release → 上传附件 →（Windows 产物）生成并发布更新清单 latest.json。
 /// GitHub 的 422（标签已存在）会自动复用旧 Release 继续传附件。
 ///
-/// 自动更新闭环（对标 ToDesktop）：
+/// 自动更新闭环：
 /// - Windows 安装包（.exe/.msi）发布成功后，读取产物旁 `<产物>.sig` 签名，
 ///   生成 Tauri updater 标准的 latest.json 并作为 Release 附件上传；
 /// - Gitee 额外走 contents API 把 latest.json 写入仓库 `updater/latest.json`，

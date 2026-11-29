@@ -1,4 +1,4 @@
-// 崩溃诊断副驾：抄自 Omarchy 的 "Make sense of a crash" —— 崩溃通知可点，点了就派 agent 诊断。
+// 崩溃诊断副驾：崩溃通知可点，点了就派 agent 诊断。
 //
 // 链路（只读，不碰写盘 / 编译流水线）：
 //   后端 emit `crash://detected`（结构化报告）或插件 `plugin://status_changed`(crashed)

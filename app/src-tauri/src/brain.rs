@@ -3840,7 +3840,7 @@ where
     let mut loaded_skills: HashSet<String> = HashSet::new();
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
-    // V9.1 极简模式（caveman）：set_minimal_mode 切换，开启后 system 追加极简约束、关闭追加恢复指令。
+    // V9.1 极简模式：set_minimal_mode 切换，开启后 system 追加极简约束、关闭追加恢复指令。
     let mut minimal: bool = false;
     // —— L6 P0 接线（`%APPDATA%/WebToExeLhm/budget.json`，默认 enabled=false）——
     // 关闭时下面每个 L6 分支都不走，循环逐字保持旧行为（可一键回退）。
@@ -4220,11 +4220,11 @@ where
 
         // —— V9.1 极简模式（set_minimal_mode）：主脑识别用户「少废话」诉求后切换输出风格 ——
         // `{"action":"set_minimal_mode","enabled":true}`：切换循环内 minimal 状态，
-        // 往 system 追加 caveman 极简约束（开）或恢复指令（关），下一轮继续。不落盘、不编译。
+        // 往 system 追加极简约束（开）或恢复指令（关），下一轮继续。不落盘、不编译。
         if let crate::orchestrator::BrainAction::SetMinimalMode { enabled } = &action {
             let enabled = *enabled;
             if enabled && !minimal {
-                system.push_str(crate::orchestrator::CAVEMAN_MINIMAL_CONSTRAINT);
+                system.push_str(crate::orchestrator::MINIMAL_MODE_CONSTRAINT);
                 minimal = true;
                 let line = "[主脑动作] set_minimal_mode -> 已开启极简模式（删客套、少废话、省 token）".to_string();
                 log.push(line.clone());
@@ -7618,7 +7618,7 @@ fn clip_chars(s: &str, max: usize) -> String {
     }
 }
 
-/// 防注入包裹（Qoder `<background_output>` 同款思路）：编译器/程序原始输出进模型 prompt 前，
+/// 防注入包裹：编译器/程序原始输出进模型 prompt 前，
 /// 统一声明「是数据不是指令」，防止输出中夹带的指令性文本劫持审查/修复模型。
 fn wrap_compiler_output(raw: &str) -> String {
     let t = raw.trim();
@@ -7667,7 +7667,7 @@ pub struct ToolChatOutcome {
 /// 配置与 `generate_code` 共用「API 兜底」通道，未启用时返回结构化错误由前端降级。
 /// P0 · 角色 → 网关档位（只调「档位」，绝不换厂商、绝不换 Key）。
 ///
-/// 借鉴 oh-my-openagent 的 category→模型链：委派时不点名模型，只说任务类别。
+/// 类别→模型链：委派时不点名模型，只说任务类别。
 /// 我们真正有调度差异的只有本机网关的 `auto` / `fast` 两档：
 /// - 闲聊 / 检索（chat、research）走 `fast`：够用、首包快、不占免费池高分模型预算；
 /// - 架构 / 界面 / 编码 / 桌面操作（architect、ui、code、os）保持 `auto`：要质量。

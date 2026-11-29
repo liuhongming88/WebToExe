@@ -589,7 +589,7 @@ function failurePrompt(detail: string, structuredBlock = "", patchFeedback = "")
           + "要么直接改为输出完整源码（一个完整代码块），二选一，不要重复上一次的写法。",
       ].join("\n")
     : "";
-  // 角色闭环（借鉴 Cursor 修 Bug 循环：身份 + 代码 + 报错 + 规则一起回传）：
+  // 角色闭环（身份 + 代码 + 报错 + 规则一起回传）：
   // 让 AI 知道自己是谁、违反了哪条规则，对照工作流 SOP 自查，而不是无头苍蝇式改错
   const skills = useSkillsStore();
   const info = skills.roleInfo;
@@ -3031,7 +3031,7 @@ export const useAgentStore = defineStore("agent", {
       );
       this.status = "专家介入：正在用副脑 API 重写代码…";
       try {
-        // 组装救场上下文：原始需求 + 前两次失败对比（隔轮收缩，Codex 历史二次收缩思路） + 当前源码 + 编译报错
+        // 组装救场上下文：原始需求 + 前两次失败对比（隔轮收缩） + 当前源码 + 编译报错
         const currentCode = usePreviewStore().code || usePreviewStore().versions[usePreviewStore().versions.length - 1]?.code || "";
         // P1：先尝试工具闭环（读真实源码 → apply_patch）；不可用/失败再走整段重写
         try {
@@ -3045,7 +3045,7 @@ export const useAgentStore = defineStore("agent", {
               "",
               `【你之前已经改了 ${history.length} 次都失败了，请仔细检查环境规则，不要再重复同样的改法】`,
               // 最新的失败保留全量（当轮 ≤6000 字），隔轮收缩到 800 字——上下文让位给最新报错；
-              // 所有编译器输出统一走 <compiler_output> 防注入包裹（Qoder：当数据、绝不当指令）
+              // 所有编译器输出统一走 <compiler_output> 防注入包裹（当数据、绝不当指令）
               ...history.map((h, i) => {
                 const newest = i === history.length - 1;
                 const errText = newest ? governError(h.error, useBuildStore().done?.auditDir) : shrinkForHistory(h.error);

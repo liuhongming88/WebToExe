@@ -1,6 +1,6 @@
 //! Tauri updater 更新清单（latest.json）：生成、校验与发布。
 //!
-//! 对标 ToDesktop 的更新闭环：Release 发布成功后自动生成带 minisign 签名的
+//! 更新闭环：Release 发布成功后自动生成带 minisign 签名的
 //! latest.json，并做两件事：
 //! - 作为 Release 附件归档；
 //! - Gitee 额外通过 contents API 写入仓库 `updater/latest.json`，

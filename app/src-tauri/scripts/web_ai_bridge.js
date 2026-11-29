@@ -293,6 +293,51 @@
     return (p[0] + p[1] + p[2]) / 3 < 110;
   }
 
+  /** 文字色是否偏暗/中灰（伽马校正相对亮度 < 0.35）——深底上这类字（#666~#999 的
+   *  次要/时间戳/提示文本）对比不足、看着发虚。wfColorDark 只抓极暗（avg<110）漏掉它们，
+   *  这正是「有几个字看不清、对比较弱」的根因。alpha<0.5 视为透明忽略。
+   *  阈值 0.35：抓 #666(≈0.13)/#888(≈0.25)/#999(≈0.32)，放行 #aaa+(≈0.40，已可读)。 */
+  function wfTextDim(c) {
+    var m = /rgba?\(([^)]+)\)/.exec(String(c || ""));
+    if (!m) return false;
+    var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+    if (p.length < 3 || isNaN(p[0]) || isNaN(p[1]) || isNaN(p[2])) return false;
+    if (p.length >= 4 && p[3] < 0.5) return false;
+    return wfRelLum(p[0], p[1], p[2]) < 0.35;
+  }
+
+  /** sRGB 相对亮度（WCAG 伽马校正）：0~1。 */
+  function wfRelLum(r, g, b) {
+    function ch(c) {
+      c /= 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+  }
+
+  /** 深底上需要提亮的文字：极暗（wfColorDark）或中灰（wfTextDim）任一命中。 */
+  function wfFgNeedsBrighten(c) {
+    return wfColorDark(c) || wfTextDim(c);
+  }
+
+  /** 有效背景色（从元素向上找最近的非透明背景）：返回 [r,g,b] 或 null（全透明到根）。
+   *  文字级翻转用它判断「这行字实际压在什么底色上」，避免在浅底上把字翻浅。 */
+  function wfEffectiveBg(el) {
+    var node = el;
+    while (node && node !== document.documentElement) {
+      try {
+        var m = /rgba?\(([^)]+)\)/.exec(String(getComputedStyle(node).backgroundColor || ""));
+        if (m) {
+          var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+          if (p.length >= 3 && !isNaN(p[0]) && !isNaN(p[1]) && !isNaN(p[2]) &&
+            (p.length < 4 || p[3] > 0.5)) return p;
+        }
+      } catch (e) { /* noop */ }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
   /** 层次底色：卡片/弹窗/登录容器用 panelBg 略亮区分层次，其余用主 bg。 */
   function wfLayerBg(p, el) {
     var cls = String(el.getAttribute("class") || "") + " " + String(el.id || "");
@@ -325,7 +370,7 @@
         var cs = getComputedStyle(el);
         bg = cs.backgroundColor;
         fgc = cs.color;
-        fgDark = wfColorDark(fgc);
+        fgDark = wfFgNeedsBrighten(fgc);
       } catch (e) { continue; }
       var isWhite = wfIsWhiteish(bg);
       var isTransparent = bg === "rgba(0, 0, 0, 0)" || bg === "transparent";
@@ -360,6 +405,39 @@
         try { el.style.setProperty("color", p.fg, "important"); } catch (e) { /* noop */ }
         el.__wteWfFgDone = true;
       }
+    }
+
+    // 手段 3b（文字级）：站点把深色/中灰写死在 p/span/标题/链接/按钮等文字元素自己的
+    // color 上，容器层压深后这些字仍是深色/中灰 → 深底深字/深底中灰字看不清。
+    // 只在「有效背景已深」时把字提亮，浅底上的字（浅底深字本就清晰）绝不动——
+    // 避免把浅色卡片上的字翻成浅字造成回归。
+    var textEls = document.querySelectorAll(
+      "p,span,a,li,td,th,h1,h2,h3,h4,h5,h6,button,label,strong,em,b",
+    );
+    for (var ti = 0; ti < textEls.length; ti++) {
+      var te = textEls[ti];
+      try {
+        var tcs = getComputedStyle(te);
+        if (!wfFgNeedsBrighten(tcs.color)) continue;    // 字本身不暗 → 不动
+        var tbg = tcs.backgroundColor;
+        if (!(tbg === "rgba(0, 0, 0, 0)" || tbg === "transparent")) continue; // 字自带底色 → 容器层管
+        var eb = wfEffectiveBg(te);
+        if (!eb) continue;
+        if (wfRelLum(eb[0], eb[1], eb[2]) >= 0.5) continue; // 有效背景仍浅 → 不动（浅底深字可读）
+        var curTextFg = "";
+        try { curTextFg = te.style.getPropertyValue("color"); } catch (e) { /* noop */ }
+        if (te.__wteWfTextDone && curTextFg === p.fg) continue;
+        te.style.setProperty("color", p.fg, "important");
+        te.__wteWfTextDone = true;
+        if (!_wteWf.list) _wteWf.list = [];
+        var tEntry = null;
+        for (var tk = 0; tk < _wteWf.list.length; tk++) {
+          if (_wteWf.list[tk].el === te) { tEntry = _wteWf.list[tk]; break; }
+        }
+        if (!tEntry) {
+          _wteWf.list.push({ el: te, old: "", oldFg: curTextFg || undefined });
+        }
+      } catch (e) { /* noop */ }
     }
   }
 
@@ -397,6 +475,7 @@
         } catch (e) { /* noop */ }
         it.el.__wteWfDone = false;
         it.el.__wteWfFgDone = false;
+        it.el.__wteWfTextDone = false;
       }
     }
     _wteWf.list = [];

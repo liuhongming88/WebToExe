@@ -5,8 +5,21 @@ import { useToolchainStore } from "../stores/toolchain";
 
 const store = useToolchainStore();
 const uninstallMsg = ref("");
+/** 复制下载链接的反馈 */
+const copyMsg = ref("");
 /** toolchains 目录实际占用（字节）：卸载提示弹窗要展示释放空间 */
 const toolchainBytes = ref(0);
+
+/** 复制下载源 URL 到剪贴板（供手动直连下载） */
+async function copyUrl(url: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    copyMsg.value = "已复制下载链接";
+  } catch {
+    copyMsg.value = "复制失败，请长按手动复制";
+  }
+  setTimeout(() => (copyMsg.value = ""), 2000);
+}
 
 /** 系统已装 MinGW 时 version 形如 "system (g++.exe ...)" */
 const isSystem = computed(() => (store.info.version ?? "").startsWith("system"));
@@ -30,6 +43,8 @@ onMounted(async () => {
   } catch {
     // 拿不到占用就不展示数字，不影响卸载流程
   }
+  // 拉取下载源列表（展示下载链接）
+  void store.loadDownloads();
 });
 
 /** 卸载：容量感知的二次确认，明确告诉用户释放多少空间 + 下次要重新下载 */
@@ -72,6 +87,19 @@ const stageText: Record<string, string> = {
 
     <div v-if="store.info.state === 'missing'" class="hint">
       首次编译需要下载 MinGW-w64 工具链（约 45MB），下载后自动挂载，仅需一次。
+    </div>
+
+    <div
+      v-if="(store.info.state === 'missing' || store.info.state === 'error') && store.downloads?.urls?.length"
+      class="links"
+    >
+      <div class="links-title">下载源（可复制直连，或点下方一键安装）：</div>
+      <div v-for="(u, i) in store.downloads.urls" :key="i" class="link-row">
+        <span class="link-label">{{ u.label }}</span>
+        <span class="link-url" :title="u.url">{{ u.url }}</span>
+        <button class="btn copy" @click="copyUrl(u.url)">复制</button>
+      </div>
+      <span v-if="copyMsg" class="hint ok">{{ copyMsg }}</span>
     </div>
     <div v-if="store.info.state === 'ready'" class="hint">
       {{ isSystem ? '使用系统已装：' : '已安装：' }}{{ store.info.installPath }}
@@ -127,7 +155,14 @@ const stageText: Record<string, string> = {
 .state.installing { background: #15233a; color: var(--accent); }
 .hint { margin-top: 10px; font-size: 12px; color: #8fa0c0; }
 .hint.err { color: #f06a6a; }
+.hint.ok { color: #67d19a; }
 .danger-hint { color: #f06a6a; }
+.links { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.links-title { font-size: 12px; color: #8fa0c0; }
+.link-row { display: flex; align-items: center; gap: 8px; }
+.link-label { font-size: 12px; color: #b9c2d8; flex-shrink: 0; min-width: 118px; }
+.link-url { font-size: 11px; color: #5b8dd9; word-break: break-all; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.btn.copy { padding: 4px 10px; font-size: 12px; flex-shrink: 0; }
 .install { margin-top: 12px; }
 .stage { font-size: 12px; color: #b9c2d8; margin-bottom: 6px; }
 .bar { height: 8px; background: var(--bg-base); border-radius: 4px; overflow: hidden; margin-bottom: 10px; }

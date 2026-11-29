@@ -65,8 +65,8 @@ export function classifyTaskRole(text: string, ctx: RoleContext = {}): AgentRole
   if (UI_RE.test(t)) return "ui";
   if (CODE_RE.test(t)) return "code";
   // 正则 miss：先看是否明确闲聊（聊天信号优先，避免副脑误判把「你好」纠正成 ui）；
-  // 否则复用副脑已判出的意图线索做角色纠正（对齐 wanwan 的 model.classify 兜底思路，
-  // 但不重复调模型——副脑在 requirement 层已判过一次，直接吃它的结果，零额外 token 成本）。
+  // 否则复用副脑已判出的意图线索做角色纠正（不重复调模型——
+  // 副脑在 requirement 层已判过一次，直接吃它的结果，零额外 token 成本）。
   if (CHAT_ONLY_RE.test(t)) return "chat";
   const hint = ctx.intentHint;
   if (hint) {

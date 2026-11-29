@@ -16,13 +16,18 @@ import { useDevmodeStore } from "./devmode";
 /** 网页主题模式（与桥接 __WTE_APPLY_THEME__ 的取值一致）。off = 不干预站点配色 */
 export type WebThemeMode = "dark" | "light" | "kid" | "off";
 
-/** 「网页跟随平台深色」开关（默认关：网页是插件，用它自己的配色） */
+/** 「网页跟随平台深色」开关（默认开：中间网页随平台深浅色换肤，用户可关） */
 const LS_WEB_THEME_FOLLOW = "webtoexe.webThemeFollow";
 function readWebThemeFollow(): boolean {
   try {
-    return localStorage.getItem(LS_WEB_THEME_FOLLOW) === "1";
+    // 默认跟随平台主题：需求「主题文字必须跟随 UI 变换颜色」。
+    // 仅当用户显式关闭（localStorage 存 "0"）才让网页用自己配色；
+    // 存了 "1" 或从未存过（null）都跟随，避免老版本默认关导致网页不随平台换肤。
+    const v = localStorage.getItem(LS_WEB_THEME_FOLLOW);
+    if (v === null) return true;
+    return v === "1";
   } catch {
-    return false;
+    return true;
   }
 }
 

@@ -370,6 +370,7 @@ pub fn run() {
             commands::icon::pick_app_icon,
             commands::icon::pick_app_splash,
             commands::toolchain::get_toolchain_status,
+            commands::toolchain::get_toolchain_downloads,
             commands::toolchain::install_toolchain,
             commands::toolchain::cancel_toolchain_install,
             commands::toolchain::uninstall_toolchain,

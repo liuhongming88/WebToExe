@@ -107,6 +107,66 @@ describe("web_ai_bridge 宿主主题同步", () => {
     expect(styleText()).toContain(".ds-markdown,.ds-scroll-area{background-color:transparent !important}");
   });
 
+  it("文字级翻转：深底上站点写死的深色文字转浅（防深底深字看不清）", () => {
+    const apply = loadThemeModule();
+    const wrap = document.createElement("div");
+    wrap.style.backgroundColor = "rgb(30,30,36)"; // 深底
+    const p = document.createElement("p");
+    p.style.backgroundColor = "transparent";
+    p.style.color = "rgb(51,51,51)"; // 站点写死的深色字（不继承容器）
+    p.textContent = "深底深字";
+    wrap.appendChild(p);
+    document.body.appendChild(wrap);
+    apply("dark");
+    // 深底上的深色字被翻成浅色（可读），而非深底深字
+    expect(p.style.getPropertyValue("color")).toBe("rgb(204, 204, 204)");
+  });
+
+  it("浅底上的深色字不翻浅（避免把浅底上的字翻成浅字造成回归）", () => {
+    const apply = loadThemeModule();
+    const wrap = document.createElement("div");
+    wrap.style.backgroundColor = "rgb(200,220,240)"; // 浅蓝但非纯白 → 站点自身浅底，不强制
+    const p = document.createElement("p");
+    p.style.backgroundColor = "transparent";
+    p.style.color = "rgb(51,51,51)";
+    p.textContent = "浅底深字";
+    wrap.appendChild(p);
+    document.body.appendChild(wrap);
+    apply("dark");
+    // 浅底深字本就清晰，绝不动它（仍是原深色）
+    expect(p.style.getPropertyValue("color")).toBe("rgb(51, 51, 51)");
+  });
+
+  it("中灰字提亮：深底上站点写死的中灰文字（#888/#999 次要文本）转浅（防对比较弱）", () => {
+    const apply = loadThemeModule();
+    const wrap = document.createElement("div");
+    wrap.style.backgroundColor = "rgb(30,30,36)"; // 深底
+    const span = document.createElement("span");
+    span.style.backgroundColor = "transparent";
+    span.style.color = "rgb(136,136,136)"; // #888 中灰（avg=136，wfColorDark 抓不到）
+    span.textContent = "时间戳 · 次要文本";
+    wrap.appendChild(span);
+    document.body.appendChild(wrap);
+    apply("dark");
+    // 中灰字在深底上对比弱 → 提亮成浅色（可读）
+    expect(span.style.getPropertyValue("color")).toBe("rgb(204, 204, 204)");
+  });
+
+  it("中灰字守卫：浅底上的中灰字不误提亮（避免浅底中灰字被翻浅失去对比）", () => {
+    const apply = loadThemeModule();
+    const wrap = document.createElement("div");
+    wrap.style.backgroundColor = "rgb(240,240,244)"; // 浅底
+    const span = document.createElement("span");
+    span.style.backgroundColor = "transparent";
+    span.style.color = "rgb(153,153,153)"; // #999 中灰
+    span.textContent = "浅底次要文本";
+    wrap.appendChild(span);
+    document.body.appendChild(wrap);
+    apply("dark");
+    // 浅底中灰字仍原色（有效背景不深，不误提亮）
+    expect(span.style.getPropertyValue("color")).toBe("rgb(153, 153, 153)");
+  });
+
   it("站点方向不符 + 有主题按钮 → 自动点击让站点原生换肤，点对后不再点", () => {
     const apply = loadThemeModule();
     const { clicks } = plantThemeButton();

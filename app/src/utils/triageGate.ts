@@ -1,7 +1,7 @@
-// 廉价分流门（V8.3 · 借鉴 Cumora 的 small-brain triage，但不额外调模型）
+// 廉价分流门（V8.3 · small-brain triage，不额外调模型）
 //
 // 要解决的问题：每条消息都唤醒大模型 → token 烧光、还会被「谢谢 / 收到 / 表情」触发一堆空转任务。
-// Cumora 的做法是先用小模型判「这条是否 actionable」，只有 actionable=true 才唤醒大模型。
+// 先用小模型判「这条是否 actionable」，只有 actionable=true 才唤醒大模型。
 //
 // 这里不额外调模型（成本 $0、可离线、可单测），改用确定性启发式：
 //   - 明确指令动词 / 点名 / 代码块 / 技术问句 → actionable

@@ -1,9 +1,9 @@
 import type { IntentTaskDraft } from "../utils/intentUnderstanding";
 
-// 并发任务图状态机（融入 mattpocock/skills 的 wayfinder：HITL/AFK + claim + fog-of-war + 任务图 blocker 边）。
+// 并发任务图状态机（HITL/AFK + claim + fog-of-war + 任务图 blocker 边）。
 //
 // 解决什么：多 agent 并发拆任务时，两个 worker 可能同时抢到同一张票、或在信息不完整时
-// 画出根本还不存在的子任务。wayfinder 的三条纪律正好对症：
+// 画出根本还不存在的子任务。三条纪律正好对症：
 //   · claim（assignee 即认领）：先到先得、原子占位，杜绝并发写同一张票；
 //   · fog of war（战争迷雾）：只暴露看得见的节点，看不清的先不画（discoveredOnly）；
 //   · 任务图 blocker 边 + ready frontier：依赖全 done 且未认领的票才进入可领前沿。
@@ -12,7 +12,7 @@ import type { IntentTaskDraft } from "../utils/intentUnderstanding";
 // 设计约束：纯函数 + 类型、零 Pinia / 零 IPC 依赖，可在 node 测试环境直接跑；
 // 不改 orchestrator.ts / employee.ts / office.ts / watchtower.ts（并行任务活跃带）。
 
-/** 票类型（对齐 wayfinder 的标签） */
+/** 票类型 */
 export type TaskType = "research" | "prototype" | "grilling" | "task";
 /** HITL = 需要人在环回答；AFK = 子代理可离环自行推进 */
 export type HitlAfk = "HITL" | "AFK";
@@ -21,7 +21,7 @@ export type TaskStatus = "discovered" | "ready" | "claimed" | "blocked" | "done"
 
 export interface TaskNode {
   id: string;
-  /** 这张票要回答的问题（wayfinder 票体只有 ## Question） */
+  /** 这张票要回答的问题（票体只有 ## Question） */
   question: string;
   type: TaskType;
   hitlAfk: HitlAfk;

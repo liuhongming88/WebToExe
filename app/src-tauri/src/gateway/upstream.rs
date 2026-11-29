@@ -357,7 +357,7 @@ fn entry_dim4_key(entry: &ModelEntry) -> String {
     entry_budget_key(entry)
 }
 
-/// FreeLLMAPI 四维闸：按本次预估 Token 精确判定能否打该渠道；拦下则换节点。
+/// 四维闸：按本次预估 Token 精确判定能否打该渠道；拦下则换节点。
 fn check_dim4(entry: &ModelEntry, want_tokens: u64) -> Result<(), String> {
     let Some(led) = super::quota::dim4_global() else {
         return Ok(());
@@ -549,7 +549,7 @@ pub async fn stream_model(
             budget.used(&bkey)
         )));
     }
-    // FreeLLMAPI 四维：按本次 prompt 估算 Token 精确闸门（TPM/TPD 级切节点）
+    // 四维：按本次 prompt 估算 Token 精确闸门（TPM/TPD 级切节点）
     let want = wanted_tokens(&body);
     if let Err(msg) = check_dim4(entry, want) {
         quota_core::release(ticket.take());
@@ -692,11 +692,11 @@ fn shuffle_slice<T>(v: &mut [T]) {
 
 /// auto/fast：候选链按【私有优先 + 健康度打分】排序后逐个试首字，命中后返回「首块 + 剩余流」透传。
 ///
-/// 调度（Rust 原生，取代外部 FreeLLMAPI）：
+/// 调度（Rust 原生）：
 /// - **私有优先**：用户私有节点先试，私有内部遵守 priority；同类节点再按 `health.score` 降序；
 /// - **跳过降级**：5xx/429/超时冷却中的渠道第一轮跳过，后续候选立即接续；
 /// - **频控保护**：单渠道窗口内超阈值直接跳过（防 IP 被封）；
-/// - **厂商预算**：单渠道今日 Token 额度用尽的直接跳过，自动落到下一家（FreeLLMAPI 式分散）；
+/// - **厂商预算**：单渠道今日 Token 额度用尽的直接跳过，自动落到下一家；
 /// - **半开兜底**：第一轮健康渠道全灭时，对降级渠道各试 1 次（最多 2 个），避免全渠道冷却期服务完全不可用；
 /// - 成功记延迟 EMA + 健康缓存 + 消耗预算；失败按状态码决定是否降级 5 分钟。
 pub async fn stream_auto(

@@ -583,12 +583,12 @@ pub async fn start_server_with_limits(
             // ProviderHealthPool::new 会从磁盘恢复未过期的 429/402 冷却
             health: std::sync::Arc::new(health::ProviderHealthPool::new()),
             ratelimit: std::sync::Arc::new(ratelimit::RateLedger::new()),
-            // 厂商级每日 Token 预算（FreeLLMAPI 式分散：单渠道吃干即自动跳过）
+            // 厂商级每日 Token 预算（单渠道吃干即自动跳过）
             budget: std::sync::Arc::new(budget::BudgetLedger::new()),
             // 多端协同 WS（第三战役 P3）：复用网关 axum 同栈，与网关同生共死
             ws: std::sync::Arc::new(ws::WsShared::new()),
         };
-        // FreeLLMAPI 四维账本（RPM/RPD/TPM/TPD）落盘恢复
+        // 四维账本（RPM/RPD/TPM/TPD）落盘恢复
         let dim4 = std::sync::Arc::new(quota::Dim4Ledger::new());
         quota::register_dim4(dim4);
         // 注册健康度/频控全局句柄（供前端 IPC「算力健康度」页读取）

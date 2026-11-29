@@ -159,7 +159,7 @@ const BUILTIN_SKILLS: [&str; 24] = [
     "book_to_skill",
     // V8.5 效率工具路由：Everything / Upscayl / Tailscale / Obsidian 等
     "windows_toolbox",
-    // V8.5 知识工作：中文 Markdown 写作与排版规范（knowledge-work-plugins 中文化）
+    // V8.5 知识工作：中文 Markdown 写作与排版规范
     "knowledge-work-md",
     // V8.5 内置工具技能：yt-dlp 音视频获取与解析（搜/下/字幕/transcript/元数据/评论）
     "yt_dlp_downloader",
@@ -1279,7 +1279,7 @@ const WINDOWS_TOOLBOX_MD: &str = r#"# 技能：Windows 效率工具箱（windows
 4. 用户没明确要求时，不要主动打开 GUI 工具。
 "#;
 
-// V8.5 知识工作：中文 Markdown 写作与排版规范（源自 knowledge-work-plugins 的 markdown 约定，中文化）
+// V8.5 知识工作：中文 Markdown 写作与排版规范（中文化）
 const KNOWLEDGE_WORK_MD: &str = r#"# 技能：中文 Markdown 写作与排版规范（knowledge-work-md）
 
 本规范用于所有 Markdown 交付物（README、方案文档、纪要、报告、技术说明）。目标是「读者扫一遍就能拿到结论」，而不是把信息堆满。
@@ -1359,10 +1359,10 @@ pub(crate) fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
 
-/// 外部通用技能根目录（只读）：对齐 Claude Code / Codex / Omarchy 共用的
-/// `~/.agents/skills` 约定（Omarchy 会把官方技能软链到这里），并兼容各 harness 私有目录。
+/// 外部通用技能根目录（只读）：对齐各主流 agent 共用的 `~/.agents/skills` 约定，
+/// 并兼容各 harness 私有目录。
 ///
-/// 设计原则（抄自 Omarchy 的「爆炸半径」边界）：
+/// 设计原则（最小爆炸半径边界）：
 /// - **只读**：平台只读取这些目录作为技能来源，绝不写入 / 卸载 / 升级用户其它 agent 的技能；
 /// - **主目录优先**：`~/.agents/skills` 是跨 harness 通用落点，排第一；
 /// - **可关闭**：环境变量 `WTE_EXTERNAL_SKILLS=0` 可整体关闭（默认开启）。
@@ -1376,7 +1376,7 @@ fn external_skills_dirs() -> Vec<std::path::PathBuf> {
     if let Some(home) = dirs::home_dir() {
         roots.extend(
             [
-                ".agents/skills",   // 跨 harness 通用（Claude Code / Codex / Pi / Omarchy 软链目标）
+                ".agents/skills",   // 跨 harness 通用软链目标
                 ".claude/skills",   // Claude Code 私有
                 ".codex/skills",    // Codex 私有
                 ".pi/agent/skills", // Pi
@@ -1634,8 +1634,8 @@ fn scan_external_skills_root(root: &std::path::Path, out: &mut Vec<SkillMeta>, s
     }
 }
 
-// V8.5 内置工具技能：yt-dlp 音视频获取与解析（标准 SKILL.md 形态，对齐 MapleShaw/yt-dlp-downloader-skill 214★）
-// 覆盖 MapleShaw 原版（仅下载视频/音频/字幕/画质/403）之外的解析链路：搜视频/元数据/评论/clean transcript/AI 摘要版，
+// V8.5 内置工具技能：yt-dlp 音视频获取与解析（标准 SKILL.md 形态）
+// 覆盖基础能力（仅下载视频/音频/字幕/画质/403）之外的解析链路：搜视频/元数据/评论/clean transcript/AI 摘要版，
 // 这些命令原本是 kevinwatt/yt-dlp-mcp 的 10 个 ytdlp_ 工具做的事——这里用 yt-dlp 本体命令收敛进一个 skill，零新增依赖。
 const YT_DLP_DOWNLOADER_MD: &str = r#"---
 name: yt-dlp-downloader
@@ -3594,7 +3594,7 @@ mod tests {
         assert!(valid_skill_id(&format!("{EXTERNAL_SKILL_PREFIX}{normalized}")));
     }
 
-    /// yt-dlp 内置技能：标准 SKILL.md frontmatter + 全链路命令齐备（对齐 MapleShaw 原版 + MCP 10 工具能力）
+    /// yt-dlp 内置技能：标准 SKILL.md frontmatter + 全链路命令齐备
     #[test]
     fn ytdlp_builtin_skill_covers_full_chain() {
         assert!(BUILTIN_SKILLS.contains(&"yt_dlp_downloader"));
@@ -3602,7 +3602,7 @@ mod tests {
         // 标准 agentskills frontmatter（能被 P0-A 外部扫描器同款解析）
         assert!(s.starts_with("---\nname: yt-dlp-downloader\ndescription:"));
         assert!(s.contains("---\n\n# 技能"));
-        // MapleShaw 原版基础能力：下载/音频/字幕/画质/403
+        // 基础能力：下载/音频/字幕/画质/403
         assert!(s.contains("yt-dlp -x --audio-format mp3"));
         assert!(s.contains("--write-subs --write-auto-subs"));
         assert!(s.contains("--cookies-from-browser"));
@@ -3635,7 +3635,7 @@ mod tests {
         assert!(BIGDATA_DASHBOARD_MD.contains("ECharts"));
         assert!(BIGDATA_DASHBOARD_MD.contains("#0B0F19"));
         assert!(BIGDATA_DASHBOARD_MD.contains("## 视觉铁律") || BIGDATA_DASHBOARD_MD.contains("UI 视觉铁律"));
-        // 全局规则（.cursorrules 机制）：所有内置技能都必须带这一节
+        // 全局规则：所有内置技能都必须带这一节
         for md in [
             CPP_CONSOLE_MD,
             CPP_CONSOLE_UTF8_MD,

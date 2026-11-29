@@ -1,4 +1,4 @@
-// 上下文新鲜度门（V8.3 · 借鉴 Cumora 的 seen-cursor freshness gate）
+// 上下文新鲜度门（V8.3 · seen-cursor freshness gate）
 //
 // 要解决的问题：AI 员工拿「它上次看到的上下文」去动手，但中间已经有新变化
 // （用户改了需求、另一个员工改了文件、任务被取消）。它会基于过期状态干活，

@@ -67,6 +67,14 @@ export const useToolchainStore = defineStore("toolchain", {
     // 环境体检（Node / Python / Git / MinGW 四件套）
     envHealth: [] as EnvHealthItem[],
     fixing: false,
+    // 工具链下载源（首选 + 备用镜像），前端展示可点击下载链接
+    downloads: null as {
+      id: string;
+      displayName: string;
+      version: string;
+      sizeBytes: number;
+      urls: { label: string; url: string }[];
+    } | null,
   }),
   actions: {
     async refresh() {
@@ -80,6 +88,14 @@ export const useToolchainStore = defineStore("toolchain", {
         this.installing = false;
       }
       await this.refresh();
+    },
+    /** 拉取工具链下载源列表（展示下载链接用，无下载副作用） */
+    async loadDownloads() {
+      try {
+        this.downloads = await api.getToolchainDownloads(ID);
+      } catch {
+        this.downloads = null;
+      }
     },
     async cancel() {
       await api.cancelToolchainInstall(ID);

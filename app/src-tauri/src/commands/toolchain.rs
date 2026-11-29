@@ -28,6 +28,71 @@ pub async fn get_toolchain_status(
     Ok(mgr.status(&id, &state.manifest))
 }
 
+/// 工具链下载源（首选 + 备用镜像），供前端「下载链接」展示（一键安装之外的直连下载入口）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSource {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolchainDownloads {
+    pub id: String,
+    pub display_name: String,
+    pub version: String,
+    pub size_bytes: u64,
+    pub urls: Vec<DownloadSource>,
+}
+
+/// 按 URL 域名给下载源打人类可读标签（gitee/github/镜像一眼可辨）。
+fn source_label(url: &str, default: &str) -> String {
+    if url.contains("gitee.com") {
+        "Gitee 镜像（国内快）".to_string()
+    } else if url.contains("github.com") {
+        "GitHub 官方".to_string()
+    } else if url.contains("ghproxy") {
+        "加速镜像".to_string()
+    } else if url.contains("npmmirror") || url.contains("huaweicloud") {
+        "国内镜像".to_string()
+    } else {
+        default.to_string()
+    }
+}
+
+/// get_toolchain_downloads({ id }) -> { id, displayName, version, sizeBytes, urls:[{label,url}] }
+/// 返回工具链下载源列表（首选 + 备用），前端展示可点击下载链接；安装仍走 install_toolchain 一键。
+#[tauri::command]
+pub fn get_toolchain_downloads(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<ToolchainDownloads, AppError> {
+    let spec = state
+        .manifest
+        .toolchains
+        .get(&id)
+        .ok_or_else(|| AppError::new("TOOLCHAIN_NOT_FOUND", format!("未找到工具链：{id}")))?;
+    let mut urls = Vec::with_capacity(1 + spec.fallback_urls.len());
+    urls.push(DownloadSource {
+        label: source_label(&spec.download_url, "首选源"),
+        url: spec.download_url.clone(),
+    });
+    for u in &spec.fallback_urls {
+        urls.push(DownloadSource {
+            label: source_label(u, "备用源"),
+            url: u.clone(),
+        });
+    }
+    Ok(ToolchainDownloads {
+        id: spec.id.clone(),
+        display_name: spec.display_name.clone(),
+        version: spec.version.clone(),
+        size_bytes: spec.size_bytes,
+        urls,
+    })
+}
+
 /// install_toolchain({ id }) -> { accepted }
 /// 后台异步执行下载安装，事件流：toolchain://progress / toolchain://done
 #[tauri::command]

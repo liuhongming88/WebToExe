@@ -27,6 +27,15 @@ export const buildApi = {
       installPath?: string;
       error?: string;
     }>("get_toolchain_status", { id }),
+  /** 工具链下载源列表（首选 + 备用镜像），前端展示可点击下载链接 */
+  getToolchainDownloads: (id: string) =>
+    invoke<{
+      id: string;
+      displayName: string;
+      version: string;
+      sizeBytes: number;
+      urls: { label: string; url: string }[];
+    }>("get_toolchain_downloads", { id }),
   installToolchain: (id: string) =>
     invoke<{ accepted: boolean }>("install_toolchain", { id }),
   cancelToolchainInstall: (id: string) =>

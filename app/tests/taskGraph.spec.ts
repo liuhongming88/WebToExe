@@ -1,4 +1,4 @@
-// V8.3 融入④：wayfinder 并发任务图状态机（HITL/AFK + claim + fog-of-war + blocker 边）
+// V8.3 融入④：并发任务图状态机（HITL/AFK + claim + fog-of-war + blocker 边）
 import { describe, expect, it } from "vitest";
 import {
   newTask,

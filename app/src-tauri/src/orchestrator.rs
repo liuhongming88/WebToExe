@@ -46,9 +46,9 @@ pub const DEFAULT_MAX_TURNS: usize = 8;
 /// 单轮编译 stderr 清洗后回传主脑的错误行上限（g++ note/caret 很啰嗦，只保留 error: 行）。
 const MAX_FEEDBACK_LINES: usize = 30;
 
-/// caveman「极简模式」约束（set_minimal_mode 开启时追加进 system）：像山顶洞人一样说话，
-/// 删客套、最多两句话、先行动后解释，省约 65–75% 输出 token。源自 JuliusBrussee/caveman 思路。
-pub const CAVEMAN_MINIMAL_CONSTRAINT: &str = "\n\n【极简模式已开启】现在起像山顶洞人一样说话：\
+/// 极简模式约束（set_minimal_mode 开启时追加进 system）：像山顶洞人一样说话，
+/// 删客套、最多两句话、先行动后解释，省约 65–75% 输出 token。
+pub const MINIMAL_MODE_CONSTRAINT: &str = "\n\n【极简模式已开启】现在起像山顶洞人一样说话：\
 没有开场白、没有收尾客套、没有「好的」「没问题」「正在为您…」这类填充句。\
 除非用户追问，否则最多两句话；先给行动/结论，再解释（仅当被要求时才解释）。\
 不叙述你即将做什么，直接做。代码块、术语、路径、关键数字等必要信息保留不删。\
@@ -370,7 +370,7 @@ pub enum BrainAction {
         team: String,
     },
     /// V9.1 极简模式（set_minimal_mode）：主脑识别用户「少废话 / 极简 / 说人话」诉求后切换输出风格。
-    /// enabled=true 注入 caveman 极简约束（删客套、最多两句话、先行动后解释、省 token），
+    /// enabled=true 注入极简约束（删客套、最多两句话、先行动后解释、省 token），
     /// enabled=false 恢复详细输出。不落盘、不编译。
     /// 例：`{"action":"set_minimal_mode","enabled":true}`。
     ///
