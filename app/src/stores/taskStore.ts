@@ -25,6 +25,11 @@ export interface TaskLog {
   pluginId?: string;
 }
 
+export interface PlanStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done';
+}
+
 export interface TaskContext {
   id: string;
   name: string;
@@ -37,6 +42,8 @@ export interface TaskContext {
   fileUpdatedPath?: string;
   /** 本任务绑定的项目根（全英文路径），orchestrator://done 后用于刷新产物列表 */
   projectRoot: string;
+  /** 主脑 update_plan 维护的任务清单（orchestrator://plan_todo 事件驱动，todo 面板渲染） */
+  plan?: PlanStep[];
 }
 
 // —— V6.3 主脑超时看门狗（Pain2 兜底）——
@@ -246,6 +253,15 @@ export const useTaskStore = defineStore('task', {
             task.logs.push({ type: 'action', role, pluginId, message, timestamp: Date.now() });
           }
         }
+      });
+
+      // 监听任务清单（update_plan）：主脑自维护 todo，前端渲染清单面板
+      listen('orchestrator://plan_todo', (event: any) => {
+        const { taskId, steps } = event.payload;
+        const task = this.tasks[taskId];
+        if (!task) return;
+        this.kickWatchdog(); // 清单更新也是活动信号
+        task.plan = Array.isArray(steps) ? steps : [];
       });
 
       // 监听代码更新（write_file / apply_patch 落盘后）：Monaco 实时刷新 + 右侧「文件已更新」绿点

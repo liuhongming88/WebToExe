@@ -1,5 +1,12 @@
 <template>
   <div class="agent-log" ref="logContainer" @scroll.passive="onScroll">
+    <div v-if="plan.length" class="plan-panel">
+      <div class="plan-title">📋 任务清单</div>
+      <div v-for="(s, i) in plan" :key="i" :class="['plan-step', s.status]">
+        <span class="plan-mark">{{ planMark(s.status) }}</span>
+        <span class="plan-text">{{ s.title }}</span>
+      </div>
+    </div>
     <div v-if="!rows.length" class="empty">等待任务...</div>
     <div
       v-for="(row, idx) in rows"
@@ -34,6 +41,9 @@ interface Row {
 const taskStore = useTaskStore();
 const logStore = useLogStore();
 const task = computed(() => taskStore.activeTask);
+// 主脑 update_plan 维护的任务清单（orchestrator://plan_todo 驱动），日志流顶部渲染
+const plan = computed(() => task.value?.plan ?? []);
+const planMark = (status: string) => (status === 'done' ? '✅' : status === 'in_progress' ? '▶️' : '○');
 
 const formatTime = (ts: number) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
 
@@ -108,6 +118,21 @@ watch(
 .agent-log::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 6px; border: 2px solid #111; }
 .agent-log::-webkit-scrollbar-thumb:hover { background: #4d4d4d; }
 .empty { color: #555; text-align: center; margin-top: 20px; }
+/* 任务清单面板（update_plan）：日志流顶部，主脑自维护的 todo */
+.plan-panel {
+  margin-bottom: 12px; padding: 10px 12px;
+  background: rgba(86, 182, 194, 0.06);
+  border: 1px solid rgba(86, 182, 194, 0.25);
+  border-radius: 8px;
+}
+.plan-title { color: #9cdcfe; font-weight: 600; margin-bottom: 8px; font-size: 13px; }
+.plan-step { display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px; line-height: 1.5; }
+.plan-step:last-child { margin-bottom: 0; }
+.plan-mark { flex: none; font-size: 12px; }
+.plan-text { color: #d4d4d4; font-size: 13px; }
+.plan-step.in_progress .plan-text { color: #4ec9b0; font-weight: 600; }
+.plan-step.done .plan-text { color: #6a9955; text-decoration: line-through; opacity: 0.75; }
+.plan-step.pending .plan-text { color: #808080; }
 .log-line { margin-bottom: 6px; line-height: 1.5; }
 .time { color: #666; margin-right: 8px; }
 .role { color: #c586c0; margin-right: 6px; font-weight: bold; }

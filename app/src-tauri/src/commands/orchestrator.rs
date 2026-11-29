@@ -104,6 +104,18 @@ pub fn emit_ask_user(app: &AppHandle, task_id: &str, payload: &serde_json::Value
     let _ = app.emit("orchestrator://ask_user", enriched);
 }
 
+/// V9.1 任务清单（update_plan）：向前端推送 todo 面板载荷。
+///
+/// 主脑本轮输出 `update_plan` 后，brain.rs 归一化（恰好一个 in_progress）→ 本事件把
+/// `{ taskId, steps:[{title,status}] }` 交给前端渲染成 todo 清单；status ∈ pending/in_progress/done。
+pub fn emit_plan_todo(app: &AppHandle, task_id: &str, payload: &serde_json::Value) {
+    let steps = payload.as_array().cloned().unwrap_or_default();
+    let _ = app.emit(
+        "orchestrator://plan_todo",
+        serde_json::json!({ "taskId": task_id, "steps": steps }),
+    );
+}
+
 /// 向前端推送完成 / 报错。
 /// 骨架预留：V6.0 主循环接入后由 run_loop 驱动调用。
 #[allow(dead_code)]
@@ -231,6 +243,15 @@ pub fn orchestrator_start(
                     emit_ask_user(&app2, &task_id2, &payload);
                 } else {
                     log::warn!("ask_user 载荷解析失败，已忽略：{message}");
+                }
+                return;
+            }
+            if action == "plan_todo" {
+                // V9.1 任务清单：message = steps JSON 数组（[{title,status}]），前端渲染 todo 面板。
+                if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&message) {
+                    emit_plan_todo(&app2, &task_id2, &payload);
+                } else {
+                    log::warn!("plan_todo 载荷解析失败，已忽略：{message}");
                 }
                 return;
             }
