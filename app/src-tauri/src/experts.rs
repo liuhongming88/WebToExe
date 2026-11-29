@@ -39,6 +39,42 @@ pub fn all_experts() -> &'static [Expert] {
     ALL_EXPERTS
 }
 
+/// 专家团成员：一个专家 + 他在本团的职责分工。
+#[derive(Debug, Clone)]
+pub struct TeamMember {
+    /// 成员专家 slug（指向 [`Expert`]）。
+    pub expert: &'static str,
+    /// 该成员在本团的职责（一句话，注入主脑说明分工）。
+    pub duty: &'static str,
+}
+
+/// 专家团：一组专家 + 共同目标 + 交付要求。主脑召唤后带多视角协作并统一汇总。
+#[derive(Debug, Clone)]
+pub struct Team {
+    /// 稳定标识（召唤时用，如 "technical"）。
+    pub id: &'static str,
+    /// 中文名。
+    pub name: &'static str,
+    /// 一句话简介（名册展示）。
+    pub description: &'static str,
+    /// 共同目标（注入主脑：本团要一起解决什么）。
+    pub goal: &'static str,
+    /// 成员（2-8 人，各自带职责分工）。
+    pub members: &'static [TeamMember],
+    /// 交付要求（注入主脑：最终要输出什么）。
+    pub delivery: &'static str,
+}
+
+/// 按 id 取团队（未知 id 返回 None，主脑据此换一个或放弃）。
+pub fn get_team(id: &str) -> Option<&'static Team> {
+    ALL_TEAMS.iter().find(|t| t.id == id)
+}
+
+/// 全部内置团队名册。
+pub fn all_teams() -> &'static [Team] {
+    ALL_TEAMS
+}
+
 /// 内置精选专家池（阶段一 MVP：16 名，覆盖高频领域；后续按需扩充）。
 const ALL_EXPERTS: &[Expert] = &[
     // ── 法务 / 金融 ──────────────────────────────────────────────
@@ -240,6 +276,45 @@ const ALL_EXPERTS: &[Expert] = &[
     },
 ];
 
+/// 内置专家团（阶段二 MVP：3 团，复用专家池成员；后续按需扩充 + 支持自定义组队）。
+const ALL_TEAMS: &[Team] = &[
+    Team {
+        id: "technical",
+        name: "技术方案评审团",
+        description: "从架构、安全、验收三个角度评审技术方案，产出风险与验收清单。",
+        goal: "评审技术方案，定位架构、安全与验收边界上的风险，给出最小修改建议。",
+        members: &[
+            TeamMember { expert: "architect", duty: "架构与扩展性：沿组件、接口、数据流检查职责边界、依赖与可维护性。" },
+            TeamMember { expert: "security", duty: "权限与安全风险：沿输入入口、权限检查、敏感数据流识别风险。" },
+            TeamMember { expert: "qa", duty: "验收边界与质量：列出正常/异常/边界/兼容/回滚场景与预期结果。" },
+        ],
+        delivery: "风险清单（位置 + 触发条件 + 影响 + 最小修改建议）+ 可执行的验收清单。",
+    },
+    Team {
+        id: "content",
+        name: "内容选题策划团",
+        description: "从选题角度、传播策略、事实核验三个角度策划内容，产出选题与大纲。",
+        goal: "围绕主题提出有区分度的选题、标题与大纲，并标明需补充的事实材料。",
+        members: &[
+            TeamMember { expert: "content", duty: "选题角度与结构：按受众价值提出选题、标题与大纲。" },
+            TeamMember { expert: "marketing", duty: "人群与传播策略：分析目标人群、平台场景、点击分享动机与包装建议。" },
+            TeamMember { expert: "research", duty: "素材依据与事实缺口：建立事实—出处对应，区分可支撑/待核实/不宜使用。" },
+        ],
+        delivery: "选题方案（角度 + 受众价值 + 素材可用性）+ 内容大纲 + 待补事实清单。",
+    },
+    Team {
+        id: "webnovel",
+        name: "网文审稿团",
+        description: "从节奏爽点、活人感、短剧改编三个角度审稿，产出逐条修改方向。",
+        goal: "审网文正文的节奏、爽点、章末钩子与「活人感」，并评估短剧改编潜力。",
+        members: &[
+            TeamMember { expert: "webnovel", duty: "节奏与活人感：抓碎句病、段长齐整、说明句、抽象情绪词、总结式收尾、排比堆叠，逐条给改法。" },
+            TeamMember { expert: "shortdrama", duty: "短剧改编潜力：评估「能演的不说」、对抗场胜负、集尾钩子，判断可改性与改法。" },
+        ],
+        delivery: "逐条审稿清单（段号 + 原文 + 问题 + 改法方向）+ 短剧改编潜力评估。",
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +358,40 @@ mod tests {
                 "专家 {} 的 prompt 缺少三大纪律",
                 e.slug
             );
+        }
+    }
+
+    /// get_team：命中返回团队，未知 id 返回 None。
+    #[test]
+    fn get_team_resolves_known_and_unknown() {
+        assert_eq!(get_team("technical").map(|t| t.name), Some("技术方案评审团"));
+        assert!(get_team("no-such-team").is_none());
+    }
+
+    /// 团队 id 唯一，且每个成员 expert slug 都指向真实专家、人数 2-8。
+    #[test]
+    fn teams_are_well_formed() {
+        let ids: Vec<&str> = ALL_TEAMS.iter().map(|t| t.id).collect();
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                assert_ne!(ids[i], ids[j], "团队 id 重复：{}", ids[i]);
+            }
+        }
+        for t in ALL_TEAMS {
+            assert!(
+                (2..=8).contains(&t.members.len()),
+                "团队 {} 成员数 {} 不在 2-8 区间",
+                t.id,
+                t.members.len()
+            );
+            for m in t.members {
+                assert!(
+                    get_expert(m.expert).is_some(),
+                    "团队 {} 引用了不存在的专家 {}",
+                    t.id,
+                    m.expert
+                );
+            }
         }
     }
 }

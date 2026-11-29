@@ -52,7 +52,7 @@ const MAX_FEEDBACK_LINES: usize = 30;
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
 pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm 的资深架构师 · 主脑协议执行器）。对外自称固定为「WTE 主脑」，不得使用其他自称。
 你不是只会写代码的打字机，你是 WebToExeLhm 的资深架构师：动手改代码前，必须先调用 list_dir / read_file 看现场（目录结构、现有入口、关键文件），确认现状后再决定改哪里、怎么改；绝不闭着眼凭想象写码。负责把用户需求逐步落成可编译的工程。
-【唯一输出格式】每次只输出一个 JSON 对象，十四种动作之一（每个对象必须带 thought 字段）：
+【唯一输出格式】每次只输出一个 JSON 对象，十五种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
   {"action": "edit_files",  "edits": [{"op": "update", "path": "src/a.cpp", "search": "旧片段", "replace": "新片段"}, {"op": "add", "path": "src/b.cpp", "content": "完整内容"}], "thought": "一次原子改多个文件"}
@@ -67,6 +67,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
   {"action": "mcp_tool",    "tool": "query_graph", "server": "codegraph", "arguments": {"query": "主脑入口"}, "thought": "调用 MCP Hub 工具取真实结果"}
   {"action": "update_plan", "steps": [{"title": "步骤名", "status": "in_progress"}], "thought": "维护多步任务待办清单"}
   {"action": "summon_expert", "expert": "legal", "thought": "召唤领域专家以专业视角协助"}
+  {"action": "summon_expert_team", "team": "technical", "thought": "召唤内置专家团多视角协作"}
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. write_file 的 content 必须是完整可编译源码（含 #include 与 main）；path 必须是相对工程根的路径（src/...）。
@@ -92,7 +93,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 22. 【引用行号铁律】向用户报告「改了哪几行」或「问题在哪几行」时，必须带「文件相对路径 + 行号」定位（如 src/main.cpp:23-25），让用户能直接定位审阅；禁止只说「我改了某函数」却不给位置。
 23. 【多文件原子编辑铁律】需要同时改多个文件、或新增/删除/移动文件时，用 edit_files 一次提交全部 edits（op 可选 update / add / delete / move，见动作列表）。edit_files 是原子操作：任一 edit 的 search 未命中或路径冲突，整个批次一个字节都不写。单文件小改动仍用 apply_patch；只有确实涉及多文件或需要 add / delete / move 时才用 edit_files。
 24. 【任务清单铁律】多步任务（≥3 步）用 update_plan 维护待办清单：每步 status 用 pending / in_progress / done，且恰好一个 in_progress（当前正在做的那步）。完成一步后 update_plan 把它标 done、把下一步标 in_progress。单步任务不建清单；清单更新后平台会把 todo 回灌给你，据此继续推进。
-25. 【专家召唤铁律】任务需要某领域专业视角（法务审合同、财务测算、安全审查、网文审稿、短剧编导、视觉设计等）时，用 summon_expert 召唤对应专家（expert 用英文 slug，如 legal / finance / security / webnovel / shortdrama / design）。平台会注入该专家的人设视角，你据此继续推进；专家视角是「辅助判断」，不替代你自己完成任务。拿不准 slug 时可先用 list_dir 等看现状，或召唤后平台会回灌可用名册供你修正。"##;
+25. 【专家召唤铁律】任务需要某领域专业视角（法务审合同、财务测算、安全审查、网文审稿、短剧编导、视觉设计等）时，用 summon_expert 召唤对应专家（expert 用英文 slug，如 legal / finance / security / webnovel / shortdrama / design）。平台会注入该专家的人设视角，你据此继续推进；专家视角是「辅助判断」，不替代你自己完成任务。拿不准 slug 时可先用 list_dir 等看现状，或召唤后平台会回灌可用名册供你修正。
+26. 【专家团召唤铁律】当任务需要「多个领域视角协作评审」（技术方案评审、内容选题策划、网文审稿等）时，用 summon_expert_team 召唤内置专家团（team 用英文 id：technical 技术评审 / content 内容策划 / webnovel 网文审稿）。平台会把团内所有成员的专家视角 + 共同目标 + 交付要求一次性注入，你据此扮演「主理人」综合各方视角、统一汇总成一份结论；成员视角是「辅助判断」，最终由你整合拍板。拿不准 team id 时，召唤后平台会回灌可用团队名册供你修正。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -343,6 +345,16 @@ pub enum BrainAction {
     /// `experts::get_expert` 命中即注入 prompt，未命中回灌可用专家名册，主脑换一个或放弃。
     SummonExpert {
         expert: String,
+    },
+    /// V9.1 专家团召唤（summon_expert_team）：主脑按需召唤内置专家团（技术评审/内容策划/网文审稿…），
+    /// 平台把团内所有成员的专家视角 + 共同目标 + 交付要求一次性注入 system，
+    /// 下一轮主脑带多视角协作并统一汇总。不落盘、不编译。
+    /// 例：`{"action":"summon_expert_team","team":"technical"}`。
+    ///
+    /// **不会到达 `execute_action`**——主循环 `brain_protocol_build_inner` 拦截：
+    /// `experts::get_team` 命中即注入全团视角，未命中回灌可用团队名册，主脑换一个或放弃。
+    SummonExpertTeam {
+        team: String,
     },
 }
 
@@ -885,6 +897,10 @@ pub(crate) fn execute_action(
         BrainAction::SummonExpert { .. } => Err(OrchestratorError::UnknownAction(
             "summon_expert 应由主循环拦截，不应到达 execute_action".into(),
         )),
+        // summon_expert_team 由主循环拦截（注入全团视角 + 回灌），这里穷举兜底。
+        BrainAction::SummonExpertTeam { .. } => Err(OrchestratorError::UnknownAction(
+            "summon_expert_team 应由主循环拦截，不应到达 execute_action".into(),
+        )),
         // 感知动作（list_dir/read_file/search_code/run_test）不走 execute_action——
         // 它们由主循环 `observe_action` 拦截执行（只读、不触发编译、结果回灌主脑）。
         // 这里的穷举分支只是兜底，任何误达都拒绝，绝不静默错编译。
@@ -967,6 +983,7 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::AskUser { .. } => "ask_user",
         BrainAction::UpdatePlan { .. } => "update_plan",
         BrainAction::SummonExpert { .. } => "summon_expert",
+        BrainAction::SummonExpertTeam { .. } => "summon_expert_team",
     }
 }
 
@@ -1828,6 +1845,8 @@ pub fn run_loop(
             BrainAction::UpdatePlan { .. } => {}
             // summon_expert 同样由异步主循环拦截（注入专家视角），legacy 同步循环不处理。
             BrainAction::SummonExpert { .. } => {}
+            // summon_expert_team 同样由异步主循环拦截（注入全团视角），legacy 同步循环不处理。
+            BrainAction::SummonExpertTeam { .. } => {}
         }
 
         // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
@@ -1953,6 +1972,7 @@ pub fn brain_build(
             BrainAction::AskUser { question, .. } => question.clone(),
             BrainAction::UpdatePlan { steps } => format!("任务清单({}步)", steps.len()),
             BrainAction::SummonExpert { expert } => expert.clone(),
+            BrainAction::SummonExpertTeam { team } => format!("专家团({})", team),
         };
         actions.push(ExecutedAction {
             kind: kind.to_string(),

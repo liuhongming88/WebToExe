@@ -3989,6 +3989,7 @@ where
                 format!("任务清单({}步)", steps.len())
             }
             crate::orchestrator::BrainAction::SummonExpert { expert } => expert.clone(),
+            crate::orchestrator::BrainAction::SummonExpertTeam { team } => team.clone(),
         };
 
         // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
@@ -4120,6 +4121,74 @@ where
                     next_user = format!(
                         "【未知专家】没有「{expert}」这个专家。可用专家：\n{}\n\n\
                          请换一个 slug 重新 summon_expert，或直接自己完成。\n\n{}",
+                        roster.join("、"),
+                        crate::orchestrator::build_brain_user_prompt(req, None)
+                    );
+                }
+            }
+            turns += 1;
+            let (t, usage) = call_brain(
+                root,
+                &cfg,
+                &system,
+                &next_user,
+                stage,
+                Some(ktier),
+                &mut on_event,
+            )
+            .await?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            text = t;
+            continue;
+        }
+
+        // —— V9.1 专家团召唤（summon_expert_team）：主脑召唤内置专家团，多视角协作 + 统一汇总 ——
+        // `{"action":"summon_expert_team","team":"technical"}`：命中即把团内所有成员视角 +
+        // 共同目标 + 交付要求一次性注入 system，下一轮主脑扮演主理人统一汇总；未命中回灌名册。
+        if let crate::orchestrator::BrainAction::SummonExpertTeam { team } = &action {
+            let team = team.clone();
+            let mut next_user = crate::orchestrator::build_brain_user_prompt(req, None);
+            match crate::experts::get_team(&team) {
+                Some(t) => {
+                    system.push_str(&format!(
+                        "\n\n【专家团：{}】\n本团目标：{}\n交付要求：{}\n\n\
+                         现在以「主理人」身份协调本团 {} 位成员，综合各方视角完成任务并统一汇总交付；\
+                         成员视角是辅助判断，最终由你（WTE 主脑）整合拍板。",
+                        t.name,
+                        t.goal,
+                        t.delivery,
+                        t.members.len()
+                    ));
+                    for m in t.members {
+                        if let Some(e) = crate::experts::get_expert(m.expert) {
+                            system.push_str(&format!(
+                                "\n\n【成员：{} · 本团职责：{}】\n{}",
+                                e.name, m.duty, e.prompt
+                            ));
+                        }
+                    }
+                    let line = format!(
+                        "[主脑动作] summon_expert_team {team} -> 已注入「{}」团（{} 位成员）",
+                        t.name,
+                        t.members.len()
+                    );
+                    log.push(line.clone());
+                    on_event("log", team.clone(), line);
+                }
+                None => {
+                    let roster: Vec<String> = crate::experts::all_teams()
+                        .iter()
+                        .map(|t| format!("{}（{}）", t.id, t.name))
+                        .collect();
+                    let line = format!(
+                        "[主脑动作] summon_expert_team {team} -> 未知团队，可用 {} 团",
+                        roster.len()
+                    );
+                    log.push(line.clone());
+                    on_event("log", team.clone(), line);
+                    next_user = format!(
+                        "【未知团队】没有「{team}」这个专家团。可用团队：\n{}\n\n\
+                         请换一个 id 重新 summon_expert_team，或直接自己完成。\n\n{}",
                         roster.join("、"),
                         crate::orchestrator::build_brain_user_prompt(req, None)
                     );
