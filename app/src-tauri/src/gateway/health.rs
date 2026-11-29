@@ -13,13 +13,14 @@
 //! - `health`（本模块）：连续打分排序，是**择优器**；
 //! 二者叠加：先按 health 排序，再受 circuit 放行约束。
 //!
-//! 存储：内存态 `HashMap<渠道id, ProviderStats>`（与网关同生共死，重启清零）。
+//! 存储：内存态 + **冷却墙钟落盘**（`%APPDATA%/WebToExeLhm/quota/health_cooldown.json`）。
+//! 重启后仍记得 429/402 冷却剩余秒数，避免「杀进程洗冷却」绕过巡航调度。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 5xx / 连接失败触发的降级冷却时长（用户要求 5 分钟）。
 pub const DEGRADE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
@@ -138,11 +139,120 @@ pub struct ProviderHealthPool {
     states: Mutex<HashMap<String, ProviderStats>>,
 }
 
+/// 冷却落盘条目（墙钟毫秒，可跨进程）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CooldownSnap {
+    until_ms: u64,
+    #[serde(default)]
+    last_error: Option<String>,
+    #[serde(default)]
+    success: u64,
+    #[serde(default)]
+    total: u64,
+    #[serde(default)]
+    latency_ms_ema: f64,
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn cooldown_path() -> std::path::PathBuf {
+    crate::toolchain::manager::app_data_root()
+        .join("quota")
+        .join("health_cooldown.json")
+}
+
 impl ProviderHealthPool {
-    /// 新建空池。
+    /// 新建空池并从磁盘恢复未过期冷却。
     pub fn new() -> Self {
-        ProviderHealthPool {
+        let pool = ProviderHealthPool {
             states: Mutex::new(HashMap::new()),
+        };
+        pool.load_cooldowns();
+        pool
+    }
+
+    /// 从落盘恢复：把 `until_ms` 换成进程内 `Instant` 剩余时长。
+    fn load_cooldowns(&self) {
+        let Ok(raw) = std::fs::read_to_string(cooldown_path()) else {
+            return;
+        };
+        #[derive(Deserialize)]
+        struct File {
+            channels: HashMap<String, CooldownSnap>,
+        }
+        let Ok(file) = serde_json::from_str::<File>(&raw) else {
+            return;
+        };
+        let now_ms = unix_ms();
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        for (id, snap) in file.channels {
+            if snap.until_ms <= now_ms {
+                continue;
+            }
+            let left = Duration::from_millis(snap.until_ms - now_ms);
+            let s = states.entry(id).or_default();
+            s.degraded_until = Some(now + left);
+            s.last_error = snap.last_error;
+            s.success = snap.success;
+            s.total = snap.total.max(snap.success);
+            if snap.latency_ms_ema > 0.0 {
+                s.latency_ms_ema = snap.latency_ms_ema;
+            }
+            s.last_update = Some(now);
+        }
+    }
+
+    /// 把仍在冷却中的渠道刷到磁盘（成功清冷却也会重写，保证重启后不再误伤）。
+    fn persist_cooldowns(&self) {
+        let now = Instant::now();
+        let now_ms = unix_ms();
+        let states = self.states.lock().unwrap();
+        let mut channels = HashMap::new();
+        for (id, s) in states.iter() {
+            let Some(until) = s.degraded_until else {
+                continue;
+            };
+            let left = until.saturating_duration_since(now);
+            if left.is_zero() {
+                continue;
+            }
+            channels.insert(
+                id.clone(),
+                CooldownSnap {
+                    until_ms: now_ms + left.as_millis() as u64,
+                    last_error: s.last_error.clone(),
+                    success: s.success,
+                    total: s.total,
+                    latency_ms_ema: s.latency_ms_ema,
+                },
+            );
+        }
+        drop(states);
+        #[derive(Serialize)]
+        struct File {
+            saved_at_ms: u64,
+            channels: HashMap<String, CooldownSnap>,
+        }
+        let file = File {
+            saved_at_ms: now_ms,
+            channels,
+        };
+        let Ok(json) = serde_json::to_string_pretty(&file) else {
+            return;
+        };
+        let path = cooldown_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
         }
     }
 
@@ -182,14 +292,17 @@ impl ProviderHealthPool {
     /// 记录一次成功：清降级 + 成功计数 + 更新延迟 EMA。
     pub fn note_success(&self, key: &str, latency_ms: u64) {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
-        let s = states.entry(key.to_string()).or_default();
-        s.total = s.total.saturating_add(1);
-        s.success = s.success.saturating_add(1);
-        s.degraded_until = None;
-        s.last_error = None;
-        s.last_update = Some(now);
-        s.update_latency(latency_ms);
+        {
+            let mut states = self.states.lock().unwrap();
+            let s = states.entry(key.to_string()).or_default();
+            s.total = s.total.saturating_add(1);
+            s.success = s.success.saturating_add(1);
+            s.degraded_until = None;
+            s.last_error = None;
+            s.last_update = Some(now);
+            s.update_latency(latency_ms);
+        }
+        self.persist_cooldowns();
     }
 
     /// 记录一次失败：失败计数 + 更新延迟；命中 5xx/429/连接失败 → 降级 5 分钟。
@@ -197,39 +310,45 @@ impl ProviderHealthPool {
     /// `status = None` 表示连接层失败（DNS/超时/TLS 握手），同样降级以保护免费池与 IP。
     pub fn note_failure(&self, key: &str, status: Option<u16>, latency_ms: u64, err: &str) {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
-        let s = states.entry(key.to_string()).or_default();
-        s.total = s.total.saturating_add(1);
-        s.last_error = Some(err.to_string());
-        s.last_update = Some(now);
-        s.update_latency(latency_ms);
-        // V9.0 巡航引擎：402（欠费）/ 408（超时）也纳入冷却；402 走长冷却（欠费不会 5 分钟自愈）。
-        let trigger = match status {
-            Some(c) => c >= 500 || c == 429 || c == 402 || c == 408,
-            None => true,
-        };
-        let cooldown = match status {
-            Some(402) => COOLDOWN_LONG,
-            // 429：先冷却 30 秒让位给其它免费节点（不是判死刑，也不允许反复锤同一条上游）
-            Some(429) => DEGRADE_RATE_LIMIT,
-            _ => DEGRADE_COOLDOWN,
-        };
-        if trigger {
-            s.degraded_until = Some(now + cooldown);
+        {
+            let mut states = self.states.lock().unwrap();
+            let s = states.entry(key.to_string()).or_default();
+            s.total = s.total.saturating_add(1);
+            s.last_error = Some(err.to_string());
+            s.last_update = Some(now);
+            s.update_latency(latency_ms);
+            // V9.0 巡航引擎：402（欠费）/ 408（超时）也纳入冷却；402 走长冷却（欠费不会 5 分钟自愈）。
+            let trigger = match status {
+                Some(c) => c >= 500 || c == 429 || c == 402 || c == 408,
+                None => true,
+            };
+            let cooldown = match status {
+                Some(402) => COOLDOWN_LONG,
+                // 429：先冷却 30 秒让位给其它免费节点（不是判死刑，也不允许反复锤同一条上游）
+                Some(429) => DEGRADE_RATE_LIMIT,
+                _ => DEGRADE_COOLDOWN,
+            };
+            if trigger {
+                s.degraded_until = Some(now + cooldown);
+            }
         }
+        self.persist_cooldowns();
     }
 
     /// 响应体额度错误（HTTP 200 但 body 喊欠费/余额不足）→ 长冷却，同 402 处置。
     /// 用于兜底那些返回 200 却在 SSE 首帧里塞 `insufficient_quota` 的免费代理。
     pub fn note_quota_error(&self, key: &str, latency_ms: u64, err: &str) {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
-        let s = states.entry(key.to_string()).or_default();
-        s.total = s.total.saturating_add(1);
-        s.last_error = Some(err.to_string());
-        s.last_update = Some(now);
-        s.update_latency(latency_ms);
-        s.degraded_until = Some(now + COOLDOWN_LONG);
+        {
+            let mut states = self.states.lock().unwrap();
+            let s = states.entry(key.to_string()).or_default();
+            s.total = s.total.saturating_add(1);
+            s.last_error = Some(err.to_string());
+            s.last_update = Some(now);
+            s.update_latency(latency_ms);
+            s.degraded_until = Some(now + COOLDOWN_LONG);
+        }
+        self.persist_cooldowns();
     }
 
     /// 探测超时（调用方预算切片导致的主动放弃）→ 只做 30 秒短降级。
@@ -237,13 +356,16 @@ impl ProviderHealthPool {
     /// 后续请求全部被误判为「不可用」。
     pub fn note_probe_timeout(&self, key: &str, latency_ms: u64, err: &str) {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
-        let s = states.entry(key.to_string()).or_default();
-        s.total = s.total.saturating_add(1);
-        s.last_error = Some(err.to_string());
-        s.last_update = Some(now);
-        s.update_latency(latency_ms);
-        s.degraded_until = Some(now + DEGRADE_RATE_LIMIT);
+        {
+            let mut states = self.states.lock().unwrap();
+            let s = states.entry(key.to_string()).or_default();
+            s.total = s.total.saturating_add(1);
+            s.last_error = Some(err.to_string());
+            s.last_update = Some(now);
+            s.update_latency(latency_ms);
+            s.degraded_until = Some(now + DEGRADE_RATE_LIMIT);
+        }
+        self.persist_cooldowns();
     }
 
     /// 全量渠道快照（结合 catalog：展示每个免费渠道的通断状态，含从未请求的）。

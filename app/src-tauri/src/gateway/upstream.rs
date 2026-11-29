@@ -352,13 +352,48 @@ fn entry_budget_key(entry: &ModelEntry) -> String {
     budget::budget_key(&entry.source, entry.channel_id.as_deref())
 }
 
+/// 四维账本键：与厂商预算同口径（同 source / 私有 channel 共用 RPM·TPM 池）。
+fn entry_dim4_key(entry: &ModelEntry) -> String {
+    entry_budget_key(entry)
+}
+
+/// FreeLLMAPI 四维闸：按本次预估 Token 精确判定能否打该渠道；拦下则换节点。
+fn check_dim4(entry: &ModelEntry, want_tokens: u64) -> Result<(), String> {
+    let Some(led) = super::quota::dim4_global() else {
+        return Ok(());
+    };
+    let key = entry_dim4_key(entry);
+    let lim = super::quota::dim4_limits_for(&key, entry.channel_id.is_some());
+    led.allow(&key, lim, want_tokens).map_err(|b| {
+        format!(
+            "{} 四维账本 {} 已满（本次约 {want_tokens} Token），自动切下一节点。",
+            entry.id,
+            b.label()
+        )
+    })
+}
+
+fn record_dim4_request(entry: &ModelEntry) {
+    if let Some(led) = super::quota::dim4_global() {
+        led.record_request(&entry_dim4_key(entry));
+    }
+}
+
+fn record_dim4_tokens(key: &str, tokens: u64) {
+    if let Some(led) = super::quota::dim4_global() {
+        led.record_tokens(key, tokens);
+    }
+}
+
 /// 把响应字节流包装成「按字节估算 token → 记入厂商预算」的流，透传内容原样不变。
 fn count_budget(body: Body, ledger: Arc<BudgetLedger>, key: String) -> Body {
+    let dim4_key = key.clone();
     let counted = body.into_data_stream().inspect(move |chunk| {
         if let Ok(bytes) = chunk {
             let est = estimate_tokens(bytes.len());
             if est > 0 {
                 ledger.add_tokens(&key, est);
+                record_dim4_tokens(&dim4_key, est);
             }
         }
     });
@@ -411,11 +446,15 @@ fn reserve_entry_quota(entry: &ModelEntry, body: &Value) -> Result<Option<Reserv
 /// 同时从 SSE 里捡 `usage.total_tokens`：**字节估算会把 SSE 包装和整段思考链算进去**
 /// （实测「只回两个字」被估成 4.9k token、放大 60 倍，一天就能把免费额度烧完）。
 /// 拿到上游真值就以真值为准，估算只做兜底。
-fn count_quota_v2(body: Body, guard: Arc<SettleGuard>) -> Body {
+fn count_quota_v2(body: Body, guard: Arc<SettleGuard>, dim4_key: String) -> Body {
     let mut tail: Vec<u8> = Vec::with_capacity(160);
     let counted = body.into_data_stream().inspect(move |chunk| {
         if let Ok(bytes) = chunk {
             guard.add_bytes(bytes.len());
+            let est = estimate_tokens(bytes.len());
+            if est > 0 {
+                record_dim4_tokens(&dim4_key, est);
+            }
             if let Some(total) = scan_total_tokens(&mut tail, bytes) {
                 guard.set_usage(total);
             }
@@ -510,6 +549,13 @@ pub async fn stream_model(
             budget.used(&bkey)
         )));
     }
+    // FreeLLMAPI 四维：按本次 prompt 估算 Token 精确闸门（TPM/TPD 级切节点）
+    let want = wanted_tokens(&body);
+    if let Err(msg) = check_dim4(entry, want) {
+        quota_core::release(ticket.take());
+        return Err(ChatFailure::new(msg));
+    }
+    record_dim4_request(entry);
     let t0 = Instant::now();
     match call_upstream(entry, body).await {
         Ok(resp) => {
@@ -519,7 +565,7 @@ pub async fn stream_model(
             // Anthropic 渠道在这里完成 SSE → OpenAI 帧翻译，其余渠道原样透传
             let body = upstream_body(entry, resp);
             match ticket.take().and_then(quota_core::settle_guard) {
-                Some(guard) => Ok(count_quota_v2(body, guard)),
+                Some(guard) => Ok(count_quota_v2(body, guard, bkey.clone())),
                 None => Ok(count_budget(body, budget.clone(), bkey)),
             }
         }
@@ -799,11 +845,18 @@ pub async fn stream_auto_with_deadline(
                 tried.push(format!("{}[日额度]", entry.id));
                 continue;
             }
+            let want = wanted_tokens(&body);
+            if let Err(_msg) = check_dim4(entry, want) {
+                quota_core::release(ticket.take());
+                tried.push(format!("{}[四维]", entry.id));
+                continue;
+            }
             if !rate.allow(&entry.id) {
                 quota_core::release(ticket.take());
                 tried.push(format!("{}[频控]", entry.id));
                 continue;
             }
+            record_dim4_request(entry);
             attempted += 1;
             let t0 = Instant::now();
             // 有预算时：按「还能试几个不同节点」切片，保证在一个慢模型上耗尽预算之前
@@ -947,7 +1000,7 @@ pub async fn stream_auto_with_deadline(
             let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
             let out_body = Body::from_stream(combined);
             return Ok(match ticket.take().and_then(quota_core::settle_guard) {
-                Some(guard) => count_quota_v2(out_body, guard),
+                Some(guard) => count_quota_v2(out_body, guard, entry_budget_key(entry)),
                 None => count_budget(out_body, budget.clone(), entry_budget_key(entry)),
             });
         }
@@ -961,7 +1014,7 @@ pub async fn stream_auto_with_deadline(
     // 这里按 tried 标签分类，文案照实说，并给出恢复时间与出路，不再让用户盲猜。
     let quota_blocked = tried
         .iter()
-        .filter(|t| t.contains("[额度]") || t.contains("[日额度]"))
+        .filter(|t| t.contains("[额度]") || t.contains("[日额度]") || t.contains("[四维]"))
         .count();
     let cooled_blocked = tried
         .iter()
