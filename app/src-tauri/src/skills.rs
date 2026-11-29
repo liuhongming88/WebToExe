@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 27] = [
+const BUILTIN_SKILLS: [&str; 28] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -177,10 +177,11 @@ const BUILTIN_SKILLS: [&str; 27] = [
     // 竞品拆解 / 从零自研（复刻技能剔除「换皮洗白」后的合规能力）
     "competitor_analysis",
     "build_from_scratch",
-    // V9.2 文档工作技能：PPT / PDF / Excel 制作（全宽松许可，无商业红线）
+    // V9.2 文档工作技能：PPT / Word / Excel 制作（COM 直控 WPS）+ PDF 合并（pypdf）
     "ppt_maker",
-    "pdf_toolbox",
+    "word_maker",
     "excel_toolbox",
+    "pdf_merge",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -1685,115 +1686,208 @@ description: 从 YouTube/B站/抖音/Twitter 等上千站点下载视频、提�
 5. 下载完成后报告文件绝对路径与大小；全链路只做获取/解析，不做转码再分发。
 "#;
 
-// V9.2 文档工作技能：PPT 演示文稿制作（python-pptx，MIT 许可，无商业红线）
+// V9.2 文档工作技能：PPT 演示文稿制作（COM 直控本机 WPS 演示 KWPP，零第三方库零下载）
 const PPT_MAKER_MD: &str = r#"---
 name: ppt_maker
-description: 用 python-pptx 生成、读取、修改 PowerPoint(.pptx) 演示文稿——新建演示、加标题/正文/图片/表格、设置版式配色、导出保存。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片 / 整理成汇报材料」时使用。触发词：PPT、演示文稿、幻灯片、pptx、汇报材料。
+description: 直接控制本机 WPS 演示（KWPP）生成、修改 PowerPoint(.pptx) 演示文稿——新建演示、加标题/正文/图片/表格、设置版式配色、导出 PDF。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片」时使用。触发词：PPT、演示文稿、幻灯片、pptx。
 ---
 
-# 技能：PPT 演示文稿制作（ppt_maker）
+# 技能：PPT 演示文稿制作（ppt_maker · COM 直控 WPS）
 
-用 python-pptx 生成/编辑 .pptx。python-pptx 是程序化控制 PowerPoint 的标准库，可新建空白演示、逐页加内容、改版式配色、读取修改已有文稿。
+用 PowerShell COM 直接驱动本机 WPS 演示（KWPP.Application），零第三方库、零下载。生成的是真·Office 文档，兼容性最好。
 
-## 前置检查（每次先做，缺失只提示一次，不反复重试）
-- `python -c "import pptx"`：缺则 `pip install python-pptx`
-- 确认用户诉求：主题、页数、风格（商务/学术/汇报）、是否需要图片或图表
+## 前置检查
+- 本机已装 WPS（COM ProgID `KWPP.Application` 已实测可用）。
+- 确认用户诉求：主题、页数、风格（商务/学术/汇报）、是否需要图片。
 
-## 使用流程
-1. 新建：`Presentation()` 从零建，或 `Presentation("已有.pptx")` 打开修改。
-2. 选版式：`prs.slide_layouts[0]` 标题版式、`[1]` 标题+内容、`[5]` 仅标题、`[6]` 空白。
-3. 加内容：标题用 `slide.shapes.title.text`，正文用 `slide.placeholders[1].text` 或 `add_textbox`。
-4. 加图片：`slide.shapes.add_picture("图.png", x, y, width, height)`（尺寸用 Emu，1cm≈360000）。
-5. 加表格：`slide.shapes.add_table(rows, cols, x, y, w, h).table` 后逐格填 `.cell(r,c).text`。
-6. 保存：`prs.save("输出.pptx")`。
+## 执行方式
+写一个 PowerShell 脚本（.ps1），用 COM 驱动 WPS 演示，跑完必须 Quit 释放进程。
+
+## PowerShell 代码范式
+```powershell
+$wpp = New-Object -ComObject KWPP.Application
+$wpp.Visible = $false
+$prs = $wpp.Presentations.Add()
+# 加标题页（12 = 仅标题版式）
+$s = $prs.Slides.Add(1, 12)
+$s.Shapes.Title.TextFrame.TextRange.Text = "标题"
+$s.Shapes.Title.TextFrame.TextRange.Font.Size = 40
+# 加标题+内容页（1 = 标题+内容版式）
+$s2 = $prs.Slides.Add(2, 1)
+$s2.Shapes.Title.TextFrame.TextRange.Text = "第2页"
+$s2.Shapes(2).TextFrame.TextRange.Text = "正文内容"
+# 保存 pptx + 导出 PDF（32 = ppSaveAsPDF）
+$prs.SaveAs("C:\输出\演示.pptx")
+$prs.SaveAs("C:\输出\演示.pdf", 32)
+$prs.Close(); $wpp.Quit()
+```
 
 ## 命令路由表（按用户诉求）
 | 诉求 | 做法 |
 |---|---|
-| 新建空白演示 | `from pptx import Presentation; prs = Presentation()` |
-| 加标题页 | `layout = prs.slide_layouts[0]; slide = prs.slides.add_slide(layout)` |
-| 加内容页 | 用 `slide_layouts[1]`，`slide.placeholders[1].text = "正文"` |
-| 加图片 | `slide.shapes.add_picture(path, Emu(...), Emu(...), Emu(...))` |
-| 加表格 | `slide.shapes.add_table(rows, cols, ...)` 后逐格填 `.cell(r,c).text` |
-| 改配色/字体 | 遍历 shape 设 `shape.text_frame.paragraphs[0].font` |
-| 保存 | `prs.save("xxx.pptx")` |
+| 新建演示 | `$prs = $wpp.Presentations.Add()` |
+| 加标题页 | `$prs.Slides.Add(1, 12)`（12=仅标题） |
+| 加标题+内容页 | `$prs.Slides.Add(2, 1)`（1=标题+内容） |
+| 写标题 | `$s.Shapes.Title.TextFrame.TextRange.Text = "..."` |
+| 写正文 | `$s.Shapes(2).TextFrame.TextRange.Text = "..."` |
+| 设字号 | `.TextRange.Font.Size = 40` |
+| 加图片 | `$s.Shapes.AddPicture("图.png", 0, 0, 500, 300)` |
+| 保存 pptx | `$prs.SaveAs("路径.pptx")` |
+| 导出 PDF | `$prs.SaveAs("路径.pdf", 32)` |
+| 打开已有修改 | `$prs = $wpp.Presentations.Open("已有.pptx")` |
 
 ## 硬性约束
-1. 代码完整放在 ```python 代码块中，`if __name__ == "__main__":` 里写全逻辑，禁止只写函数不调用。
-2. 只允许 python-pptx 与 Python 标准库，禁止 requests/爬虫等其他第三方库。
-3. 中文文本 UTF-8；图片用用户提供的本地路径，不伪造、不下载网络图。
-4. 默认输出到用户指定路径或当前工作目录，完成后报绝对路径与页数。
-5. 内容事实必须有来源（用户素材/已读文件），不编造数据、不写占位假文案。
+1. COM 后台自动化设 `Visible = $false`，完成后必须 `Quit()` 释放进程，不留僵尸 wpp.exe。
+2. 中文路径/标题用绝对路径，UTF-8 无乱码。
+3. 内容事实必须有来源（用户素材/已读文件），不编造数据、不写占位假文案。
+4. 修改已有文件前先复制备份（COM 修改不可回滚）。
+5. 完成报输出绝对路径与页数。
 "#;
 
-// V9.2 文档工作技能：PDF 处理工具箱（pypdf BSD + pikepdf MPL + reportlab BSD，全宽松许可，无商业红线）
-const PDF_TOOLBOX_MD: &str = r#"---
-name: pdf_toolbox
-description: 处理 PDF 文件——合并/拆分/裁剪/旋转/加密解密、修复损坏、压缩体积，以及从零生成带排版的新 PDF。用户要求「处理 PDF / 合并 PDF / 拆分 PDF / 生成 PDF / 给 PDF 加密码 / 修复 PDF」时使用。触发词：PDF、合并、拆分、加密、加水印、生成报告、修复。
+// V9.2 文档工作技能：Word 文档制作（COM 直控本机 WPS 文字 KWPS，零第三方库零下载）
+const WORD_MAKER_MD: &str = r#"---
+name: word_maker
+description: 直接控制本机 WPS 文字（KWPS）生成、修改 Word(.docx) 文档——新建文档、写标题/正文/段落、设置字体字号对齐、插入表格、导出 PDF。用户要求「写 Word / 生成文档 / 做报告 / 写合同 / 写通知」时使用。触发词：Word、文档、docx、报告、合同、通知。
 ---
 
-# 技能：PDF 处理工具箱（pdf_toolbox）
+# 技能：Word 文档制作（word_maker · COM 直控 WPS）
 
-三个库分工：pypdf 做合并/拆分/裁剪/加密（读写已有 PDF），pikepdf 做修复损坏+压缩（底层 qpdf），reportlab 做从零生成带排版的新 PDF。
+用 PowerShell COM 直接驱动本机 WPS 文字（KWPS.Application），零第三方库、零下载。
 
-## 前置检查（每次先做，缺失只提示一次）
-- `python -c "import pypdf, pikepdf, reportlab"`：缺则 `pip install pypdf pikepdf reportlab`
+## 前置检查
+- 本机已装 WPS（COM ProgID `KWPS.Application` 已实测可用）。
 
-## 命令路由表（按用户诉求选库）
-| 诉求 | 库 | 关键做法 |
-|---|---|---|
-| 合并多个 PDF | pypdf | `PdfWriter()` 逐份 `append`，`write("合并.pdf")` |
-| 拆分 PDF | pypdf | 遍历 `PdfReader(pdf).pages` 逐页写 |
-| 裁剪/旋转页 | pypdf | `page.rotate(90)` / `page.cropbox` |
-| 加密（加密码） | pypdf | `writer.encrypt("密码")` |
-| 解密 | pypdf | `reader.decrypt("密码")` |
-| 加水印 | pypdf | `page.merge_page(watermark_page)` |
-| 修复损坏 PDF | pikepdf | `pikepdf.open("坏.pdf")` 自动修复后 `save` |
-| 压缩体积 | pikepdf | `pdf.save("小.pdf", compress_streams=True)` |
-| 从零生成报告 PDF | reportlab | `SimpleDocTemplate` + `Paragraph`/`Table`/`Image` |
-| 提取文字 | pypdf | `page.extract_text()` |
+## 执行方式
+写一个 PowerShell 脚本（.ps1），用 COM 驱动 WPS 文字，跑完必须 Quit 释放进程。
+
+## PowerShell 代码范式
+```powershell
+$wps = New-Object -ComObject KWPS.Application
+$wps.Visible = $false
+$doc = $wps.Documents.Add()
+$rng = $doc.Content
+$rng.Text = "标题`r`n正文内容……"
+$rng.Font.Size = 12
+$doc.SaveAs2("C:\输出\文档.docx")
+$doc.ExportAsFixedFormat(0, "C:\输出\文档.pdf")  # 导出 PDF
+$doc.Close($false); $wps.Quit()
+```
+
+## 命令路由表（按用户诉求）
+| 诉求 | 做法 |
+|---|---|
+| 新建文档 | `$doc = $wps.Documents.Add()` |
+| 写入内容 | `$doc.Content.Text = "..."` |
+| 设字号 | `$rng.Font.Size = 12` |
+| 加粗 | `$rng.Font.Bold = 1` |
+| 居中 | `$rng.ParagraphFormat.Alignment = 1`（1=居中） |
+| 插入表格 | `$doc.Tables.Add($doc.Content, 行, 列)` |
+| 保存 docx | `$doc.SaveAs2("路径.docx")` |
+| 导出 PDF | `$doc.ExportAsFixedFormat(0, "路径.pdf")` |
+| 打开已有修改 | `$doc = $wps.Documents.Open("已有.docx")` |
 
 ## 硬性约束
-1. 代码完整放 ```python 代码块，主逻辑可独立运行，禁止只写函数不调用。
-2. 只允许 pypdf / pikepdf / reportlab + 标准库，禁止其他第三方库。
-3. 加密解密仅在用户明确要求时做；遇 DRM/受限 PDF 即停并说明，不绕过权限。
-4. 中文 PDF 用 reportlab 生成时需注册中文字体（SimSun/微软雅黑），否则中文乱码。
-5. 输出报绝对路径与文件大小；生成/修改前先确认输入文件存在。
+1. COM 后台自动化设 `Visible = $false`，完成后必须 `Quit()` 释放进程，不留僵尸 wps.exe。
+2. 中文路径用绝对路径，UTF-8 无乱码；长文档分段落写，别一次性塞进 Content。
+3. 内容事实必须有来源（用户素材/已读文件），不编造数据。
+4. 修改已有文件前先复制备份（COM 修改不可回滚）。
+5. 完成报输出绝对路径。
 "#;
 
-// V9.2 文档工作技能：Excel 表格制作（openpyxl MIT + XlsxWriter BSD，全宽松许可，无商业红线）
+// V9.2 文档工作技能：Excel 表格制作（COM 直控本机 WPS 表格 KET，零第三方库零下载）
 const EXCEL_TOOLBOX_MD: &str = r#"---
 name: excel_toolbox
-description: 生成、读取、修改 Excel(.xlsx) 表格——新建工作簿、多工作表、写数据/公式、设置样式/列宽/配色、插入图表，以及读取已有表格分析数据。用户要求「做 Excel / 生成表格 / 整理成表格 / 做统计表 / 美化表格」时使用。触发词：Excel、表格、xlsx、工作簿、统计表、报表。
+description: 直接控制本机 WPS 表格（KET）生成、修改 Excel(.xlsx) 表格——新建工作簿、多工作表、写数据/公式、设置列宽/样式、插入图表、导出 PDF。用户要求「做 Excel / 生成表格 / 做统计表 / 美化表格」时使用。触发词：Excel、表格、xlsx、工作簿、统计表、报表。
 ---
 
-# 技能：Excel 表格制作（excel_toolbox）
+# 技能：Excel 表格制作（excel_toolbox · COM 直控 WPS）
 
-两个库分工：openpyxl 读写已有 xlsx（改数据/公式/样式），XlsxWriter 从零生成美观 xlsx（样式/图表更强，但只能写不能读）。
+用 PowerShell COM 直接驱动本机 WPS 表格（KET.Application），零第三方库、零下载。公式是单元格内真实公式（可重算）。
+
+## 前置检查
+- 本机已装 WPS（COM ProgID `KET.Application` 已实测可用）。
+
+## 执行方式
+写一个 PowerShell 脚本（.ps1），用 COM 驱动 WPS 表格，跑完必须 Quit 释放进程。
+
+## PowerShell 代码范式
+```powershell
+$xl = New-Object -ComObject KET.Application
+$xl.Visible = $false
+$wb = $xl.Workbooks.Add()
+$ws = $wb.Worksheets(1)
+$ws.Cells(1,1).Value2 = "标题"
+$ws.Cells(2,1).Formula = "=A1*2"   # 写公式（真实公式，可重算）
+$ws.Rows(1).Font.Bold = $true
+$ws.Columns(1).ColumnWidth = 20
+$wb.SaveAs("C:\输出\表.xlsx")
+$wb.ExportAsFixedFormat(0, "C:\输出\表.pdf")  # 导出 PDF
+$wb.Close($false); $xl.Quit()
+```
+
+## 命令路由表（按用户诉求）
+| 诉求 | 做法 |
+|---|---|
+| 新建工作簿 | `$wb = $xl.Workbooks.Add()` |
+| 写值 | `$ws.Cells(行,列).Value2 = 值` |
+| 写公式 | `$ws.Cells(行,列).Formula = "=SUM(A1:A10)"` |
+| 批量写 | `for($r=1; $r -le 10; $r++){ $ws.Cells($r,1).Value2 = ... }` |
+| 设列宽 | `$ws.Columns(1).ColumnWidth = 20` |
+| 表头加粗 | `$ws.Rows(1).Font.Bold = $true` |
+| 合并单元格 | `$ws.Range("A1:C1").Merge()` |
+| 多工作表 | `$wb.Worksheets.Add()` |
+| 保存 xlsx | `$wb.SaveAs("路径.xlsx")` |
+| 导出 PDF | `$wb.ExportAsFixedFormat(0, "路径.pdf")` |
+| 打开已有修改 | `$wb = $xl.Workbooks.Open("已有.xlsx")` |
+
+## 硬性约束
+1. COM 后台自动化设 `Visible = $false`，完成后必须 `Quit()` 释放进程，不留僵尸 et.exe。
+2. 公式优先：计算列写 Formula，不写死数值；保存前可用 `$xl.Calculate()` 重算。
+3. 合并单元格只写左上角锚点；写公式用 `.Formula` 不是 `.Value`。
+4. 数据事实必须有来源，不编造数字；中文表头 UTF-8。
+5. 修改已有文件前先复制备份（COM 修改不可回滚）。
+"#;
+
+// V9.2 文档工作技能：PDF 合并与处理（pypdf BSD 许可，无商业红线；唯一需要 pip 安装的库）
+const PDF_MERGE_MD: &str = r#"---
+name: pdf_merge
+description: 合并多个 PDF 为一个文件、拆分 PDF、给 PDF 加密码/解密、旋转页面。用户要求「合并 PDF / 拆分 PDF / 给 PDF 加密码」时使用。触发词：合并 PDF、拆分 PDF、PDF 加密、PDF 合并。
+---
+
+# 技能：PDF 合并与处理（pdf_merge）
+
+WPS/Office 的 COM 接口没有「合并 PDF」能力（PDF 对它们只是导出结果），所以合并/拆分/加密用轻量 pypdf 库（纯 Python，几百 KB）。这是文档技能里唯一需要 pip 安装的库。
 
 ## 前置检查（每次先做，缺失只提示一次）
-- `python -c "import openpyxl, xlsxwriter"`：缺则 `pip install openpyxl XlsxWriter`
+- `python -c "import pypdf"`：缺则 `pip install pypdf`
 
-## 命令路由表（按用户诉求选库）
-| 诉求 | 库 | 关键做法 |
-|---|---|---|
-| 新建工作簿 | openpyxl | `Workbook()`，默认 `active` 表 |
-| 写单元格 | openpyxl | `ws["A1"] = 值` 或 `ws.cell(r, c, 值)` |
-| 批量写行列 | openpyxl | `ws.append([行数据])` |
-| 读已有表格 | openpyxl | `load_workbook("表.xlsx")`，`ws["A1"].value` |
-| 写公式 | openpyxl | `ws["C1"] = "=SUM(A1:B1)"` |
-| 设置列宽/样式 | openpyxl | `ws.column_dimensions["A"].width`；`Font(bold=True)` |
-| 生成美观报表（样式/图表） | XlsxWriter | `workbook.add_format()` + `add_chart()` |
-| 多工作表 | 两者 | openpyxl `wb.create_sheet()`；XlsxWriter `wb.add_worksheet()` |
-| 冻结表头 | openpyxl | `ws.freeze_panes = "A2"` |
-| 保存 | 两者 | `wb.save("表.xlsx")` |
+## Python 代码范式
+```python
+from pypdf import PdfWriter, PdfReader
+# 合并多个 PDF
+w = PdfWriter()
+for f in ["a.pdf", "b.pdf", "c.pdf"]:
+    w.append(f)
+w.write("合并.pdf")
+# 拆分（每页一个文件）
+r = PdfReader("输入.pdf")
+for i, page in enumerate(r.pages):
+    w = PdfWriter(); w.add_page(page); w.write(f"第{i+1}页.pdf")
+# 加密
+w = PdfWriter(); w.append("a.pdf"); w.encrypt("密码123"); w.write("加密.pdf")
+# 旋转页面
+r = PdfReader("输入.pdf")
+for page in r.pages:
+    page.rotate(90)
+w = PdfWriter(); [w.add_page(p) for p in r.pages]; w.write("旋转.pdf")
+```
 
 ## 硬性约束
 1. 代码完整放 ```python 代码块，主逻辑可独立运行，禁止只写函数不调用。
-2. 只允许 openpyxl / XlsxWriter + 标准库，禁止 pandas 等其他第三方库（除非用户明确要求）。
-3. 数据事实必须有来源（用户素材/已读文件），不编造数字；公式要能算，不能写 =SUM 却不给源数据。
-4. 中文表头/内容 UTF-8；保存后报绝对路径、工作表数与行列范围。
-5. 读取已有表格时不破坏原有数据与公式，只在用户要求处修改。
+2. 只允许 pypdf + Python 标准库，禁止其他第三方库。
+3. 加密解密仅在用户明确要求时做；遇 DRM/受限 PDF 即停并说明，不绕过权限。
+4. 输入输出用绝对路径，中文路径加 r"" 前缀；合并前确认每个输入文件存在。
+5. 完成报输出绝对路径与文件大小。
 "#;
 
 /// 列出所有外部只读技能：按 external_skills_dirs 顺序，先到先得去重。
@@ -1977,7 +2071,7 @@ description: 从零自研一个产品级应用——需求→技术选型→架�
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 18;
+const BUILTIN_SKILL_VERSION: u32 = 19;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -2035,10 +2129,11 @@ pub fn ensure_default_skills() {
         // 竞品拆解 / 从零自研
         ("competitor_analysis.md", COMPETITOR_ANALYSIS_MD),
         ("build_from_scratch.md", BUILD_FROM_SCRATCH_MD),
-        // V9.2 文档工作技能：PPT / PDF / Excel 制作
+        // V9.2 文档工作技能：PPT / Word / Excel 制作（COM 直控 WPS）+ PDF 合并（pypdf）
         ("ppt_maker.md", PPT_MAKER_MD),
-        ("pdf_toolbox.md", PDF_TOOLBOX_MD),
+        ("word_maker.md", WORD_MAKER_MD),
         ("excel_toolbox.md", EXCEL_TOOLBOX_MD),
+        ("pdf_merge.md", PDF_MERGE_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
