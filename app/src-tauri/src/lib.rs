@@ -14,8 +14,6 @@ mod ext_env;
 mod evolve;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
 mod gamedev_skills;
-/// 短剧/漫剧技能包：12 个全链路技能 + 路由器，释放到 skills/shortdrama/
-mod shortdrama_skills;
 mod gitee_tokens;
 pub mod gateway;
 /// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
@@ -850,13 +848,6 @@ pub fn run() {
             match gamedev_skills::ensure_gamedev_skills() {
                 Ok(dir) => println!("[WebToExeLhm] 游戏技能包目录：{}", dir.display()),
                 Err(e) => eprintln!("[WebToExeLhm] 游戏技能包释放失败：{e}"),
-            }
-
-            // 短剧/漫剧技能包：12 个全链路技能落到 skills/shortdrama/（不进主脑常驻清单，
-            // 由 shortdrama_router 按阶段路由 1–3 个）
-            match shortdrama_skills::ensure_shortdrama_skills() {
-                Ok(dir) => println!("[WebToExeLhm] 短剧技能包目录：{}", dir.display()),
-                Err(e) => eprintln!("[WebToExeLhm] 短剧技能包释放失败：{e}"),
             }
 
             // 内置游戏产物：安装后自动建 %APPDATA%/WebToExeLhm/games/，不写代码目录
