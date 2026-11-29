@@ -45,22 +45,21 @@ import { useThemeStore } from "../../stores/theme";
 import { useProjectStore } from "../../stores/project";
 import { voice } from "../../utils/voiceKernel";
 import { useWebchatStore } from "../../stores/webchat";
+import { useAssistantPhaseStore } from "../../stores/assistantPhase";
 import { usePreviewStore } from "../../stores/preview";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
-import { MCP_INTENT_RE, useOrchestratorStore, type OrchestratorPhase } from "../../stores/orchestrator";
+import { MCP_INTENT_RE, useOrchestratorStore } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
 import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, type EmployeeMeta } from "../../stores/employee";
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
-import type { AgentPhase } from "../../stores/agentPrompts";
 import { useSessionModeStore } from "../../stores/sessionMode";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
-import type { AssistantPhase } from "../assistant3d/engine";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -82,37 +81,9 @@ const employee = useEmployeeStore();
 const agent = useAgentStore();
 const router = useRouter();
 
-// ===== 3D 助手挂件（右下角，接入情绪系统）=====
-// 情绪主源 = agent.phase（主脑实时状态，最贴近「助手此刻的心情」）：
-//   idle=待机轻松 / waiting=思考 / compiling+testing=忙碌执行 / cooldown=短暂休息 /
-//   success=欢呼开心 / failed=沮丧 / paused=暂停。
-// 次源 = orchestrator.phase（中枢总控），当主脑待命但总控在跑任务时补位，避免漏状态。
-const ORCH_MAP: Record<OrchestratorPhase, AssistantPhase> = {
-  idle: "idle",
-  analyzing: "working",
-  deploying: "working",
-  generating: "working",
-  repairing: "working",
-  done: "success",
-  aborted: "error",
-};
-/** 主脑状态（情绪）→ 3D 助手五态 */
-const AGENT_MAP: Record<AgentPhase, AssistantPhase> = {
-  idle: "idle",
-  waiting: "thinking",
-  compiling: "working",
-  testing: "working",
-  cooldown: "working",
-  success: "success",
-  failed: "error",
-  paused: "idle",
-};
-/** 3D 助手当前应展示的状态：主脑情绪优先，总控兜底（主脑待命但总控在忙时跟进） */
-const assistantPhase = computed<AssistantPhase>(() => {
-  const fromAgent = AGENT_MAP[agent.phase];
-  if (fromAgent !== "idle") return fromAgent;
-  return ORCH_MAP[orchestrator.phase] ?? "idle";
-});
+// ===== 3D 助手情绪系统（统一状态源：stores/assistantPhase）=====
+// 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
+const assistant = useAssistantPhaseStore();
 /** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
 const assistantCollapsed = ref(false);
 
@@ -1018,6 +989,15 @@ function toggleMic() {
   }
 }
 
+/** 左栏快捷钮：自动编译开/关（与控制坞 🤖 同一套 agent.arm/pause） */
+function toggleAutoCompile() {
+  if (agent.auto) {
+    agent.pause();
+  } else {
+    void agent.arm("自动编译已开启，等待网页输出代码…", "已开启自动编译：网页输出的代码将自动收码 → 编译 → 测试 → 报错回传");
+  }
+}
+
 onBeforeUnmount(() => stopMic());
 
 /** 「项目列表」面板里点「新建项目」：先收列表，再开新建面板 */
@@ -1302,6 +1282,8 @@ function watchComposerBand() {
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
+  // 3D 助手情绪状态轮询（语音收音/播报状态镜像）
+  assistant.startPolling();
   // 开发者终端「＋ → 新建项目」跨组件请求：DevTerminal 只 dispatch，这里统一开面板
   window.addEventListener("wte:new-project", onNewProjectRequest);
   // 重启后接回上次项目（workspace.json 落盘 → 启动读回，记忆不再断链）
@@ -1334,6 +1316,12 @@ onMounted(() => {
 
 // 💡 提示词直达：FloatingDock 的 💡 按钮在页面存活期间点击，只在挂载时消费一次是收不到的，
 // 这里对标志做 watch，置位即消费并立刻打开扩展中心【提示词】Tab。
+// 语音聆听期间升起语音台覆盖层：临时隐藏原生 Webview，保证 HTML 覆盖层完整可见
+watch(
+  () => assistant.listening,
+  (v) => { void webchat.setOverlay(v); }
+);
+
 watch(
   () => layout.pendingOpenPrompts,
   (v) => {
@@ -1374,6 +1362,7 @@ watch(
 
 // 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
 onBeforeUnmount(() => {
+  assistant.stopPolling();
   window.removeEventListener("wte:new-project", onNewProjectRequest);
   splashRO?.disconnect();
   splashRO = null;
@@ -1512,6 +1501,17 @@ onBeforeUnmount(() => {
                  左右两栏照常可见可点；播完淡出，中栏直接露开发者终端。
                  bottom-inset 把底部「输入框 + 悬浮坞」那一整段留出来，视频不抵满中栏。 -->
             <StartupSplash :bottom-inset="splashBottom" @ready="onBootReady" @finished="onBootFinished" />
+            <!-- 🎙️ 语音台：正在聆听时中栏居中悬浮 3D 助手 + 波形 + 停止（聆听期间由 watch 隐藏原生 Webview） -->
+            <Transition name="vs-pop">
+              <div v-if="assistant.listening && !kid.enabled" class="voice-stage">
+                <Assistant3D :phase="assistant.phase" :height="220" :show-badge="false" />
+                <p class="vs-title">{{ assistant.emotion.label }}…</p>
+                <div class="vs-wave" aria-hidden="true">
+                  <span v-for="n in 18" :key="n" :style="{ animationDelay: `${(n % 6) * 0.08}s` }" />
+                </div>
+                <button class="vs-stop" @click="stopMic">■ 停止</button>
+              </div>
+            </Transition>
             <section v-if="kid.enabled" class="kid-center">
               <KidHome @open-welfare="openTokenFromKid" />
             </section>
@@ -1550,9 +1550,21 @@ onBeforeUnmount(() => {
               </div>
               <!-- 🗺 计划流水线：Plan JSON → 横向进度条（步骤1完成→步骤2进行中→步骤3等待） -->
               <PlanPipeline />
-              <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
-              <TraceTimeline v-show="brainModeEff === 1 || brainModeEff === 3" />
-              <AgentLog v-show="brainModeEff === 2 || brainModeEff === 3" />
+              <div class="brain-body">
+                <!-- 左栏 3D 助手卡片：与右栏对话日志共用 assistantPhase 状态源，底部四个快捷钮 -->
+                <div class="brain-assistant" v-show="brainModeEff !== 0">
+                  <Assistant3D :phase="assistant.phase" :height="132" :show-badge="true" />
+                  <div class="quick-row">
+                    <button class="quick-btn" title="语音输入" @click="toggleMic">🎤<span>语音</span></button>
+                    <button class="quick-btn" :title="agent.auto ? '停止自动编译' : '开启自动编译'" @click="toggleAutoCompile">⚙️<span>编译</span></button>
+                    <button class="quick-btn" title="技能 / 提示词库" @click="openPromptsHub('聊天面板')">🧩<span>技能</span></button>
+                    <button class="quick-btn" title="全局设置" @click="router.push('/settings')">🛠️<span>设置</span></button>
+                  </div>
+                </div>
+                <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
+                <TraceTimeline v-show="brainModeEff === 1 || brainModeEff === 3" />
+                <AgentLog v-show="brainModeEff === 2 || brainModeEff === 3" />
+              </div>
               <!-- 🖥️ 主脑指令控制台：折叠态完全隐藏（底部让给网页），点控制坞圆形终端图标才以气泡形式弹开 -->
               <Transition name="bc-pop">
                 <div
@@ -1785,11 +1797,11 @@ onBeforeUnmount(() => {
       <button
         v-if="assistantCollapsed"
         class="assistant-mini"
-        title="打开 3D 助手（显示中枢总控 Agent 状态）"
-        aria-label="打开 3D 助手"
+        :title="`打开 3D 助手（${assistant.emotion.label}）`"
+        :aria-label="`打开 3D 助手（${assistant.emotion.label}）`"
         @click="assistantCollapsed = false"
       >
-        🤖
+        {{ assistant.emotion.emoji }}
       </button>
       <template v-else>
         <button
@@ -1800,7 +1812,7 @@ onBeforeUnmount(() => {
         >
           ×
         </button>
-        <Assistant3D :phase="assistantPhase" :height="180" :show-badge="true" />
+        <Assistant3D :phase="assistant.phase" :height="180" :show-badge="true" />
       </template>
     </div>
   </div>
@@ -2547,4 +2559,43 @@ onBeforeUnmount(() => {
 .assistant-close:hover {
   background: rgba(60, 80, 110, 0.95);
 }
+
+/* ===== 主脑面板左栏 3D 助手卡片 ===== */
+.brain-body { display: flex; gap: 10px; flex: 1; min-height: 0; }
+.brain-assistant {
+  width: 176px; flex-shrink: 0; display: flex; flex-direction: column;
+  align-items: center; gap: 8px; padding: 6px 8px;
+  border-right: 1px solid var(--border-color, #2a2f3a);
+}
+.quick-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; width: 100%; }
+.quick-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 7px 4px; border: 1px solid var(--border-color, #2a2f3a); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent, #6fd3ff) 6%, transparent);
+  color: #c7d0dd; font-size: 12px; cursor: pointer;
+}
+.quick-btn span { font-size: 11px; }
+.quick-btn:hover { border-color: var(--accent, #6fd3ff); color: #fff; }
+
+/* ===== 语音台居中覆盖层 ===== */
+.voice-stage {
+  position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 10px;
+  background: radial-gradient(ellipse at center, rgba(20, 32, 54, 0.82), rgba(8, 12, 20, 0.92));
+  backdrop-filter: blur(6px);
+}
+.vs-title { margin: 0; font-size: 18px; font-weight: 600; color: #e8f1ff; letter-spacing: 1px; }
+.vs-wave { display: flex; align-items: center; gap: 4px; height: 36px; }
+.vs-wave span {
+  width: 3px; height: 12px; border-radius: 2px;
+  background: linear-gradient(180deg, #7ea8ff, #4ade80);
+  animation: vs-bounce 1.1s ease-in-out infinite;
+}
+@keyframes vs-bounce { 0%, 100% { height: 10px; } 50% { height: 30px; } }
+.vs-stop {
+  margin-top: 4px; padding: 10px 26px; border: none; border-radius: 999px;
+  background: #ff6b6b; color: #fff; font-size: 14px; cursor: pointer;
+}
+.vs-pop-enter-active, .vs-pop-leave-active { transition: opacity 0.25s ease; }
+.vs-pop-enter-from, .vs-pop-leave-to { opacity: 0; }
 </style>
