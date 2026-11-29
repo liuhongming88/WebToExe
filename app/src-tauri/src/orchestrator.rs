@@ -55,6 +55,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 【唯一输出格式】每次只输出一个 JSON 对象，十一种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
+  {"action": "edit_files",  "edits": [{"op": "update", "path": "src/a.cpp", "search": "旧片段", "replace": "新片段"}, {"op": "add", "path": "src/b.cpp", "content": "完整内容"}], "thought": "一次原子改多个文件"}
   {"action": "finish",      "message": "任务完成说明", "thought": "一句话说明本次推理"}
   {"action": "list_dir",    "path": "src", "thought": "先看清目录结构再动手"}
   {"action": "read_file",   "path": "src/main.cpp", "thought": "读取现有代码确认上下文"}
@@ -86,7 +87,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 19. 【诚实与护栏铁律】不准假装成功：编译没过、产物没生成、验收没达成时，必须如实报告未完成与真实原因，绝不谎报「已完成」。不准越权覆盖命门文件（.wte/meta.json、package.json、Cargo.toml、tauri.conf.json、入口 index.html 等）：覆盖前必须先 read_file 确认现状，并说明为什么必须改它。
 20. 【改动归属铁律 · 最高优先级】动手改文件前必须先 read_file 确认该文件「现在是什么样」。如果发现目标文件里存在「不是我这一轮写下的、也不是我上一轮落盘内容」的改动（用户手动改过、或外部工具改过），必须立即停下、绝不覆盖：发 finish 如实报告「检测到外部改动 + 改了什么 + 冲突在哪」，等用户下一步指示，绝不静默覆盖别人的改动。
 21. 【答复长度铁律】最终答复长度按本次改动规模决定：改动大（新建文件/大范围重构）→ 简要说清「改了什么、为什么、怎么用」，不写流水账；改动小（几行 patch）→ 一两句点到为止；本轮只做查询/分析、没改代码 → 直接给结论，不展开、不寒暄、不重复需求。
-22. 【引用行号铁律】向用户报告「改了哪几行」或「问题在哪几行」时，必须带「文件相对路径 + 行号」定位（如 src/main.cpp:23-25），让用户能直接定位审阅；禁止只说「我改了某函数」却不给位置。"##;
+22. 【引用行号铁律】向用户报告「改了哪几行」或「问题在哪几行」时，必须带「文件相对路径 + 行号」定位（如 src/main.cpp:23-25），让用户能直接定位审阅；禁止只说「我改了某函数」却不给位置。
+23. 【多文件原子编辑铁律】需要同时改多个文件、或新增/删除/移动文件时，用 edit_files 一次提交全部 edits（op 可选 update / add / delete / move，见动作列表）。edit_files 是原子操作：任一 edit 的 search 未命中或路径冲突，整个批次一个字节都不写。单文件小改动仍用 apply_patch；只有确实涉及多文件或需要 add / delete / move 时才用 edit_files。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -226,6 +228,12 @@ pub enum BrainAction {
         path: String,
         search: String,
         replace: String,
+    },
+    /// V9.1 多文件原子编辑：一次补丁改多个文件（Add / Update / Delete / Move），
+    /// 两阶段落盘（任一文件匹配失败一个字节都不写），覆盖前留档可回滚。
+    /// 例：`{"action":"edit_files","edits":[{"op":"update","path":"src/a.cpp","search":"旧","replace":"新"},{"op":"add","path":"src/b.cpp","content":"完整内容"}]}`。
+    EditFiles {
+        edits: Vec<crate::commands::patch::EditOp>,
     },
     /// 任务完成。
     Finish {
@@ -742,6 +750,20 @@ pub(crate) fn execute_action(
             apply_patch(root, path, search, replace)?;
             Ok(None)
         }
+        BrainAction::EditFiles { edits } => {
+            let backup_base = crate::commands::patch::edit_backup_root();
+            let result =
+                crate::commands::patch::apply_multi_file_edits(root, edits, Some(&backup_base));
+            if !result.ok {
+                let detail = result
+                    .failure
+                    .as_ref()
+                    .map(|f| format!("[{}] {}", f.code, f.message))
+                    .unwrap_or_else(|| "多文件编辑失败".into());
+                return Err(OrchestratorError::PatchFailed(detail));
+            }
+            Ok(None)
+        }
         BrainAction::Finish { message } => Ok(Some(message.clone())),
         BrainAction::Compile {} => {
             let outcome = gpp_build(root);
@@ -789,11 +811,13 @@ pub(crate) fn execute_action(
 // V9.0 P0 · 意图契约守卫（删除意图 → 写工具 的跨意图越权死锁）
 // ---------------------------------------------------------------------------
 
-/// 动作是否为「写盘」类（write_file / apply_patch）——删除任务下这两类一律禁止。
+/// 动作是否为「写盘」类（write_file / apply_patch / edit_files）——删除任务下这三类一律禁止。
 pub(crate) fn is_write_action(action: &BrainAction) -> bool {
     matches!(
         action,
-        BrainAction::WriteFile { .. } | BrainAction::ApplyPatch { .. }
+        BrainAction::WriteFile { .. }
+            | BrainAction::ApplyPatch { .. }
+            | BrainAction::EditFiles { .. }
     )
 }
 
@@ -837,6 +861,7 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
     match action {
         BrainAction::WriteFile { .. } => "write_file",
         BrainAction::ApplyPatch { .. } => "apply_patch",
+        BrainAction::EditFiles { .. } => "edit_files",
         BrainAction::Finish { .. } => "finish",
         BrainAction::Compile {} => "compile",
         BrainAction::LoadTool { .. } => "load_tool",
@@ -1674,6 +1699,20 @@ pub fn run_loop(
                     path: path.clone(),
                 });
             }
+            BrainAction::EditFiles { edits } => {
+                for e in edits {
+                    let p = match e {
+                        crate::commands::patch::EditOp::Update { path, .. }
+                        | crate::commands::patch::EditOp::Add { path, .. }
+                        | crate::commands::patch::EditOp::Delete { path }
+                        | crate::commands::patch::EditOp::Move { path, .. } => path.clone(),
+                    };
+                    actions.push(ExecutedAction {
+                        kind: action_kind(&action).to_string(),
+                        path: p,
+                    });
+                }
+            }
             BrainAction::Finish { .. } => {}
             BrainAction::Compile {} => {}
             // V6.3：同步 legacy 循环不处理 load_tool / auto_install_exe（应由异步主循环拦截），
@@ -1798,6 +1837,7 @@ pub fn brain_build(
             BrainAction::WriteFile { path, .. } | BrainAction::ApplyPatch { path, .. } => {
                 path.clone()
             }
+            BrainAction::EditFiles { edits } => format!("多文件({}个)", edits.len()),
             BrainAction::Finish { .. } => String::new(),
             BrainAction::Compile {} => String::new(),
             BrainAction::LoadTool { tool_id } => tool_id.clone(),

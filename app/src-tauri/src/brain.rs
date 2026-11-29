@@ -3920,6 +3920,9 @@ where
         let path = match &action {
             crate::orchestrator::BrainAction::WriteFile { path, .. }
             | crate::orchestrator::BrainAction::ApplyPatch { path, .. } => path.clone(),
+            crate::orchestrator::BrainAction::EditFiles { edits } => {
+                format!("多文件({}个)", edits.len())
+            }
             crate::orchestrator::BrainAction::Finish { .. } => String::new(),
             crate::orchestrator::BrainAction::Compile {} => String::new(),
             crate::orchestrator::BrainAction::LoadTool { tool_id } => tool_id.clone(),

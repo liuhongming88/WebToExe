@@ -441,6 +441,278 @@ pub fn apply_fuzzy_patch(original: &str, search: &str, replace: &str) -> ApplyPa
     }
 }
 
+// ===================== 多文件原子编辑（Add / Update / Delete / Move）=====================
+//
+// 两阶段落盘：先 dry-run 全量验证（读所有涉及文件、校验路径与锚点、检查重复 path），
+// 任一失败则一个字节都不写；全部通过后统一「留档 → 写」，覆盖前快照可回滚。
+// 比整文件 write_file 覆盖省 token、改动可审、失败原子回退。
+
+/// 多文件补丁的单个操作。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum EditOp {
+    /// 更新：在 path 内 search → replace（复用三档匹配，唯一命中才替换）。
+    Update {
+        path: String,
+        search: String,
+        replace: String,
+    },
+    /// 新增文件：path 必须不存在，整文件写入 content。
+    Add { path: String, content: String },
+    /// 删除文件：path 必须存在。
+    Delete { path: String },
+    /// 移动 / 重命名：path → to，to 必须不存在。
+    Move { path: String, to: String },
+}
+
+/// 多文件编辑的失败详情。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditFailure {
+    pub index: usize,
+    /// "EMPTY_EDITS" | "PATH_INVALID" | "DUPLICATE_PATH" | "READ_FAILED" |
+    /// "NOT_FOUND" | "AMBIGUOUS" | "ALREADY_EXISTS" | "BACKUP_FAILED" | "WRITE_FAILED"
+    pub code: String,
+    pub message: String,
+}
+
+/// 多文件编辑结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiEditResult {
+    pub ok: bool,
+    pub edited: usize,
+    pub failure: Option<EditFailure>,
+}
+
+/// 编辑留档根：`%APPDATA%/WebToExeLhm/edit-backups`（区别于 selfedit 自举沙箱，
+/// 覆盖主脑编辑用户项目文件的通用回滚点）。
+pub fn edit_backup_root() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("edit-backups")
+}
+
+/// 多文件原子编辑（两阶段落盘）。
+///
+/// 阶段 1 dry-run：读所有涉及文件、校验路径与锚点、检查重复 path，全部通过才继续；
+/// 阶段 2 落盘：先快照所有将被修改的文件（`backup_base` 提供时），再统一写入。
+/// dry-run 任一失败 → 返回失败且**一个字节都不写**（目标文件）。
+pub fn apply_multi_file_edits(
+    root: &Path,
+    edits: &[EditOp],
+    backup_base: Option<&Path>,
+) -> MultiEditResult {
+    if edits.is_empty() {
+        return MultiEditResult {
+            ok: false,
+            edited: 0,
+            failure: Some(EditFailure {
+                index: 0,
+                code: "EMPTY_EDITS".into(),
+                message: "没有可应用的编辑操作".into(),
+            }),
+        };
+    }
+
+    // 阶段 1 落地动作（内存，不写文件）。
+    enum Planned {
+        Write {
+            path: PathBuf,
+            content: String,
+            original: Option<String>,
+        },
+        Delete { path: PathBuf, original: String },
+        Move {
+            from: PathBuf,
+            to: PathBuf,
+            original: String,
+        },
+    }
+
+    let mut planned: Vec<Planned> = Vec::new();
+    let mut seen_targets: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    for (i, edit) in edits.iter().enumerate() {
+        let fail = |code: &str, message: String| MultiEditResult {
+            ok: false,
+            edited: 0,
+            failure: Some(EditFailure {
+                index: i,
+                code: code.into(),
+                message,
+            }),
+        };
+
+        match edit {
+            EditOp::Update {
+                path,
+                search,
+                replace,
+            } => {
+                let target = match security::normalize_inside(root, path) {
+                    Ok(t) => t,
+                    Err(e) => return fail("PATH_INVALID", e.message.clone()),
+                };
+                if !seen_targets.insert(target.clone()) {
+                    return fail("DUPLICATE_PATH", format!("同一文件 {path} 被多个操作重复编辑"));
+                }
+                let original = match std::fs::read_to_string(&target) {
+                    Ok(o) => o,
+                    Err(e) => return fail("READ_FAILED", format!("读取 {path} 失败：{e}")),
+                };
+                match locate(&original, search) {
+                    Ok(loc) => {
+                        let replacement = if loc.indent.is_empty() {
+                            replace.clone()
+                        } else {
+                            reindent(replace, &loc.indent)
+                        };
+                        let new_content = format!(
+                            "{}{}{}",
+                            &original[..loc.start],
+                            replacement,
+                            &original[loc.end..]
+                        );
+                        planned.push(Planned::Write {
+                            path: target,
+                            content: new_content,
+                            original: Some(original),
+                        });
+                    }
+                    Err((code, message)) => return fail(&code, message),
+                }
+            }
+            EditOp::Add { path, content } => {
+                let target = match security::normalize_inside(root, path) {
+                    Ok(t) => t,
+                    Err(e) => return fail("PATH_INVALID", e.message.clone()),
+                };
+                if !seen_targets.insert(target.clone()) {
+                    return fail("DUPLICATE_PATH", format!("同一文件 {path} 被多个操作重复编辑"));
+                }
+                if target.exists() {
+                    return fail(
+                        "ALREADY_EXISTS",
+                        format!("目标文件已存在，拒绝覆盖：{path}"),
+                    );
+                }
+                planned.push(Planned::Write {
+                    path: target,
+                    content: content.clone(),
+                    original: None,
+                });
+            }
+            EditOp::Delete { path } => {
+                let target = match security::normalize_inside(root, path) {
+                    Ok(t) => t,
+                    Err(e) => return fail("PATH_INVALID", e.message.clone()),
+                };
+                if !seen_targets.insert(target.clone()) {
+                    return fail("DUPLICATE_PATH", format!("同一文件 {path} 被多个操作重复编辑"));
+                }
+                let original = match std::fs::read_to_string(&target) {
+                    Ok(o) => o,
+                    Err(e) => return fail("READ_FAILED", format!("读取 {path} 失败：{e}")),
+                };
+                planned.push(Planned::Delete {
+                    path: target,
+                    original,
+                });
+            }
+            EditOp::Move { path, to } => {
+                let from = match security::normalize_inside(root, path) {
+                    Ok(t) => t,
+                    Err(e) => return fail("PATH_INVALID", e.message.clone()),
+                };
+                let dest = match security::normalize_inside(root, to) {
+                    Ok(t) => t,
+                    Err(e) => return fail("PATH_INVALID", e.message.clone()),
+                };
+                if from == dest {
+                    return fail("PATH_INVALID", format!("移动源与目标相同：{path}"));
+                }
+                if !seen_targets.insert(from.clone()) || !seen_targets.insert(dest.clone()) {
+                    return fail("DUPLICATE_PATH", format!("移动路径冲突：{path} → {to}"));
+                }
+                if dest.exists() {
+                    return fail(
+                        "ALREADY_EXISTS",
+                        format!("移动目标已存在，拒绝覆盖：{to}"),
+                    );
+                }
+                let original = match std::fs::read_to_string(&from) {
+                    Ok(o) => o,
+                    Err(e) => return fail("READ_FAILED", format!("读取 {path} 失败：{e}")),
+                };
+                planned.push(Planned::Move {
+                    from,
+                    to: dest,
+                    original,
+                });
+            }
+        }
+    }
+
+    // 阶段 2：留档（快照将被修改 / 删除 / 移动的文件），再统一写。
+    let edited = planned.len();
+    if let Some(base) = backup_base {
+        for p in &planned {
+            let (target, original) = match p {
+                Planned::Write {
+                    path,
+                    original: Some(o),
+                    ..
+                } => (path, o),
+                Planned::Delete { path, original } => (path, original),
+                Planned::Move { from, original, .. } => (from, original),
+                Planned::Write {
+                    original: None, ..
+                } => continue, // Add 新文件不留档
+            };
+            if write_backup_in(base, target, original).is_err() {
+                return MultiEditResult {
+                    ok: false,
+                    edited: 0,
+                    failure: Some(EditFailure {
+                        index: 0,
+                        code: "BACKUP_FAILED".into(),
+                        message: format!("留档失败，已阻断写入：{}", target.display()),
+                    }),
+                };
+            }
+        }
+    }
+
+    for p in &planned {
+        let r = match p {
+            Planned::Write { path, content, .. } => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(path, content)
+            }
+            Planned::Delete { path, .. } => std::fs::remove_file(path),
+            Planned::Move { from, to, .. } => std::fs::rename(from, to),
+        };
+        if let Err(e) = r {
+            return MultiEditResult {
+                ok: false,
+                edited: 0,
+                failure: Some(EditFailure {
+                    index: 0,
+                    code: "WRITE_FAILED".into(),
+                    message: format!("写入失败（已留档可回滚）：{e}"),
+                }),
+            };
+        }
+    }
+
+    MultiEditResult {
+        ok: true,
+        edited,
+        failure: None,
+    }
+}
+
 /// 前端 IPC：读取项目内单文件 → 应用补丁 → 成功则回写。
 ///
 /// `backup=true` 且目标位于平台源码根内时（源码自举域），写入前先快照原始内容到
@@ -800,6 +1072,132 @@ mod tests {
         // 不同路径的槽位互不串扰
         let other = std::path::Path::new("D:/fake/src/app/src/agent.ts");
         assert_eq!(read_latest_backup_in(&base, other), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---- apply_multi_file_edits：多文件原子编辑 ----
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "wte-multiedit-{}-{:016x}",
+            std::process::id(),
+            stable_hash(tag)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn multiedit_update_two_files_succeeds() {
+        let root = tmp_dir("upd2");
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("b.txt"), "world\n").unwrap();
+        let edits = vec![
+            EditOp::Update {
+                path: "a.txt".into(),
+                search: "hello".into(),
+                replace: "HELLO".into(),
+            },
+            EditOp::Update {
+                path: "b.txt".into(),
+                search: "world".into(),
+                replace: "WORLD".into(),
+            },
+        ];
+        let r = apply_multi_file_edits(&root, &edits, None);
+        assert!(r.ok, "失败：{:?}", r.failure);
+        assert_eq!(r.edited, 2);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "HELLO\n");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "WORLD\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiedit_one_failure_writes_nothing() {
+        let root = tmp_dir("atomic");
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("b.txt"), "world\n").unwrap();
+        let edits = vec![
+            EditOp::Update {
+                path: "a.txt".into(),
+                search: "hello".into(),
+                replace: "HELLO".into(),
+            },
+            EditOp::Update {
+                path: "b.txt".into(),
+                search: "NOPE".into(),
+                replace: "X".into(),
+            },
+        ];
+        let r = apply_multi_file_edits(&root, &edits, None);
+        assert!(!r.ok);
+        assert_eq!(r.failure.as_ref().unwrap().code, "NOT_FOUND");
+        // 原子性：a.txt 也没被改
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "hello\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiedit_add_and_move() {
+        let root = tmp_dir("addmove");
+        std::fs::write(root.join("old.txt"), "old\n").unwrap();
+        let edits = vec![
+            EditOp::Add {
+                path: "new.txt".into(),
+                content: "new\n".into(),
+            },
+            EditOp::Move {
+                path: "old.txt".into(),
+                to: "renamed.txt".into(),
+            },
+        ];
+        let r = apply_multi_file_edits(&root, &edits, None);
+        assert!(r.ok, "失败：{:?}", r.failure);
+        assert_eq!(std::fs::read_to_string(root.join("new.txt")).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("renamed.txt")).unwrap(),
+            "old\n"
+        );
+        assert!(!root.join("old.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiedit_add_existing_rejected() {
+        let root = tmp_dir("addext");
+        std::fs::write(root.join("a.txt"), "x\n").unwrap();
+        let edits = vec![EditOp::Add {
+            path: "a.txt".into(),
+            content: "y\n".into(),
+        }];
+        let r = apply_multi_file_edits(&root, &edits, None);
+        assert!(!r.ok);
+        assert_eq!(r.failure.as_ref().unwrap().code, "ALREADY_EXISTS");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "x\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiedit_backup_restores_original() {
+        let root = tmp_dir("bak");
+        let base = std::env::temp_dir().join(format!(
+            "wte-multiedit-bak-{:016x}",
+            stable_hash("bakbase")
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::write(root.join("a.txt"), "v1\n").unwrap();
+        let edits = vec![EditOp::Update {
+            path: "a.txt".into(),
+            search: "v1".into(),
+            replace: "v2".into(),
+        }];
+        let r = apply_multi_file_edits(&root, &edits, Some(&base));
+        assert!(r.ok, "失败：{:?}", r.failure);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "v2\n");
+        // 留档读回原内容
+        let restored = read_latest_backup_in(&base, &root.join("a.txt")).unwrap();
+        assert_eq!(restored, "v1\n");
+        let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&base);
     }
 }
