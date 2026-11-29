@@ -756,6 +756,37 @@ export interface SkillMeta {
   invocation: string;
 }
 
+/** 领域专家（后端 experts.rs 下发，summon_expert / @ 召唤候选） */
+export interface ExpertMeta {
+  slug: string;
+  name: string;
+  description: string;
+  division: string;
+  prompt: string;
+}
+
+/** 专家团成员（后端 experts.rs 下发） */
+export interface ExpertTeamMember {
+  expert: string;
+  duty: string;
+}
+
+/** 内置专家团（后端 experts.rs 下发，summon_expert_team 召唤候选） */
+export interface ExpertTeam {
+  id: string;
+  name: string;
+  description: string;
+  goal: string;
+  members: ExpertTeamMember[];
+  delivery: string;
+}
+
+/** 专家名册目录（list_experts 一次性下发） */
+export interface ExpertCatalog {
+  experts: ExpertMeta[];
+  teams: ExpertTeam[];
+}
+
 /** Gitee 技能仓库条目（技能发现弹窗使用） */
 export interface GiteeSkillRepo {
   owner: string;

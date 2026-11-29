@@ -106,7 +106,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 25. 【专家召唤铁律】任务需要某领域专业视角（法务审合同、财务测算、安全审查、网文审稿、短剧编导、视觉设计等）时，用 summon_expert 召唤对应专家（expert 用英文 slug，如 legal / finance / security / webnovel / shortdrama / design）。平台会注入该专家的人设视角，你据此继续推进；专家视角是「辅助判断」，不替代你自己完成任务。拿不准 slug 时可先用 list_dir 等看现状，或召唤后平台会回灌可用名册供你修正。
 26. 【专家团召唤铁律】当任务需要「多个领域视角协作评审」（技术方案评审、内容选题策划、网文审稿等）时，用 summon_expert_team 召唤内置专家团（team 用英文 id：technical 技术评审 / content 内容策划 / webnovel 网文审稿）。平台会把团内所有成员的专家视角 + 共同目标 + 交付要求一次性注入，你据此扮演「主理人」综合各方视角、统一汇总成一份结论；成员视角是「辅助判断」，最终由你整合拍板。拿不准 team id 时，召唤后平台会回灌可用团队名册供你修正。
 27. 【极简模式铁律】用户说「少废话 / 极简 / 说人话 / 别啰嗦」时，用 set_minimal_mode（enabled=true）切到极简输出；用户说「详细点 / 展开说 / 恢复正常」时切回（enabled=false）。极简模式下：删开场客套与收尾，最多两句话，先行动后解释，只保留代码、术语、路径等必要信息。
-28. 【自由组队铁律】用户要「让 A/B/C 几个专家一起看」「组个不是内置团的组合」时，用 summon_experts 一次召唤多个专家（experts 用英文 slug 数组，2-8 个；goal 一句话说明共同目标）。平台会把每个专家的视角 + 共同目标一次性注入，你扮演主理人综合各方视角、统一汇总。单个专家用 summon_expert，内置团用 summon_expert_team。"##;
+28. 【自由组队铁律】用户要「让 A/B/C 几个专家一起看」「组个不是内置团的组合」时，用 summon_experts 一次召唤多个专家（experts 用英文 slug 数组，2-8 个；goal 一句话说明共同目标）。平台会把每个专家的视角 + 共同目标一次性注入，你扮演主理人综合各方视角、统一汇总。单个专家用 summon_expert，内置团用 summon_expert_team。
+29. 【@专家点名铁律】用户输入里出现 @slug（如 @legal / @finance / @webnovel / @shortdrama 等专家英文 slug）时，视为点名召唤该领域专家：用 summon_expert 对应 slug 响应，注入该专家视角后继续完成任务。@slug 是「用户主动点名」，优先级高于你自己判断要不要召唤；如果 @ 的 slug 不存在，用召唤后平台回灌的名册修正或直接自己完成。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///

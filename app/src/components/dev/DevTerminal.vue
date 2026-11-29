@@ -23,6 +23,8 @@ import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
 import { useEmployeeStore, activeMentionToken, mentionCandidates, mentionToken } from "../../stores/employee";
 import type { EmployeeMeta } from "../../stores/employee";
+import { useExpertsStore } from "../../stores/experts";
+import type { ExpertMeta } from "../../api/types";
 import { api, errMsg } from "../../api/invoke";
 import type { ProviderHealthItem } from "../../api/types";
 import { useFilePreviewStore } from "../../stores/filePreview";
@@ -786,6 +788,54 @@ async function toggleInlineImage(link: HTMLElement, path: string) {
 
 /* —— @ 召唤候选：输入框里敲 @ 就地列出员工（用户报「@ 自动弹出列表，不然就自动」）—— */
 const emp = useEmployeeStore();
+const expertsStore = useExpertsStore();
+
+/** 领域专家 → @ 候选（映射成 EmployeeMeta-like：aliases=[slug] 让 @legal 可匹配，kind=expert） */
+function expertToMention(e: ExpertMeta): EmployeeMeta {
+  return {
+    id: `expert:${e.slug}`,
+    name: e.name,
+    kind: "expert",
+    role: e.division,
+    sub: e.description,
+    layer: "L2",
+    aliases: [e.slug],
+  };
+}
+
+/**
+ * 领域专家候选（按任务适配排序）：
+ * - 有前缀：slug/中文名前缀命中 > 包含命中；
+ * - 无前缀：按草稿关键词命中 description 打分，最相关专家排前（任务适配）。
+ */
+function expertPoolCandidates(prefix: string): EmployeeMeta[] {
+  const experts = expertsStore.experts;
+  if (!experts.length) return [];
+  const q = prefix.trim().toLowerCase();
+  const draftText = draft.value.toLowerCase();
+  const scored: Array<{ m: EmployeeMeta; score: number }> = [];
+  for (const e of experts) {
+    const slug = e.slug.toLowerCase();
+    const name = e.name.toLowerCase();
+    const desc = e.description.toLowerCase();
+    let score = 0;
+    if (q) {
+      if (slug.startsWith(q) || name.startsWith(q)) score = 100;
+      else if (slug.includes(q) || name.includes(q)) score = 50;
+      else if (desc.includes(q)) score = 10;
+      else continue; // 有前缀但不命中，跳过
+    } else {
+      for (const raw of e.description.split(/[，。、；：\s（）()/]/)) {
+        const k = raw.trim().toLowerCase();
+        if (k.length >= 2 && draftText.includes(k)) score += 1;
+      }
+    }
+    scored.push({ m: expertToMention(e), score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 8).map((x) => x.m);
+}
+
 const mentionOpen = ref(false);
 const mentionList = ref<EmployeeMeta[]>([]);
 const mentionIdx = ref(0);
@@ -809,9 +859,16 @@ function refreshMention() {
     });
   }
   const list = mentionCandidates(before, emp.all, 8);
-  mentionList.value = list;
+  // 追加领域专家候选（懒加载 + 按任务适配排序）：岗位员工在前、领域专家在后
+  if (!expertsStore.loaded) {
+    void expertsStore.load().then(() => {
+      if (mentionOpen.value) refreshMention();
+    });
+  }
+  const expertList = expertPoolCandidates(token);
+  mentionList.value = [...list, ...expertList];
   mentionIdx.value = 0;
-  mentionOpen.value = list.length > 0;
+  mentionOpen.value = mentionList.value.length > 0;
 }
 
 function closeMention() {

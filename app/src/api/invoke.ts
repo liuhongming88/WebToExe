@@ -3,6 +3,7 @@ import { projectApi } from "./modules/project";
 import { brainApi } from "./modules/brain";
 import { buildApi } from "./modules/build";
 import { skillsApi } from "./modules/skills";
+import { expertsApi } from "./modules/experts";
 import { connectorApi } from "./modules/connectors";
 import { webApi } from "./modules/web";
 import { desktopApi } from "./modules/desktop";
@@ -21,6 +22,7 @@ export const api = {
   ...brainApi,
   ...buildApi,
   ...skillsApi,
+  ...expertsApi,
   ...connectorApi,
   ...webApi,
   ...desktopApi,

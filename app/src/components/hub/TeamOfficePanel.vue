@@ -7,12 +7,26 @@
 //   上方看板的「实时忙碌 / 主队列排队 / 协作中 / 在办工单」即时联动，不另造执行器。
 import OfficePanel from "./OfficePanel.vue";
 import TeamPanel from "./TeamPanel.vue";
+import ExpertPoolPanel from "./ExpertPoolPanel.vue";
 </script>
 
 <template>
   <div class="team-office">
     <!-- 看板：组织架构用核心 L0+L1 正方形卡片展示，完整名册（含 L2/L3/L4）在下方折叠区 -->
     <OfficePanel />
+
+    <!-- 领域专家池：后端 experts.rs 下发的 16 名领域专家 + 3 内置团（与岗位名册两个维度） -->
+    <details class="team-desk">
+      <summary class="team-desk-summary">
+        <span class="team-desk-ico" aria-hidden="true">🧠</span>
+        <span class="team-desk-title">领域专家池 · 内置团</span>
+        <span class="team-desk-tip">法务 / 金融 / 工程 / 网文… 按需召唤</span>
+        <span class="team-desk-caret" aria-hidden="true"></span>
+      </summary>
+      <div class="team-desk-body">
+        <ExpertPoolPanel />
+      </div>
+    </details>
 
     <!-- 操作台：完整专家名册 + 协作室 + 责任派活，折叠收纳 -->
     <details class="team-desk">
