@@ -3988,6 +3988,7 @@ where
             crate::orchestrator::BrainAction::UpdatePlan { steps } => {
                 format!("任务清单({}步)", steps.len())
             }
+            crate::orchestrator::BrainAction::SummonExpert { expert } => expert.clone(),
         };
 
         // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
@@ -4070,6 +4071,61 @@ where
                 "【任务清单已更新】\n{todo_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
+            let (t, usage) = call_brain(
+                root,
+                &cfg,
+                &system,
+                &next_user,
+                stage,
+                Some(ktier),
+                &mut on_event,
+            )
+            .await?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            text = t;
+            continue;
+        }
+
+        // —— V9.1 专家召唤（summon_expert）：主脑按需召唤领域专家，注入人格视角 ——
+        // `{"action":"summon_expert","expert":"legal"}`：命中即把专家 prompt 注入 system，
+        // 下一轮主脑带该视角继续；未命中回灌可用名册让主脑修正。不落盘、不编译。
+        if let crate::orchestrator::BrainAction::SummonExpert { expert } = &action {
+            let expert = expert.clone();
+            let mut next_user = crate::orchestrator::build_brain_user_prompt(req, None);
+            match crate::experts::get_expert(&expert) {
+                Some(e) => {
+                    system.push_str(&format!(
+                        "\n\n【专家视角：{}】\n{}\n\n现在以「{}」的专业视角继续处理当前任务；\
+                         该视角只做辅助判断，最终仍由你（WTE 主脑）负责完成与交付。",
+                        e.name, e.prompt, e.name
+                    ));
+                    let line = format!(
+                        "[主脑动作] summon_expert {expert} -> 已注入「{}」视角",
+                        e.name
+                    );
+                    log.push(line.clone());
+                    on_event("log", expert.clone(), line);
+                }
+                None => {
+                    let roster: Vec<String> = crate::experts::all_experts()
+                        .iter()
+                        .map(|e| format!("{}（{}）", e.slug, e.name))
+                        .collect();
+                    let line = format!(
+                        "[主脑动作] summon_expert {expert} -> 未知专家，可用 {} 名",
+                        roster.len()
+                    );
+                    log.push(line.clone());
+                    on_event("log", expert.clone(), line);
+                    next_user = format!(
+                        "【未知专家】没有「{expert}」这个专家。可用专家：\n{}\n\n\
+                         请换一个 slug 重新 summon_expert，或直接自己完成。\n\n{}",
+                        roster.join("、"),
+                        crate::orchestrator::build_brain_user_prompt(req, None)
+                    );
+                }
+            }
+            turns += 1;
             let (t, usage) = call_brain(
                 root,
                 &cfg,

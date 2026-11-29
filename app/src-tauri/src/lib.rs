@@ -10,6 +10,7 @@ mod crash_diag;
 mod error;
 mod events;
 mod exe_analysis;
+mod experts;
 mod ext_env;
 mod evolve;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
