@@ -14,8 +14,10 @@
 //! 2. **证据意识**——区分「事实 / 推断 / 假设」，不把猜测当结论；
 //! 3. **交接机制**——依据不足时明确说「缺什么、需要谁补」，而不是硬给答案。
 
+use serde::Serialize;
+
 /// 一个领域专家：一份「人格视角」提示词。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Expert {
     /// 稳定标识（召唤时用，如 "legal"）。
     pub slug: &'static str,
@@ -40,7 +42,7 @@ pub fn all_experts() -> &'static [Expert] {
 }
 
 /// 专家团成员：一个专家 + 他在本团的职责分工。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TeamMember {
     /// 成员专家 slug（指向 [`Expert`]）。
     pub expert: &'static str,
@@ -49,7 +51,7 @@ pub struct TeamMember {
 }
 
 /// 专家团：一组专家 + 共同目标 + 交付要求。主脑召唤后带多视角协作并统一汇总。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Team {
     /// 稳定标识（召唤时用，如 "technical"）。
     pub id: &'static str,
@@ -73,6 +75,27 @@ pub fn get_team(id: &str) -> Option<&'static Team> {
 /// 全部内置团队名册。
 pub fn all_teams() -> &'static [Team] {
     ALL_TEAMS
+}
+
+/// 前端名册目录：全部专家 + 全部内置团队（command 一次性下发，供专家团队页 / @ 召唤展示）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpertCatalog {
+    pub experts: Vec<Expert>,
+    pub teams: Vec<Team>,
+}
+
+/// 构建名册目录（command 用）：把静态数据克隆为 owned 交给前端。
+pub fn expert_catalog() -> ExpertCatalog {
+    ExpertCatalog {
+        experts: ALL_EXPERTS.to_vec(),
+        teams: ALL_TEAMS.to_vec(),
+    }
+}
+
+/// IPC：前端拉取名册目录（专家团队页展示 + 对话框 @ 召唤候选）。
+#[tauri::command]
+pub fn list_experts() -> ExpertCatalog {
+    expert_catalog()
 }
 
 /// 内置精选专家池（阶段一 MVP：16 名，覆盖高频领域；后续按需扩充）。
