@@ -15,7 +15,7 @@
 import type { RankSkill } from "../stores/skillRank";
 
 /** 内置榜单版本号：改榜单内容时 +1，仅用于展示「内置榜 vX」 */
-export const BUILTIN_RANK_VERSION = 1;
+export const BUILTIN_RANK_VERSION = 2;
 
 /** 官方维护方（内置条目统一署名） */
 const AUTHOR = "WebToExe 官方";
@@ -139,12 +139,77 @@ const BUILTIN_SKILLS: RankSkill[] = [
     desc: "Python 3 脚本开发与运行，依赖自动检测，适合爬虫、批处理与自动化。",
     icon: "🐍",
   },
+  {
+    rank: 10,
+    name: "短剧剧本",
+    author: AUTHOR,
+    owner: "WebToExe",
+    repo: "short_drama_script",
+    source: "builtin",
+    kind: "skill",
+    stars: 0,
+    downloads: 0,
+    desc: "一句话写可拍摄的短剧/漫剧单集剧本：爽点钩子、开场抓人、集尾落点、去 AI 味。",
+    icon: "🎬",
+  },
+  {
+    rank: 11,
+    name: "短剧分镜",
+    author: AUTHOR,
+    owner: "WebToExe",
+    repo: "short_drama_storyboard",
+    source: "builtin",
+    kind: "skill",
+    stars: 0,
+    downloads: 0,
+    desc: "把剧本拆成切镜有据的分镜表，逐镜写首帧与可直接复制的视频提示词。",
+    icon: "🎞️",
+  },
+  {
+    rank: 12,
+    name: "图生视频提示词",
+    author: AUTHOR,
+    owner: "WebToExe",
+    repo: "short_drama_img2video",
+    source: "builtin",
+    kind: "skill",
+    stars: 0,
+    downloads: 0,
+    desc: "根据一张图/首帧写可直接复制喂 Seedance 的图生视频提示词，真人实拍质感。",
+    icon: "🎥",
+  },
+  {
+    rank: 13,
+    name: "竞品拆解",
+    author: AUTHOR,
+    owner: "WebToExe",
+    repo: "competitor_analysis",
+    source: "builtin",
+    kind: "skill",
+    stars: 0,
+    downloads: 0,
+    desc: "合法拆解 App/网站的界面、流程、数据模型，读真实差评挖痛点，输出分析报告。",
+    icon: "🔍",
+  },
+  {
+    rank: 14,
+    name: "从零自研",
+    author: AUTHOR,
+    owner: "WebToExe",
+    repo: "build_from_scratch",
+    source: "builtin",
+    kind: "skill",
+    stars: 0,
+    downloads: 0,
+    desc: "从需求到上架全流程自研产品级应用，全程原创不抄他人界面/代码/品牌。",
+    icon: "🛠️",
+  },
 ];
 
 /** 内置插件榜（对应 commands/plugins.rs 的 BUILTIN_PLUGINS，压测插件不上榜） */
 const BUILTIN_PLUGINS: RankSkill[] = [
   {
-    rank: 10,
+    rank: 15,
     name: "ToolKnit 在线工具箱",
     author: AUTHOR,
     owner: "WebToExe",
@@ -157,7 +222,7 @@ const BUILTIN_PLUGINS: RankSkill[] = [
     icon: "🧰",
   },
   {
-    rank: 11,
+    rank: 16,
     name: "本地大模型 Ollama Provider",
     author: AUTHOR,
     owner: "WebToExe",
@@ -170,7 +235,7 @@ const BUILTIN_PLUGINS: RankSkill[] = [
     icon: "🦙",
   },
   {
-    rank: 12,
+    rank: 17,
     name: "网页 RPA 白嫖通道",
     author: AUTHOR,
     owner: "WebToExe",
@@ -183,7 +248,7 @@ const BUILTIN_PLUGINS: RankSkill[] = [
     icon: "🕸️",
   },
   {
-    rank: 13,
+    rank: 18,
     name: "界面换肤大师（Gourmet UI）",
     author: AUTHOR,
     owner: "WebToExe",
@@ -196,7 +261,7 @@ const BUILTIN_PLUGINS: RankSkill[] = [
     icon: "✨",
   },
   {
-    rank: 14,
+    rank: 19,
     name: "Win32 圆角窗口检查 Linter",
     author: AUTHOR,
     owner: "WebToExe",
@@ -209,7 +274,7 @@ const BUILTIN_PLUGINS: RankSkill[] = [
     icon: "🧪",
   },
   {
-    rank: 15,
+    rank: 20,
     name: "最小 Toolchain 示例",
     author: AUTHOR,
     owner: "WebToExe",

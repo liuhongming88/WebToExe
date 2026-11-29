@@ -953,14 +953,16 @@ export const useDevmodeStore = defineStore("devmode", {
       return ok;
     },
     /**
-     * 429 自救：网关额度/限流拦下时，问用户「切 API 继续 / 取消暂停」。
+     * 429 / 上游宕机自救：网关额度/限流拦下、或免费池耗尽（网关 502 upstream_failed）时，
+     * 问用户「切 API 继续 / 取消暂停」。
      * 返回 true 表示已切到私有 API 通道，调用方应重跑本次任务；false 表示暂停。
-     * 只认「平台每日赠送额度 / quota_exceeded / HTTP 429」这类终态，不误伤网页站点限流。
+     * 认「平台每日赠送额度 / quota_exceeded / HTTP 429」这类终态，不误伤网页站点限流；
+     * 同时认「网关 5xx / upstream_failed / 免费池耗尽」——这些意味着免费池全黑，唯一出路是切私有 Key 通道。
      */
     async askSwitchToApi(errText: string, stage: string): Promise<boolean> {
       // 已经在 API 通道上还收到 429：不再循环弹窗切换（避免同一个 Key 反复重试）
       if (!this.onFreePool) return false;
-      const hit = /quota_exceeded|rate.?limit|too many|每日赠送额度|今日.{0,10}(额度|请求次数).{0,10}用完|HTTP\s*429|\b429\b/i.test(
+      const hit = /quota_exceeded|rate.?limit|too many|每日赠送额度|今日.{0,10}(额度|请求次数).{0,10}用完|HTTP\s*429|\b429\b|upstream_failed|HTTP\s*5\d\d|网关返回 HTTP 5|免费池|健康池|限额击穿|BRAIN_FREE_POOL_DOWN/i.test(
         errText || "",
       );
       if (!hit) return false;
