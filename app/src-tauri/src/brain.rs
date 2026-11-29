@@ -3985,6 +3985,9 @@ where
             crate::orchestrator::BrainAction::SearchCode { path, .. } => path.clone(),
             crate::orchestrator::BrainAction::RunTest { cmd } => cmd.clone(),
             crate::orchestrator::BrainAction::AskUser { question, .. } => question.clone(),
+            crate::orchestrator::BrainAction::UpdatePlan { steps } => {
+                format!("任务清单({}步)", steps.len())
+            }
         };
 
         // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
@@ -4031,6 +4034,47 @@ where
                 &cfg,
                 &system,
                 &crate::orchestrator::build_brain_user_prompt(req, None),
+                stage,
+                Some(ktier),
+                &mut on_event,
+            )
+            .await?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            text = t;
+            continue;
+        }
+
+        // —— V9.1 任务清单（update_plan）：主脑自维护待办状态，平台同步展示 + 回灌 todo ——
+        // 多步任务主脑输出 `{"action":"update_plan","steps":[...]}`：归一化（恰好一个 in_progress）
+        // → emit plan_todo 事件（前端 todo 面板）→ 把清单文本回灌下一轮。不落盘、不编译。
+        if let crate::orchestrator::BrainAction::UpdatePlan { steps } = &action {
+            let steps = crate::orchestrator::normalize_plan_steps(steps);
+            let todo_text = crate::orchestrator::format_plan_todo(&steps);
+            let in_prog = steps
+                .iter()
+                .filter(|s| s.status == crate::orchestrator::PlanStepStatus::InProgress)
+                .count();
+            on_event(
+                "plan_todo",
+                String::new(),
+                serde_json::to_string(&steps).unwrap_or_default(),
+            );
+            let line = format!(
+                "[主脑动作] update_plan -> {} 步（{} 进行中）",
+                steps.len(),
+                in_prog
+            );
+            log.push(line);
+            turns += 1;
+            let next_user = format!(
+                "【任务清单已更新】\n{todo_text}\n\n{}",
+                crate::orchestrator::build_brain_user_prompt(req, None)
+            );
+            let (t, usage) = call_brain(
+                root,
+                &cfg,
+                &system,
+                &next_user,
                 stage,
                 Some(ktier),
                 &mut on_event,

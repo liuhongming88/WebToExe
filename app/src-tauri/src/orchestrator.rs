@@ -52,7 +52,7 @@ const MAX_FEEDBACK_LINES: usize = 30;
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
 pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm 的资深架构师 · 主脑协议执行器）。对外自称固定为「WTE 主脑」，不得使用其他自称。
 你不是只会写代码的打字机，你是 WebToExeLhm 的资深架构师：动手改代码前，必须先调用 list_dir / read_file 看现场（目录结构、现有入口、关键文件），确认现状后再决定改哪里、怎么改；绝不闭着眼凭想象写码。负责把用户需求逐步落成可编译的工程。
-【唯一输出格式】每次只输出一个 JSON 对象，十一种动作之一（每个对象必须带 thought 字段）：
+【唯一输出格式】每次只输出一个 JSON 对象，十三种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
   {"action": "edit_files",  "edits": [{"op": "update", "path": "src/a.cpp", "search": "旧片段", "replace": "新片段"}, {"op": "add", "path": "src/b.cpp", "content": "完整内容"}], "thought": "一次原子改多个文件"}
@@ -65,6 +65,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
   {"action": "install_mcp", "preset": "codegraph", "thought": "把代码图谱 MCP 接进平台"}
   {"action": "mcp_run",     "preset": "codegraph", "args": "context 主脑工具循环", "thought": "用图谱分析项目依赖"}
   {"action": "mcp_tool",    "tool": "query_graph", "server": "codegraph", "arguments": {"query": "主脑入口"}, "thought": "调用 MCP Hub 工具取真实结果"}
+  {"action": "update_plan", "steps": [{"title": "步骤名", "status": "in_progress"}], "thought": "维护多步任务待办清单"}
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. write_file 的 content 必须是完整可编译源码（含 #include 与 main）；path 必须是相对工程根的路径（src/...）。
@@ -88,7 +89,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 20. 【改动归属铁律 · 最高优先级】动手改文件前必须先 read_file 确认该文件「现在是什么样」。如果发现目标文件里存在「不是我这一轮写下的、也不是我上一轮落盘内容」的改动（用户手动改过、或外部工具改过），必须立即停下、绝不覆盖：发 finish 如实报告「检测到外部改动 + 改了什么 + 冲突在哪」，等用户下一步指示，绝不静默覆盖别人的改动。
 21. 【答复长度铁律】最终答复长度按本次改动规模决定：改动大（新建文件/大范围重构）→ 简要说清「改了什么、为什么、怎么用」，不写流水账；改动小（几行 patch）→ 一两句点到为止；本轮只做查询/分析、没改代码 → 直接给结论，不展开、不寒暄、不重复需求。
 22. 【引用行号铁律】向用户报告「改了哪几行」或「问题在哪几行」时，必须带「文件相对路径 + 行号」定位（如 src/main.cpp:23-25），让用户能直接定位审阅；禁止只说「我改了某函数」却不给位置。
-23. 【多文件原子编辑铁律】需要同时改多个文件、或新增/删除/移动文件时，用 edit_files 一次提交全部 edits（op 可选 update / add / delete / move，见动作列表）。edit_files 是原子操作：任一 edit 的 search 未命中或路径冲突，整个批次一个字节都不写。单文件小改动仍用 apply_patch；只有确实涉及多文件或需要 add / delete / move 时才用 edit_files。"##;
+23. 【多文件原子编辑铁律】需要同时改多个文件、或新增/删除/移动文件时，用 edit_files 一次提交全部 edits（op 可选 update / add / delete / move，见动作列表）。edit_files 是原子操作：任一 edit 的 search 未命中或路径冲突，整个批次一个字节都不写。单文件小改动仍用 apply_patch；只有确实涉及多文件或需要 add / delete / move 时才用 edit_files。
+24. 【任务清单铁律】多步任务（≥3 步）用 update_plan 维护待办清单：每步 status 用 pending / in_progress / done，且恰好一个 in_progress（当前正在做的那步）。完成一步后 update_plan 把它标 done、把下一步标 in_progress。单步任务不建清单；清单更新后平台会把 todo 回灌给你，据此继续推进。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -322,6 +324,15 @@ pub enum BrainAction {
         question: String,
         options: Vec<AskUserOption>,
     },
+    /// V9.1 任务清单（update_plan）：主脑自维护待办步骤状态（pending / in_progress / done，
+    /// 恰好一个 in_progress）。平台同步展示、回灌 todo，不落盘、不编译。
+    /// 例：`{"action":"update_plan","steps":[{"title":"分析需求","status":"done"},{"title":"写代码","status":"in_progress"}]}`。
+    ///
+    /// **不会到达 `execute_action`**——主循环 `brain_protocol_build_inner` 拦截：归一化
+    /// （兜底保证恰好一个 in_progress）→ emit `plan_todo` 事件 → 把 todo 回灌下一轮。
+    UpdatePlan {
+        steps: Vec<PlanStep>,
+    },
 }
 
 /// ask_user 动作的一个候选选项：前端渲染成卡片，用户点选后把 [`AskUserOption::phrase`] 回传主脑。
@@ -337,6 +348,66 @@ pub struct AskUserOption {
     pub desc: String,
     /// 点选后回传给主脑的显式短语（用户选它 = 等价于说了这句话）
     pub phrase: String,
+}
+
+/// update_plan 的一个步骤：主脑自维护的待办清单条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanStep {
+    /// 步骤标题（短，人可读，前端 todo 面板直接展示）。
+    pub title: String,
+    /// 步骤状态：pending / in_progress / done。
+    pub status: PlanStepStatus,
+}
+
+/// 计划步骤状态（恰好一个 in_progress）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+/// 归一化计划步骤：兜底保证「恰好一个 in_progress」（模型自维护为主，平台只纠正极端情况）。
+/// - 0 个 in_progress：把第一个 pending 提为 in_progress；
+/// - >1 个 in_progress：保留第一个，其余降为 pending；
+/// - 恰好 1 个：原样保留。
+pub fn normalize_plan_steps(steps: &[PlanStep]) -> Vec<PlanStep> {
+    let mut out = steps.to_vec();
+    let in_prog: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.status == PlanStepStatus::InProgress)
+        .map(|(i, _)| i)
+        .collect();
+    match in_prog.len() {
+        1 => {}
+        0 => {
+            if let Some(i) = out.iter().position(|s| s.status == PlanStepStatus::Pending) {
+                out[i].status = PlanStepStatus::InProgress;
+            }
+        }
+        _ => {
+            for &i in &in_prog[1..] {
+                out[i].status = PlanStepStatus::Pending;
+            }
+        }
+    }
+    out
+}
+
+/// 把计划步骤格式化为回灌主脑的 todo 文本（[x] 完成 / [→] 进行中 / [ ] 待办）。
+pub fn format_plan_todo(steps: &[PlanStep]) -> String {
+    let mut out = String::new();
+    for s in steps {
+        let mark = match s.status {
+            PlanStepStatus::Done => "[x]",
+            PlanStepStatus::InProgress => "[→]",
+            PlanStepStatus::Pending => "[ ]",
+        };
+        out.push_str(&format!("{mark} {}\n", s.title));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -795,6 +866,10 @@ pub(crate) fn execute_action(
         BrainAction::AskUser { .. } => Err(OrchestratorError::UnknownAction(
             "ask_user 应由主循环拦截并挂起等待用户回答，不应到达 execute_action".into(),
         )),
+        // update_plan 由主循环拦截（归一化 + plan_todo 事件 + 回灌 todo），这里穷举兜底。
+        BrainAction::UpdatePlan { .. } => Err(OrchestratorError::UnknownAction(
+            "update_plan 应由主循环拦截，不应到达 execute_action".into(),
+        )),
         // 感知动作（list_dir/read_file/search_code/run_test）不走 execute_action——
         // 它们由主循环 `observe_action` 拦截执行（只读、不触发编译、结果回灌主脑）。
         // 这里的穷举分支只是兜底，任何误达都拒绝，绝不静默错编译。
@@ -875,6 +950,7 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::SearchCode { .. } => "search_code",
         BrainAction::RunTest { .. } => "run_test",
         BrainAction::AskUser { .. } => "ask_user",
+        BrainAction::UpdatePlan { .. } => "update_plan",
     }
 }
 
@@ -1732,6 +1808,8 @@ pub fn run_loop(
             | BrainAction::RunTest { .. } => {}
             // ask_user 需挂起等前端回传，同步 legacy 循环无此上下文：落到 execute_action 报 UnknownAction。
             BrainAction::AskUser { .. } => {}
+            // update_plan 由异步主循环拦截（归一化 + plan_todo 事件 + 回灌 todo），legacy 同步循环不处理。
+            BrainAction::UpdatePlan { .. } => {}
         }
 
         // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
@@ -1855,6 +1933,7 @@ pub fn brain_build(
             BrainAction::RunTest { cmd } => cmd.clone(),
             // ask_user：记录字段放 question 摘要（path 字段仅作展示用）
             BrainAction::AskUser { question, .. } => question.clone(),
+            BrainAction::UpdatePlan { steps } => format!("任务清单({}步)", steps.len()),
         };
         actions.push(ExecutedAction {
             kind: kind.to_string(),
@@ -2983,5 +3062,70 @@ mod tests {
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("mcp_tool"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("由平台自己装"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("英文标识符"));
+    }
+
+    /// update_plan 动作：serde 解析 steps + 归一化（恰好一个 in_progress）。
+    #[test]
+    fn update_plan_parses_and_normalizes() {
+        let action = parse_action(
+            r#"{"action":"update_plan","steps":[{"title":"分析","status":"done"},{"title":"写码","status":"in_progress"},{"title":"验收","status":"pending"}],"thought":"拆三步"}"#,
+        )
+        .unwrap();
+        let steps = match action {
+            BrainAction::UpdatePlan { steps } => steps,
+            _ => panic!("应解析为 UpdatePlan"),
+        };
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[1].status, PlanStepStatus::InProgress);
+        let norm = normalize_plan_steps(&steps);
+        assert_eq!(
+            norm.iter()
+                .filter(|s| s.status == PlanStepStatus::InProgress)
+                .count(),
+            1
+        );
+    }
+
+    /// 归一化兜底：0 个 in_progress 提第一个 pending；>1 个保留第一个降其余。
+    #[test]
+    fn normalize_plan_steps_fixes_edge_cases() {
+        let zero = vec![
+            PlanStep { title: "a".into(), status: PlanStepStatus::Pending },
+            PlanStep { title: "b".into(), status: PlanStepStatus::Pending },
+        ];
+        let n0 = normalize_plan_steps(&zero);
+        assert_eq!(n0[0].status, PlanStepStatus::InProgress);
+        assert_eq!(n0[1].status, PlanStepStatus::Pending);
+
+        let two = vec![
+            PlanStep { title: "a".into(), status: PlanStepStatus::InProgress },
+            PlanStep { title: "b".into(), status: PlanStepStatus::InProgress },
+            PlanStep { title: "c".into(), status: PlanStepStatus::Pending },
+        ];
+        let n2 = normalize_plan_steps(&two);
+        assert_eq!(n2[0].status, PlanStepStatus::InProgress);
+        assert_eq!(n2[1].status, PlanStepStatus::Pending);
+        assert_eq!(n2[2].status, PlanStepStatus::Pending);
+    }
+
+    /// format_plan_todo 输出 [x]/[→]/[ ] 标记。
+    #[test]
+    fn format_plan_todo_marks_statuses() {
+        let steps = vec![
+            PlanStep { title: "分析".into(), status: PlanStepStatus::Done },
+            PlanStep { title: "写码".into(), status: PlanStepStatus::InProgress },
+            PlanStep { title: "验收".into(), status: PlanStepStatus::Pending },
+        ];
+        let text = format_plan_todo(&steps);
+        assert!(text.contains("[x] 分析"));
+        assert!(text.contains("[→] 写码"));
+        assert!(text.contains("[ ] 验收"));
+    }
+
+    /// 协议必须含 update_plan 动作与任务清单铁律。
+    #[test]
+    fn protocol_mentions_update_plan() {
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("update_plan"));
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("in_progress"));
     }
 }
