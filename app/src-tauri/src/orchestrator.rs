@@ -60,7 +60,7 @@ pub const CAVEMAN_MINIMAL_CONSTRAINT: &str = "\n\n【极简模式已开启】现
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
 pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm 的资深架构师 · 主脑协议执行器）。对外自称固定为「WTE 主脑」，不得使用其他自称。
 你不是只会写代码的打字机，你是 WebToExeLhm 的资深架构师：动手改代码前，必须先调用 list_dir / read_file 看现场（目录结构、现有入口、关键文件），确认现状后再决定改哪里、怎么改；绝不闭着眼凭想象写码。负责把用户需求逐步落成可编译的工程。
-【唯一输出格式】每次只输出一个 JSON 对象，十六种动作之一（每个对象必须带 thought 字段）：
+【唯一输出格式】每次只输出一个 JSON 对象，十七种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
   {"action": "edit_files",  "edits": [{"op": "update", "path": "src/a.cpp", "search": "旧片段", "replace": "新片段"}, {"op": "add", "path": "src/b.cpp", "content": "完整内容"}], "thought": "一次原子改多个文件"}
@@ -77,6 +77,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
   {"action": "summon_expert", "expert": "legal", "thought": "召唤领域专家以专业视角协助"}
   {"action": "summon_expert_team", "team": "technical", "thought": "召唤内置专家团多视角协作"}
   {"action": "set_minimal_mode", "enabled": true, "thought": "用户要少废话，切极简输出"}
+  {"action": "summon_experts", "experts": ["legal", "finance"], "goal": "评审合同条款与费用", "thought": "自由组队多专家协作"}
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. write_file 的 content 必须是完整可编译源码（含 #include 与 main）；path 必须是相对工程根的路径（src/...）。
@@ -104,7 +105,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 24. 【任务清单铁律】多步任务（≥3 步）用 update_plan 维护待办清单：每步 status 用 pending / in_progress / done，且恰好一个 in_progress（当前正在做的那步）。完成一步后 update_plan 把它标 done、把下一步标 in_progress。单步任务不建清单；清单更新后平台会把 todo 回灌给你，据此继续推进。
 25. 【专家召唤铁律】任务需要某领域专业视角（法务审合同、财务测算、安全审查、网文审稿、短剧编导、视觉设计等）时，用 summon_expert 召唤对应专家（expert 用英文 slug，如 legal / finance / security / webnovel / shortdrama / design）。平台会注入该专家的人设视角，你据此继续推进；专家视角是「辅助判断」，不替代你自己完成任务。拿不准 slug 时可先用 list_dir 等看现状，或召唤后平台会回灌可用名册供你修正。
 26. 【专家团召唤铁律】当任务需要「多个领域视角协作评审」（技术方案评审、内容选题策划、网文审稿等）时，用 summon_expert_team 召唤内置专家团（team 用英文 id：technical 技术评审 / content 内容策划 / webnovel 网文审稿）。平台会把团内所有成员的专家视角 + 共同目标 + 交付要求一次性注入，你据此扮演「主理人」综合各方视角、统一汇总成一份结论；成员视角是「辅助判断」，最终由你整合拍板。拿不准 team id 时，召唤后平台会回灌可用团队名册供你修正。
-27. 【极简模式铁律】用户说「少废话 / 极简 / 说人话 / 别啰嗦」时，用 set_minimal_mode（enabled=true）切到极简输出；用户说「详细点 / 展开说 / 恢复正常」时切回（enabled=false）。极简模式下：删开场客套与收尾，最多两句话，先行动后解释，只保留代码、术语、路径等必要信息。"##;
+27. 【极简模式铁律】用户说「少废话 / 极简 / 说人话 / 别啰嗦」时，用 set_minimal_mode（enabled=true）切到极简输出；用户说「详细点 / 展开说 / 恢复正常」时切回（enabled=false）。极简模式下：删开场客套与收尾，最多两句话，先行动后解释，只保留代码、术语、路径等必要信息。
+28. 【自由组队铁律】用户要「让 A/B/C 几个专家一起看」「组个不是内置团的组合」时，用 summon_experts 一次召唤多个专家（experts 用英文 slug 数组，2-8 个；goal 一句话说明共同目标）。平台会把每个专家的视角 + 共同目标一次性注入，你扮演主理人综合各方视角、统一汇总。单个专家用 summon_expert，内置团用 summon_expert_team。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -375,6 +377,16 @@ pub enum BrainAction {
     /// 切换循环内 minimal 状态，往 system 追加极简约束或恢复指令，下一轮继续。
     SetMinimalMode {
         enabled: bool,
+    },
+    /// V9.1 自由组队（summon_experts）：主脑按用户指定「让 A/B/C 几个专家一起看」，
+    /// 一次召唤多个专家（自由组合，非内置团），注入各自视角 + 共同目标，主脑扮演主理人统一汇总。
+    /// 例：`{"action":"summon_experts","experts":["legal","finance"],"goal":"评审这份合同的条款与费用"}`。
+    ///
+    /// **不会到达 `execute_action`**——主循环 `brain_protocol_build_inner` 拦截：
+    /// 逐个注入命中专家的视角，全部未命中回灌名册。不落盘、不编译。
+    SummonExperts {
+        experts: Vec<String>,
+        goal: String,
     },
 }
 
@@ -925,6 +937,10 @@ pub(crate) fn execute_action(
         BrainAction::SetMinimalMode { .. } => Err(OrchestratorError::UnknownAction(
             "set_minimal_mode 应由主循环拦截，不应到达 execute_action".into(),
         )),
+        // summon_experts 由主循环拦截（注入多专家视角 + 汇总），这里穷举兜底。
+        BrainAction::SummonExperts { .. } => Err(OrchestratorError::UnknownAction(
+            "summon_experts 应由主循环拦截，不应到达 execute_action".into(),
+        )),
         // 感知动作（list_dir/read_file/search_code/run_test）不走 execute_action——
         // 它们由主循环 `observe_action` 拦截执行（只读、不触发编译、结果回灌主脑）。
         // 这里的穷举分支只是兜底，任何误达都拒绝，绝不静默错编译。
@@ -1009,6 +1025,7 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::SummonExpert { .. } => "summon_expert",
         BrainAction::SummonExpertTeam { .. } => "summon_expert_team",
         BrainAction::SetMinimalMode { .. } => "set_minimal_mode",
+        BrainAction::SummonExperts { .. } => "summon_experts",
     }
 }
 
@@ -1874,6 +1891,8 @@ pub fn run_loop(
             BrainAction::SummonExpertTeam { .. } => {}
             // set_minimal_mode 同样由异步主循环拦截（切换极简输出），legacy 同步循环不处理。
             BrainAction::SetMinimalMode { .. } => {}
+            // summon_experts 同样由异步主循环拦截（注入多专家视角），legacy 同步循环不处理。
+            BrainAction::SummonExperts { .. } => {}
         }
 
         // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
@@ -2001,6 +2020,7 @@ pub fn brain_build(
             BrainAction::SummonExpert { expert } => expert.clone(),
             BrainAction::SummonExpertTeam { team } => format!("专家团({})", team),
             BrainAction::SetMinimalMode { enabled } => format!("极简模式({})", if *enabled { "开" } else { "关" }),
+            BrainAction::SummonExperts { experts, .. } => format!("自由组队({}人)", experts.len()),
         };
         actions.push(ExecutedAction {
             kind: kind.to_string(),

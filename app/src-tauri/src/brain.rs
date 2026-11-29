@@ -3995,6 +3995,9 @@ where
             crate::orchestrator::BrainAction::SetMinimalMode { enabled } => {
                 format!("极简模式({})", if *enabled { "开" } else { "关" })
             }
+            crate::orchestrator::BrainAction::SummonExperts { experts, .. } => {
+                format!("自由组队({}人)", experts.len())
+            }
         };
 
         // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
@@ -4245,6 +4248,88 @@ where
                 &cfg,
                 &system,
                 &crate::orchestrator::build_brain_user_prompt(req, None),
+                stage,
+                Some(ktier),
+                &mut on_event,
+            )
+            .await?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            text = t;
+            continue;
+        }
+
+        // —— V9.1 自由组队（summon_experts）：主脑按用户指定一次召唤多个专家 ——
+        // `{"action":"summon_experts","experts":["legal","finance"],"goal":"..."}`：
+        // 逐个注入命中专家的视角 + 共同目标，主脑扮演主理人统一汇总；全部未命中回灌名册。
+        if let crate::orchestrator::BrainAction::SummonExperts { experts, goal } = &action {
+            let experts = experts.clone();
+            let goal_text = if goal.trim().is_empty() {
+                "完成当前用户任务".to_string()
+            } else {
+                goal.clone()
+            };
+            let mut next_user = crate::orchestrator::build_brain_user_prompt(req, None);
+            let mut injected: Vec<String> = Vec::new();
+            let mut missing: Vec<String> = Vec::new();
+            for slug in &experts {
+                if let Some(e) = crate::experts::get_expert(slug) {
+                    system.push_str(&format!("\n\n【成员：{}】\n{}", e.name, e.prompt));
+                    injected.push(e.name.to_string());
+                } else {
+                    missing.push(slug.clone());
+                }
+            }
+            if !injected.is_empty() {
+                system.push_str(&format!(
+                    "\n\n【自由组队 · 共同目标】{}\n\n\
+                     现在以「主理人」身份协调以上 {} 位专家，综合各方视角完成任务并统一汇总交付；\
+                     成员视角是辅助判断，最终由你（WTE 主脑）整合拍板。",
+                    goal_text,
+                    injected.len()
+                ));
+                let line = format!(
+                    "[主脑动作] summon_experts -> 已注入 {} 位专家（{}）",
+                    injected.len(),
+                    injected.join("、")
+                );
+                log.push(line.clone());
+                on_event("log", "summon_experts".to_string(), line);
+            }
+            if !missing.is_empty() {
+                let roster: Vec<String> = crate::experts::all_experts()
+                    .iter()
+                    .map(|e| format!("{}（{}）", e.slug, e.name))
+                    .collect();
+                let line = format!(
+                    "[主脑动作] summon_experts -> 未知专家 {}，可用 {} 名",
+                    missing.join("、"),
+                    roster.len()
+                );
+                log.push(line.clone());
+                on_event("log", "summon_experts".to_string(), line);
+                if injected.is_empty() {
+                    next_user = format!(
+                        "【未知专家】没有这些专家：{}\n可用专家：\n{}\n\n\
+                         请换 slug 重新 summon_experts，或直接自己完成。\n\n{}",
+                        missing.join("、"),
+                        roster.join("、"),
+                        crate::orchestrator::build_brain_user_prompt(req, None)
+                    );
+                } else {
+                    next_user = format!(
+                        "【部分未知专家】以下 slug 不存在、已跳过：{}\n\
+                         其余专家视角已注入，请继续。\n\n{}",
+                        missing.join("、"),
+                        crate::orchestrator::build_brain_user_prompt(req, None)
+                    );
+                }
+            }
+            turns += 1;
+            let (t, usage) = call_brain(
+                root,
+                &cfg,
+                &system,
+                &next_user,
                 stage,
                 Some(ktier),
                 &mut on_event,
