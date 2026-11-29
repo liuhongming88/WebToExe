@@ -27,6 +27,7 @@ import { api, errMsg } from "../../api/invoke";
 import type { ProviderHealthItem } from "../../api/types";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
+import { voice } from "../../utils/voiceKernel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLayoutStore } from "../../stores/layout";
 import DevTimeline from "./DevTimeline.vue";
@@ -222,61 +223,32 @@ function setPermLevel(level: PermLevel) {
 }
 const permLabel = computed(() => PERM.find((p) => p.id === dev.runPermission)?.label ?? "自动允许");
 /**
- * 🎤 语音输入：说一句 → 转文字填进需求框（Web Speech API，不可用就明说，不静默失败）。
+ * 🎤 语音输入：说一句 → 转文字填进需求框（L7 统一语音内核，不可用就明说，不静默失败）。
  */
 const listening = ref(false);
-let rec: { stop: () => void } | null = null;
+/** 开始录音时的草稿基线：语音增量拼在其后，避免重复叠加 */
+let draftBase = "";
 function toggleMic() {
-  const Ctor =
-    (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
-      .SpeechRecognition ??
-    (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
-  if (!Ctor) {
-    toast.push("当前环境不支持语音识别", 2400);
-    return;
-  }
   if (listening.value) {
-    try {
-      rec?.stop();
-    } catch {
-      /* 已结束 */
-    }
+    voice.stop();
     listening.value = false;
     return;
   }
-  const r = new Ctor() as {
-    lang: string;
-    interimResults: boolean;
-    continuous: boolean;
-    onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-    onend: (() => void) | null;
-    onerror: (() => void) | null;
-    start: () => void;
-    stop: () => void;
-  };
-  r.lang = "zh-CN";
-  r.interimResults = false;
-  r.continuous = false;
-  r.onresult = (e) => {
-    const text = Array.from({ length: e.results.length }, (_, i) => e.results[i][0]?.transcript ?? "")
-      .join("")
-      .trim();
-    if (text) draft.value = (draft.value ? `${draft.value}\n` : "") + text;
-  };
-  r.onend = () => {
-    listening.value = false;
-  };
-  r.onerror = () => {
-    listening.value = false;
-    toast.push("没听清，再说一次？", 2200);
-  };
-  try {
-    r.start();
-    rec = r;
-    listening.value = true;
-  } catch {
-    listening.value = false;
-  }
+  draftBase = draft.value;
+  const ok = voice.listen({
+    lang: "zh-CN",
+    interimResults: false, // 一句说完一次性给最终结果
+    continuous: false,
+    onFinal: (text) => {
+      if (text) draft.value = (draftBase ? `${draftBase}\n` : "") + text;
+    },
+    onStateChange: (v) => (listening.value = v),
+    onError: () => {
+      listening.value = false;
+      toast.push("没听清，再说一次？", 2200);
+    },
+  });
+  if (!ok) toast.push("当前环境不支持语音识别", 2400);
 }
 
 /** 📷 截图：抓一张当前屏幕，把路径插进需求里（主脑可用工具读这个文件） */
@@ -956,6 +928,7 @@ onUnmounted(() => {
   if (channelTimer) clearInterval(channelTimer);
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onDocKeydown);
+  voice.stop(); // 离开开发者终端时停止收音（统一内核，避免残留监听）
 });
 </script>
 

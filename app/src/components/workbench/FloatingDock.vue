@@ -24,6 +24,7 @@ import { useSecurityStore } from "../../stores/security";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
+import { voice } from "../../utils/voiceKernel";
 import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
@@ -303,58 +304,11 @@ async function pickAndUpload() {
   }
 }
 
-// —— 语音：Web Speech API，识别结果累积，停止后整段塞进网页 ——
-type SpeechRecognitionLike = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  maxAlternatives: number;
-  onresult: ((e: any) => void) | null;
-  onerror: ((e: any) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-const speechSupported = ref(
-  typeof window !== "undefined" &&
-    ("webkitSpeechRecognition" in window || "SpeechRecognition" in window),
-);
+// —— 语音：L7 统一语音内核（能听 + 能说），识别结果累积，停止后整段塞进网页 ——
+// 原为独立 SpeechRecognition 实例；现收敛为全局单例 `voice`（见 utils/voiceKernel.ts）。
+const speechSupported = computed(() => voice.listenSupported);
 const listening = ref(false);
 const voiceText = ref("");
-const recognition = ref<SpeechRecognitionLike | null>(null);
-
-function createRecognition(): SpeechRecognitionLike | null {
-  const W: any = window as any;
-  const Ctor = W.SpeechRecognition || W.webkitSpeechRecognition;
-  if (!Ctor) return null;
-  const r: SpeechRecognitionLike = new Ctor();
-  r.continuous = true;
-  r.interimResults = true;
-  r.lang = "zh-CN";
-  r.maxAlternatives = 1;
-  r.onresult = (e: any) => {
-    let finalAdd = "";
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (e.results[i].isFinal) finalAdd += e.results[i][0].transcript;
-      else interim += e.results[i][0].transcript;
-    }
-    if (finalAdd) voiceText.value = (voiceText.value + finalAdd).trim();
-    interimText.value = interim;
-  };
-  r.onerror = (e: any) => {
-    if (e?.error === "no-speech" || e?.error === "aborted") {
-      listening.value = false;
-      return;
-    }
-    listening.value = false;
-    toast.push("语音识别出了点问题，请直接在网页里打字");
-  };
-  r.onend = () => {
-    listening.value = false;
-  };
-  return r;
-}
 const interimText = ref("");
 
 async function flushVoice() {
@@ -373,31 +327,31 @@ function toggleVoice() {
     return;
   }
   if (listening.value) {
-    recognition.value?.stop();
+    voice.stop();
     listening.value = false;
     void flushVoice();
     return;
   }
-  if (!recognition.value) recognition.value = createRecognition();
-  if (!recognition.value) {
-    toast.push("语音功能未就绪，请重试");
-    return;
-  }
   voiceText.value = "";
-  try {
-    recognition.value.start();
-    listening.value = true;
-  } catch {
-    recognition.value.stop();
-    setTimeout(() => {
-      try {
-        recognition.value?.start();
-        listening.value = true;
-      } catch {
-        toast.push("语音启动失败，请重试");
-      }
-    }, 250);
-  }
+  interimText.value = "";
+  // 连续听（continuous=true）：说完一句继续听，直到用户点停；期间实时渲染中间结果。
+  const ok = voice.listen({
+    lang: "zh-CN",
+    continuous: true,
+    interimResults: true,
+    onInterim: (t) => (interimText.value = t),
+    onFinal: (text) => {
+      voiceText.value = text;
+      interimText.value = "";
+    },
+    onStateChange: (v) => (listening.value = v),
+    onError: (_msg, code) => {
+      // 连续听模式下自然停顿（no-speech）/主动停（aborted）不打扰，其余才提示。
+      if (code === "no-speech" || code === "aborted") return;
+      toast.push("语音识别出了点问题，请直接在网页里打字");
+    },
+  });
+  if (!ok) toast.push("语音功能未就绪，请重试");
 }
 
 // —— 技能选择：决定代码风格与目标语言（H5 / Python / C++ 控制台 / Qt / GUI）——
@@ -520,7 +474,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeydown);
-  recognition.value?.stop();
+  voice.stop(); // 统一内核停止听（原 recognition.value?.stop()）
   // 组件卸载（如切到儿童/开发者模式）时，若菜单/语音浮标还开着，
   // 必须解除网页遮罩，否则切回专业模式后原生网页会一直处于隐藏状态。
   void webchat.setOverlay(false);

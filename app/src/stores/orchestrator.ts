@@ -27,6 +27,7 @@ import { useChatStore } from "./chat";
 // L7 P3：断点续跑 / 目标变更溯源 / 领域泛化
 import { useRunStateStore } from "./runState";
 import { currentGoal } from "../utils/goalSpec";
+import { voice } from "../utils/voiceKernel";
 import {
   detectDomain,
   domainPlanSeed,
@@ -1040,6 +1041,8 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         const shown = reply || "（模型未返回内容，请重试或换个说法）";
         chat.push("ai", shown);
         chat.showReply(shown);
+        // L7 语音内核：若用户开启「回复语音播报」，把最终回复本地 TTS 念出来（能说闭环）。
+        voice.speakReply(shown);
       } catch (e) {
         log.push("BRAIN", `对话失败：${errMsg(e)}`, "err");
         const chat = useChatStore();

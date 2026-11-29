@@ -4,12 +4,14 @@ import { ACCENT_PRESETS, useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
 import { useTrayQueueStore } from "../../stores/trayQueue";
 import { useAgentStore } from "../../stores/agent";
+import { useVoiceStore } from "../../stores/voice";
 import { api } from "../../api/invoke";
 
 const theme = useThemeStore();
 const webchat = useWebchatStore();
 const tray = useTrayQueueStore();
 const agent = useAgentStore();
+const voiceStore = useVoiceStore();
 /** 最近完成任务（老后端可能没有 recent 字段，兜底空数组） */
 const recentTasks = computed(() => tray.snapshot.recent || []);
 
@@ -371,6 +373,34 @@ function toggleIdleEnabled() {
         </div>
         <p class="font-tip">
           与中栏 ⚔️ 按钮是同一个开关（localStorage 持久化），两处状态实时一致。
+        </p>
+      </div>
+    </details>
+
+    <details open class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        L7 语音内核（能听 + 能说）
+      </summary>
+      <div class="panel-body font-panel">
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            回复语音播报
+            <small>开启后闲聊回合的助手回复用本地 TTS 念出来；关闭则保持纯文字（默认关，不改动既有行为）</small>
+          </div>
+          <button
+            class="clip-watch-btn"
+            :class="{ on: voiceStore.ttsReplyOn }"
+            role="switch"
+            :aria-checked="voiceStore.ttsReplyOn ? 'true' : 'false'"
+            :title="voiceStore.ttsReplyOn ? '当前：开启（点一下关闭）' : '当前：关闭（点一下开启）'"
+            @click="voiceStore.toggleTtsReply()"
+          >
+            {{ voiceStore.ttsReplyOn ? "已开启" : "已关闭" }}
+          </button>
+        </div>
+        <p class="font-tip">
+          「能听」已收敛为全局唯一语音实例（麦克风按钮跨面板互斥）；「能说」用系统本地 TTS，不依赖网络。
         </p>
       </div>
     </details>

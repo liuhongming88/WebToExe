@@ -43,6 +43,7 @@ import { useSkillsStore } from "../../stores/skills";
 import { api, errMsg, type ProjectMeta } from "../../api/invoke";
 import { useThemeStore } from "../../stores/theme";
 import { useProjectStore } from "../../stores/project";
+import { voice } from "../../utils/voiceKernel";
 import { useWebchatStore } from "../../stores/webchat";
 import { usePreviewStore } from "../../stores/preview";
 import { useLogStore } from "../../stores/log";
@@ -932,44 +933,18 @@ watch(
 );
 onBeforeUnmount(() => clearConsoleTimers());
 
-// ================= 麦克风语音输入（Web Speech API） =================
-// Tauri WebView2 支持 SpeechRecognition；TS lib.dom 未内置，这里做最小声明。
-// 注意：interimResults=true 实现"边说边渲染"；continuous=false 说完自动停。
-declare global {
-  interface Window {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  }
-}
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  start(): void;
-  stop(): void;
-  abort(): void;
-  onresult:
-    | ((e: {
-        resultIndex: number;
-        results: {
-          length: number;
-          [i: number]: { isFinal: boolean; [j: number]: { transcript: string } };
-        };
-      }) => void)
-    | null;
-  onend: (() => void) | null;
-  onerror: ((e: { error: string }) => void) | null;
-}
+// ================= 麦克风语音输入（L7 统一语音内核） =================
+// 收敛自 4 处重复实例（MainLayout/FloatingDock/KidHome/DevTerminal）为全局单例 `voice`；
+// 「能听（SpeechRecognition）+ 能说（speechSynthesis 本地 TTS）」基础闭环，见 utils/voiceKernel.ts。
+// 行为与旧版一致：interimResults=true 实现"边说边渲染"；continuous=false 说完自动停。
 
 const listening = ref(false);
 const micError = ref("");
-let recognition: SpeechRecognitionLike | null = null;
 /** 开始录音时的输入基线：语音增量拼在其后，避免 interim 累积重复 */
 let micBase = "";
 
 function stopMic() {
-  recognition?.abort();
-  recognition = null;
+  voice.stop();
   listening.value = false;
 }
 
@@ -979,46 +954,29 @@ function toggleMic() {
     stopMic();
     return;
   }
-  const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-  if (!Ctor) {
+  micError.value = "";
+  micBase = brainInput.value.trimEnd();
+  const ok = voice.listen({
+    lang: "zh-CN",
+    interimResults: true,
+    continuous: false,
+    onInterim: (t) => {
+      brainInput.value = t ? (micBase ? `${micBase} ${t}` : t) : micBase;
+    },
+    onFinal: (text) => {
+      brainInput.value = text ? (micBase ? `${micBase} ${text}` : text) : micBase;
+    },
+    onStateChange: (v) => (listening.value = v),
+    onError: (msg) => {
+      micError.value = msg;
+      listening.value = false;
+      setTimeout(() => (micError.value = ""), 4000);
+    },
+  });
+  if (!ok) {
     micError.value = "当前环境不支持语音输入（需 Chromium 内核 WebView2）";
     setTimeout(() => (micError.value = ""), 3000);
-    return;
   }
-  micError.value = "";
-  const rec = new Ctor();
-  rec.lang = "zh-CN";
-  rec.interimResults = true; // 边说边渲染
-  rec.continuous = false; // 说完自动停
-  micBase = brainInput.value.trimEnd();
-  rec.onresult = (e) => {
-    let finalText = "";
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      if (r.isFinal) finalText += r[0].transcript;
-      else interim += r[0].transcript;
-    }
-    const spoken = finalText + interim;
-    brainInput.value = spoken ? (micBase ? `${micBase} ${spoken}` : spoken) : micBase;
-  };
-  rec.onend = () => {
-    listening.value = false;
-    recognition = null;
-  };
-  rec.onerror = (e) => {
-    if (e.error === "not-allowed" || e.error === "audio-capture") {
-      micError.value = "麦克风被拒绝：请在 系统设置 → 隐私 → 麦克风 允许「桌面应用访问麦克风」后重试";
-    } else {
-      micError.value = `语音识别出错：${e.error}`;
-    }
-    setTimeout(() => (micError.value = ""), 4000);
-    listening.value = false;
-    recognition = null;
-  };
-  recognition = rec;
-  listening.value = true;
-  rec.start();
 }
 
 onBeforeUnmount(() => stopMic());

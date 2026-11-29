@@ -25,6 +25,7 @@ import {
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
+import { voice } from "../../utils/voiceKernel";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -125,64 +126,15 @@ function applyColor(color: string) {
   triggerFlash(color);
 }
 
-// —— 💬 语音（Web Speech API，Tauri/WebView2 原生支持）——
-type SpeechRecognitionLike = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  maxAlternatives: number;
-  onresult: ((e: any) => void) | null;
-  onerror: ((e: any) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-const speechSupported = ref(
-  typeof window !== "undefined" &&
-    ("webkitSpeechRecognition" in window || "SpeechRecognition" in window),
-);
+// —— 💬 语音（L7 统一语音内核，Tauri/WebView2 原生支持）——
+// 原为独立 SpeechRecognition 实例；现收敛为全局单例 `voice`（见 utils/voiceKernel.ts）。
+const speechSupported = computed(() => voice.listenSupported);
 const listening = ref(false);
 const interimText = ref(""); // 实时识别中看到的中间结果
-const recognition = ref<SpeechRecognitionLike | null>(null);
+/** 开始录音时的草稿基线：语音增量拼在其后，避免 interim 累积重复 */
+let draftBase = "";
 
-function createRecognition(): SpeechRecognitionLike | null {
-  const W: any = window as any;
-  const Ctor = W.SpeechRecognition || W.webkitSpeechRecognition;
-  if (!Ctor) return null;
-  const r: SpeechRecognitionLike = new Ctor();
-  r.continuous = true;
-  r.interimResults = true;
-  r.lang = "zh-CN";
-  r.maxAlternatives = 1;
-  r.onresult = (e: any) => {
-    let interim = "";
-    let finalAdd = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const t = e.results[i][0].transcript;
-      if (e.results[i].isFinal) finalAdd += t;
-      else interim += t;
-    }
-    if (finalAdd) {
-      draft.value = (draft.value + finalAdd).trim();
-      interimText.value = "";
-    } else {
-      interimText.value = interim;
-    }
-  };
-  r.onerror = (e: any) => {
-    console.warn("语音识别错误", e?.error);
-    listening.value = false;
-    interimText.value = "";
-    toast.push("语音识别出了点小问题，请直接打字试试～", 3000);
-  };
-  r.onend = () => {
-    listening.value = false;
-    interimText.value = "";
-  };
-  return r;
-}
-
-/** 点一下开始/停止录音：直接用 Web Speech API，结果填入输入框 */
+/** 点一下开始/停止录音：直接用语音内核，结果填入输入框 */
 function toggleVoice() {
   playMagicSfx();
   if (!speechSupported.value) {
@@ -190,30 +142,32 @@ function toggleVoice() {
     return;
   }
   if (listening.value) {
-    recognition.value?.stop();
+    voice.stop();
+    listening.value = false;
     return;
   }
-  if (!recognition.value) recognition.value = createRecognition();
-  if (!recognition.value) {
-    toast.push("语音功能没准备好，请再试一次～");
-    return;
-  }
-  try {
-    interimText.value = "";
-    recognition.value.start();
-    listening.value = true;
-  } catch (e) {
-    // 可能是前一次还没完全 stop
-    recognition.value.stop();
-    setTimeout(() => {
-      try {
-        recognition.value?.start();
-        listening.value = true;
-      } catch {
-        toast.push("语音启动失败，请重试～");
-      }
-    }, 250);
-  }
+  interimText.value = "";
+  draftBase = draft.value.trim();
+  const ok = voice.listen({
+    lang: "zh-CN",
+    continuous: true,
+    interimResults: true,
+    onInterim: (t) => (interimText.value = t),
+    onFinal: (text) => {
+      draft.value = (draftBase + text).trim();
+      interimText.value = "";
+    },
+    onStateChange: (v) => (listening.value = v),
+    onError: (_msg, code) => {
+      console.warn("语音识别错误", code);
+      listening.value = false;
+      interimText.value = "";
+      // 连续听模式下自然停顿（no-speech）/主动停（aborted）不打扰，其余才提示。
+      if (code === "no-speech" || code === "aborted") return;
+      toast.push("语音识别出了点小问题，请直接打字试试～", 3000);
+    },
+  });
+  if (!ok) toast.push("语音功能没准备好，请再试一次～");
 }
 
 // —— 📸 多模态相机（V8.2 阶段一）：选图 → 缩略图预览 → 连同文字一起发给 AI ——
@@ -404,6 +358,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
   window.clearInterval(ideaTimer);
   clearTimers();
+  voice.stop(); // 离开儿童面板时停止收音（统一内核，避免残留监听）
 });
 
 /** 体验按钮可见：网页桥接未就绪（未登录/未挂载）时才出现 */
