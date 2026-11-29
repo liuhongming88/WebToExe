@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 24] = [
+const BUILTIN_SKILLS: [&str; 27] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -177,6 +177,10 @@ const BUILTIN_SKILLS: [&str; 24] = [
     // 竞品拆解 / 从零自研（复刻技能剔除「换皮洗白」后的合规能力）
     "competitor_analysis",
     "build_from_scratch",
+    // V9.2 文档工作技能：PPT / PDF / Excel 制作（全宽松许可，无商业红线）
+    "ppt_maker",
+    "pdf_toolbox",
+    "excel_toolbox",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -1681,6 +1685,117 @@ description: 从 YouTube/B站/抖音/Twitter 等上千站点下载视频、提�
 5. 下载完成后报告文件绝对路径与大小；全链路只做获取/解析，不做转码再分发。
 "#;
 
+// V9.2 文档工作技能：PPT 演示文稿制作（python-pptx，MIT 许可，无商业红线）
+const PPT_MAKER_MD: &str = r#"---
+name: ppt_maker
+description: 用 python-pptx 生成、读取、修改 PowerPoint(.pptx) 演示文稿——新建演示、加标题/正文/图片/表格、设置版式配色、导出保存。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片 / 整理成汇报材料」时使用。触发词：PPT、演示文稿、幻灯片、pptx、汇报材料。
+---
+
+# 技能：PPT 演示文稿制作（ppt_maker）
+
+用 python-pptx 生成/编辑 .pptx。python-pptx 是程序化控制 PowerPoint 的标准库，可新建空白演示、逐页加内容、改版式配色、读取修改已有文稿。
+
+## 前置检查（每次先做，缺失只提示一次，不反复重试）
+- `python -c "import pptx"`：缺则 `pip install python-pptx`
+- 确认用户诉求：主题、页数、风格（商务/学术/汇报）、是否需要图片或图表
+
+## 使用流程
+1. 新建：`Presentation()` 从零建，或 `Presentation("已有.pptx")` 打开修改。
+2. 选版式：`prs.slide_layouts[0]` 标题版式、`[1]` 标题+内容、`[5]` 仅标题、`[6]` 空白。
+3. 加内容：标题用 `slide.shapes.title.text`，正文用 `slide.placeholders[1].text` 或 `add_textbox`。
+4. 加图片：`slide.shapes.add_picture("图.png", x, y, width, height)`（尺寸用 Emu，1cm≈360000）。
+5. 加表格：`slide.shapes.add_table(rows, cols, x, y, w, h).table` 后逐格填 `.cell(r,c).text`。
+6. 保存：`prs.save("输出.pptx")`。
+
+## 命令路由表（按用户诉求）
+| 诉求 | 做法 |
+|---|---|
+| 新建空白演示 | `from pptx import Presentation; prs = Presentation()` |
+| 加标题页 | `layout = prs.slide_layouts[0]; slide = prs.slides.add_slide(layout)` |
+| 加内容页 | 用 `slide_layouts[1]`，`slide.placeholders[1].text = "正文"` |
+| 加图片 | `slide.shapes.add_picture(path, Emu(...), Emu(...), Emu(...))` |
+| 加表格 | `slide.shapes.add_table(rows, cols, ...)` 后逐格填 `.cell(r,c).text` |
+| 改配色/字体 | 遍历 shape 设 `shape.text_frame.paragraphs[0].font` |
+| 保存 | `prs.save("xxx.pptx")` |
+
+## 硬性约束
+1. 代码完整放在 ```python 代码块中，`if __name__ == "__main__":` 里写全逻辑，禁止只写函数不调用。
+2. 只允许 python-pptx 与 Python 标准库，禁止 requests/爬虫等其他第三方库。
+3. 中文文本 UTF-8；图片用用户提供的本地路径，不伪造、不下载网络图。
+4. 默认输出到用户指定路径或当前工作目录，完成后报绝对路径与页数。
+5. 内容事实必须有来源（用户素材/已读文件），不编造数据、不写占位假文案。
+"#;
+
+// V9.2 文档工作技能：PDF 处理工具箱（pypdf BSD + pikepdf MPL + reportlab BSD，全宽松许可，无商业红线）
+const PDF_TOOLBOX_MD: &str = r#"---
+name: pdf_toolbox
+description: 处理 PDF 文件——合并/拆分/裁剪/旋转/加密解密、修复损坏、压缩体积，以及从零生成带排版的新 PDF。用户要求「处理 PDF / 合并 PDF / 拆分 PDF / 生成 PDF / 给 PDF 加密码 / 修复 PDF」时使用。触发词：PDF、合并、拆分、加密、加水印、生成报告、修复。
+---
+
+# 技能：PDF 处理工具箱（pdf_toolbox）
+
+三个库分工：pypdf 做合并/拆分/裁剪/加密（读写已有 PDF），pikepdf 做修复损坏+压缩（底层 qpdf），reportlab 做从零生成带排版的新 PDF。
+
+## 前置检查（每次先做，缺失只提示一次）
+- `python -c "import pypdf, pikepdf, reportlab"`：缺则 `pip install pypdf pikepdf reportlab`
+
+## 命令路由表（按用户诉求选库）
+| 诉求 | 库 | 关键做法 |
+|---|---|---|
+| 合并多个 PDF | pypdf | `PdfWriter()` 逐份 `append`，`write("合并.pdf")` |
+| 拆分 PDF | pypdf | 遍历 `PdfReader(pdf).pages` 逐页写 |
+| 裁剪/旋转页 | pypdf | `page.rotate(90)` / `page.cropbox` |
+| 加密（加密码） | pypdf | `writer.encrypt("密码")` |
+| 解密 | pypdf | `reader.decrypt("密码")` |
+| 加水印 | pypdf | `page.merge_page(watermark_page)` |
+| 修复损坏 PDF | pikepdf | `pikepdf.open("坏.pdf")` 自动修复后 `save` |
+| 压缩体积 | pikepdf | `pdf.save("小.pdf", compress_streams=True)` |
+| 从零生成报告 PDF | reportlab | `SimpleDocTemplate` + `Paragraph`/`Table`/`Image` |
+| 提取文字 | pypdf | `page.extract_text()` |
+
+## 硬性约束
+1. 代码完整放 ```python 代码块，主逻辑可独立运行，禁止只写函数不调用。
+2. 只允许 pypdf / pikepdf / reportlab + 标准库，禁止其他第三方库。
+3. 加密解密仅在用户明确要求时做；遇 DRM/受限 PDF 即停并说明，不绕过权限。
+4. 中文 PDF 用 reportlab 生成时需注册中文字体（SimSun/微软雅黑），否则中文乱码。
+5. 输出报绝对路径与文件大小；生成/修改前先确认输入文件存在。
+"#;
+
+// V9.2 文档工作技能：Excel 表格制作（openpyxl MIT + XlsxWriter BSD，全宽松许可，无商业红线）
+const EXCEL_TOOLBOX_MD: &str = r#"---
+name: excel_toolbox
+description: 生成、读取、修改 Excel(.xlsx) 表格——新建工作簿、多工作表、写数据/公式、设置样式/列宽/配色、插入图表，以及读取已有表格分析数据。用户要求「做 Excel / 生成表格 / 整理成表格 / 做统计表 / 美化表格」时使用。触发词：Excel、表格、xlsx、工作簿、统计表、报表。
+---
+
+# 技能：Excel 表格制作（excel_toolbox）
+
+两个库分工：openpyxl 读写已有 xlsx（改数据/公式/样式），XlsxWriter 从零生成美观 xlsx（样式/图表更强，但只能写不能读）。
+
+## 前置检查（每次先做，缺失只提示一次）
+- `python -c "import openpyxl, xlsxwriter"`：缺则 `pip install openpyxl XlsxWriter`
+
+## 命令路由表（按用户诉求选库）
+| 诉求 | 库 | 关键做法 |
+|---|---|---|
+| 新建工作簿 | openpyxl | `Workbook()`，默认 `active` 表 |
+| 写单元格 | openpyxl | `ws["A1"] = 值` 或 `ws.cell(r, c, 值)` |
+| 批量写行列 | openpyxl | `ws.append([行数据])` |
+| 读已有表格 | openpyxl | `load_workbook("表.xlsx")`，`ws["A1"].value` |
+| 写公式 | openpyxl | `ws["C1"] = "=SUM(A1:B1)"` |
+| 设置列宽/样式 | openpyxl | `ws.column_dimensions["A"].width`；`Font(bold=True)` |
+| 生成美观报表（样式/图表） | XlsxWriter | `workbook.add_format()` + `add_chart()` |
+| 多工作表 | 两者 | openpyxl `wb.create_sheet()`；XlsxWriter `wb.add_worksheet()` |
+| 冻结表头 | openpyxl | `ws.freeze_panes = "A2"` |
+| 保存 | 两者 | `wb.save("表.xlsx")` |
+
+## 硬性约束
+1. 代码完整放 ```python 代码块，主逻辑可独立运行，禁止只写函数不调用。
+2. 只允许 openpyxl / XlsxWriter + 标准库，禁止 pandas 等其他第三方库（除非用户明确要求）。
+3. 数据事实必须有来源（用户素材/已读文件），不编造数字；公式要能算，不能写 =SUM 却不给源数据。
+4. 中文表头/内容 UTF-8；保存后报绝对路径、工作表数与行列范围。
+5. 读取已有表格时不破坏原有数据与公式，只在用户要求处修改。
+"#;
+
 /// 列出所有外部只读技能：按 external_skills_dirs 顺序，先到先得去重。
 fn external_skills() -> Vec<SkillMeta> {
     let mut out = Vec::new();
@@ -1862,7 +1977,7 @@ description: 从零自研一个产品级应用——需求→技术选型→架�
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 17;
+const BUILTIN_SKILL_VERSION: u32 = 18;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -1920,6 +2035,10 @@ pub fn ensure_default_skills() {
         // 竞品拆解 / 从零自研
         ("competitor_analysis.md", COMPETITOR_ANALYSIS_MD),
         ("build_from_scratch.md", BUILD_FROM_SCRATCH_MD),
+        // V9.2 文档工作技能：PPT / PDF / Excel 制作
+        ("ppt_maker.md", PPT_MAKER_MD),
+        ("pdf_toolbox.md", PDF_TOOLBOX_MD),
+        ("excel_toolbox.md", EXCEL_TOOLBOX_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
