@@ -87,7 +87,7 @@ const grouped = computed(() => {
 .ep-card-name { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .ep-card-slug { color: var(--accent); font-family: monospace; font-size: 12px; }
 .ep-card-title { color: var(--t1); font-weight: 600; font-size: 13px; }
-.ep-card-n { color: var(--t3); font-size: 11px; margin-left: auto; }
+.ep-card-n { color: var(--t3); font-size: 12px; margin-left: auto; }
 .ep-card-desc { color: var(--t3); font-size: 12px; line-height: 1.5; }
-.ep-card-members { color: var(--t2); font-family: monospace; font-size: 11px; }
+.ep-card-members { color: var(--t2); font-family: monospace; font-size: 12px; }
 </style>

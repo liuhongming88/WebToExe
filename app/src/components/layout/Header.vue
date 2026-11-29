@@ -11,12 +11,19 @@ const orchestrator = useOrchestratorStore();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 
-/** 专业模式已取消：工作台只有「开发者终端」与「儿童」两档，顶栏胶囊永远指向开发者终端 */
-const mode = computed(() => ({ icon: "🚀", label: "开发者" }));
+/** 顶栏胶囊：反映当前档位（儿童=🍭 儿童 / 开发者=🚀 开发者 / 专业=🛠 专业），
+ *  与 ModeSwitch 三档一致；点击进入开发者终端（儿童页点击回终端；专业点击进终端）。 */
+const mode = computed(() =>
+  kid.enabled
+    ? { icon: "🍭", label: "儿童" }
+    : dev.enabled
+      ? { icon: "🚀", label: "开发者" }
+      : { icon: "🛠", label: "专业" },
+);
 
-/** 儿童页点这颗 → 关掉儿童、回开发者终端（不再落到「专业」那张空壳工作台） */
+/** 顶栏胶囊点击：统一落到开发者终端（三档都能点进来，与 ModeSwitch 的 dev 档一致） */
 function exitToPro() {
-  if (!kid.enabled) return;
+  if (!kid.enabled && dev.enabled) return;
   void kid.set(false);
   if (!dev.enabled) dev.setEnabled(true);
 }
@@ -49,11 +56,11 @@ function resetWorkspace() {
     </div>
 
     <div class="actions">
-      <!-- 模式胶囊：儿童页显示「🚀 开发者」，点一下回开发者终端；终端态仅作当前工作台标识 -->
+      <!-- 模式胶囊：显示当前档位（儿童/开发者/专业），点击统一进入开发者终端 -->
       <button
         class="mode-chip"
-        :title="kid.enabled ? '当前：儿童 · 点击回到开发者终端' : '当前工作台：开发者终端'"
-        :aria-label="kid.enabled ? '回到开发者终端' : '当前为开发者终端'"
+        :title="`当前：${mode.label}模式 · 点击进入开发者终端`"
+        :aria-label="`当前为${mode.label}模式，点击进入开发者终端`"
         @click="exitToPro"
       >
         {{ mode.icon }} {{ mode.label }}

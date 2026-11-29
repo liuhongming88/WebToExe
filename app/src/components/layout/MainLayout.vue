@@ -49,15 +49,18 @@ import { usePreviewStore } from "../../stores/preview";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
-import { MCP_INTENT_RE, useOrchestratorStore } from "../../stores/orchestrator";
+import { MCP_INTENT_RE, useOrchestratorStore, type OrchestratorPhase } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
 import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, type EmployeeMeta } from "../../stores/employee";
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
+import type { AgentPhase } from "../../stores/agentPrompts";
 import { useSessionModeStore } from "../../stores/sessionMode";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
+import Assistant3D from "../assistant3d/Assistant3D.vue";
+import type { AssistantPhase } from "../assistant3d/engine";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -78,6 +81,40 @@ const security = useSecurityStore();
 const employee = useEmployeeStore();
 const agent = useAgentStore();
 const router = useRouter();
+
+// ===== 3D 助手挂件（右下角，接入情绪系统）=====
+// 情绪主源 = agent.phase（主脑实时状态，最贴近「助手此刻的心情」）：
+//   idle=待机轻松 / waiting=思考 / compiling+testing=忙碌执行 / cooldown=短暂休息 /
+//   success=欢呼开心 / failed=沮丧 / paused=暂停。
+// 次源 = orchestrator.phase（中枢总控），当主脑待命但总控在跑任务时补位，避免漏状态。
+const ORCH_MAP: Record<OrchestratorPhase, AssistantPhase> = {
+  idle: "idle",
+  analyzing: "working",
+  deploying: "working",
+  generating: "working",
+  repairing: "working",
+  done: "success",
+  aborted: "error",
+};
+/** 主脑状态（情绪）→ 3D 助手五态 */
+const AGENT_MAP: Record<AgentPhase, AssistantPhase> = {
+  idle: "idle",
+  waiting: "thinking",
+  compiling: "working",
+  testing: "working",
+  cooldown: "working",
+  success: "success",
+  failed: "error",
+  paused: "idle",
+};
+/** 3D 助手当前应展示的状态：主脑情绪优先，总控兜底（主脑待命但总控在忙时跟进） */
+const assistantPhase = computed<AssistantPhase>(() => {
+  const fromAgent = AGENT_MAP[agent.phase];
+  if (fromAgent !== "idle") return fromAgent;
+  return ORCH_MAP[orchestrator.phase] ?? "idle";
+});
+/** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
+const assistantCollapsed = ref(false);
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
 const showExtension = ref(false);
@@ -109,8 +146,10 @@ function onBootReady() {
   void webchat.markSplashReady();
 }
 function onBootFinished() {
-  if (!mode.isBuild) mode.setMode("build");
-  if (!dev.enabled) dev.setEnabled(true);
+  // 开机姿态由 sessionMode 决定（默认专业=chat；上次停在编程=build）。
+  // 不再无条件强制「build + 开发者终端」——需求明确「正常启动进入专业模式」。
+  // 仅当用户上次确实停在编程（build）才落开发者终端；否则保持专业（chat，网页 AI 露出）。
+  if (mode.isBuild && !dev.enabled) dev.setEnabled(true);
 }
 /**
  * 🎁 打开扩展中心并直达【Token 福利】Tab（来源按当前模式标注）。
@@ -1740,6 +1779,30 @@ onBeforeUnmount(() => {
     <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
+    <!-- 🤖 3D 助手挂件（右下角，接入中枢总控 Agent 状态机）：
+         展开态显示 3D 形象（实时随 orchestrator.phase 换形态/动画），收起态缩成角落小圆钮 -->
+    <div class="assistant-float" :class="{ 'is-collapsed': assistantCollapsed }">
+      <button
+        v-if="assistantCollapsed"
+        class="assistant-mini"
+        title="打开 3D 助手（显示中枢总控 Agent 状态）"
+        aria-label="打开 3D 助手"
+        @click="assistantCollapsed = false"
+      >
+        🤖
+      </button>
+      <template v-else>
+        <button
+          class="assistant-close"
+          title="收起 3D 助手"
+          aria-label="收起 3D 助手"
+          @click="assistantCollapsed = true"
+        >
+          ×
+        </button>
+        <Assistant3D :phase="assistantPhase" :height="180" :show-badge="true" />
+      </template>
+    </div>
   </div>
 </template>
 
@@ -2430,5 +2493,58 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   overflow: auto;
   user-select: text;
+}
+
+/* ===== 3D 助手挂件（右下角浮动，接入中枢总控 Agent）===== */
+.assistant-float {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 900; /* 高于内容与坞，但低于弹窗/Toast（ExtensionHub/Modal z-index 更高） */
+  width: 200px; /* 约 5cm 宽；高度由 Assistant3D :height 定（180px ≈ 4.8cm） */
+}
+.assistant-float.is-collapsed {
+  width: auto;
+}
+.assistant-mini {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  border: 1px solid rgba(120, 170, 255, 0.28);
+  border-radius: 50%;
+  background: rgba(14, 20, 32, 0.82);
+  font-size: 20px;
+  cursor: pointer;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+.assistant-mini:hover {
+  transform: scale(1.08);
+  background: rgba(30, 42, 62, 0.9);
+}
+.assistant-close {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(120, 170, 255, 0.3);
+  border-radius: 50%;
+  background: rgba(14, 20, 32, 0.92);
+  color: #cfe6ff;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+.assistant-close:hover {
+  background: rgba(60, 80, 110, 0.95);
 }
 </style>

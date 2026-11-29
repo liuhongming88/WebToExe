@@ -179,13 +179,24 @@ const disasmMode = ref(false);
 const sticksOpen = ref(false);
 /** 内置游戏（数学王国大冒险）：产物在用户数据区自动生成，代码目录不放游戏文件 */
 const builtinBusy = ref(false);
+/** 内置游戏内嵌弹窗：读 HTML 文本 → iframe srcdoc（避免 file:// 跨域/CSP 限制） */
+const builtinGameOpen = ref(false);
+const builtinGameHtml = ref("");
 
 async function openBuiltinGame() {
   if (builtinBusy.value) return;
   builtinBusy.value = true;
   try {
     const path = await api.kidGamePath();
-    await api.openLocalPath(path);
+    // 读文件文本内容，内嵌到儿童界面里全屏玩（不跳出系统浏览器）
+    const p = await api.previewLocalFile(path);
+    if (p.kind !== "text" || !p.text) {
+      // 读取失败兜底：退回系统默认打开（至少能玩）
+      await api.openLocalPath(path);
+      return;
+    }
+    builtinGameHtml.value = p.text;
+    builtinGameOpen.value = true;
   } catch (e) {
     toast.push("游戏还没准备好，请稍后再试～", 3000);
     console.warn("openBuiltinGame failed", errMsg(e));
@@ -1151,6 +1162,24 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
     </div>
     <!-- 🧮 错题讲解 · 小棒动态图解（进位 / 退位） -->
     <KidMathSticks :visible="sticksOpen" @close="sticksOpen = false" />
+
+    <!-- 🏰 内置游戏内嵌弹窗：数学王国大冒险全屏玩（不跳出系统浏览器） -->
+    <div v-if="builtinGameOpen" class="builtin-game-mask" role="dialog" aria-label="数学王国大冒险">
+      <div class="builtin-game-frame">
+        <div class="builtin-game-bar">
+          <span class="builtin-game-title">🏰 数学王国大冒险 · 小学算术闯关</span>
+          <button class="builtin-game-close" title="退出游戏" aria-label="退出游戏" @click="builtinGameOpen = false">
+            ✕ 退出
+          </button>
+        </div>
+        <iframe
+          class="builtin-game-frame-iframe"
+          :srcdoc="builtinGameHtml"
+          sandbox="allow-scripts allow-same-origin"
+          title="数学王国大冒险"
+        />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1729,5 +1758,59 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   line-height: 1.9;
   color: #3a3040;
   white-space: pre-wrap;
+}
+
+/* ===== 内置游戏内嵌弹窗（全屏覆盖儿童界面）===== */
+.builtin-game-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(30, 20, 40, 0.72);
+  backdrop-filter: blur(3px);
+}
+.builtin-game-frame {
+  display: flex;
+  flex-direction: column;
+  width: min(94vw, 1180px);
+  height: min(92vh, 760px);
+  border-radius: 16px;
+  overflow: hidden;
+  background: #fffdf5;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+}
+.builtin-game-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, #ffd43b, #ffb84d);
+  color: #3b2b1a;
+}
+.builtin-game-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+.builtin-game-close {
+  margin-left: auto;
+  padding: 5px 14px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(59, 43, 26, 0.12);
+  color: #3b2b1a;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.builtin-game-close:hover {
+  background: rgba(59, 43, 26, 0.22);
+}
+.builtin-game-frame-iframe {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #87ceeb;
 }
 </style>

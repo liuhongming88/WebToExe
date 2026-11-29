@@ -14,13 +14,18 @@ export type SessionMode = "chat" | "build";
 const KEY = "webtoexe.sessionMode";
 
 /**
- * 开机即终端（V8.4.44 定稿）：**无条件**落在「开发者终端」。
- * 编程只有这一套，网页退化为插件（点 💬 才开），启动时绝不露出网页那一屏。
- * 首次安装也一样——引导卡是覆盖在终端上的浮层（见 OnboardingOverlay），
- * 不再需要「先落聊天页完成引导」这条折返路径。
+ * 开机姿态：默认「专业模式」（chat，网页 AI 露出，符合「正常启动进入专业模式」需求）。
+ * 若上次用户显式停在「编程」（build，开发者终端），则恢复为开发者终端。
+ * readMode 读 localStorage 持久化值；从未存过 → 默认 chat（专业）。
+ * 注意：这是对 V8.4.44「开机即终端（无条件 build）」定稿的调整——需求明确要求正常启动进专业。
  */
 function readMode(): SessionMode {
-  return "build";
+  try {
+    const v = localStorage.getItem(KEY);
+    return v === "build" ? "build" : "chat";
+  } catch {
+    return "chat";
+  }
 }
 
 export const useSessionModeStore = defineStore("sessionMode", {

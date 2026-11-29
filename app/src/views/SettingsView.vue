@@ -252,8 +252,9 @@ onMounted(() => {
       </aside>
 
       <main class="settings-body">
-        <!-- 普通设置组：界面与字号 / 主题色 / 网页跟随 / 剪贴板侦测 + 开源许可 -->
-        <GeneralPanel v-show="activeTab === 'general'" />
+        <!-- 普通设置组：界面与字号 / 主题色 / 网页跟随 / 剪贴板侦测 + 开源许可
+             （加 settingsGroup==='normal' 守卫：切到极客组时不再与锁卡同屏） -->
+        <GeneralPanel v-show="settingsGroup === 'normal' && activeTab === 'general'" />
 
         <!-- 极客保险箱：锁挂在「极客高级设置」组上，锁着时点进去只有一张锁卡；6 连击解锁后子分页展开 -->
         <div class="cat-title" v-show="settingsGroup === 'geek'"><span>极客保险箱</span></div>
