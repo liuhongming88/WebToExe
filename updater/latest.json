@@ -1,11 +1,11 @@
 {
-  "version": "9.1.0",
-  "notes": "V9.1.0 满血版：发版链路安全(四处 latest.json 统一刷+3字节patch鲁棒校验+preflight强制拦截)；FreeLLMAPI 四维账本(RPM/RPD/TPM/TPD Token级精确+持久化)；L7 语音内核(能听能说)；短剧/漫剧技能包；儿童游戏",
-  "pub_date": "2026-11-29T07:14:53Z",
+  "version": "9.1.1",
+  "notes": "V9.1.1 补丁版：修复开发者流水线在网关 502/上游耗尽时直接判死（改为提供切私有 API 通道）；含 5 个新内置功能技能。",
+  "pub_date": "2026-11-29T08:21:11Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQXlHL3RoVnV6Nnh0V2J1TVkvanByUnRib09EMzAwR0dtVFVsOFNIZFAwWmxYNnRRUHVaV28wVm1iamRVMUx4dEE4alR5TUpkUDcvZXEyQzJZbzRZS1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTM2Mzg2CWZpbGU6V2ViVG9FeGVMaG1fOS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuMS4wCjVNUkZ2Z1hwcGxSRm1EdmxOeGhyelZQb015cVRPSDc3UXl3U3R5T2JBWHpvZ25LemIwWGFqVnNFLzUwZ0lwVkNqZW1LNXY5cCtjYWJqSWJzRlFtMUFRPT0K",
-      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v9.1.0/WebToExeLhm_9.1.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQXpwRG5JSHVvVjh6SlpucWxyblB4UUYwc2kwQldNaVVQZnViVGVuTEhlN2h0YU1qQVBCMXlSTkNSZTh4QklnSTB3a3VrZXcwd3NZajJFV0NISzNnSUEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQwMzMyCWZpbGU6V2ViVG9FeGVMaG1fOS4xLjFfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuMS4xCk9oRzVGVFpIZVRqczhnRlVVRlR6SFdKWlU4K1llS2hyZFdlWGtlVTRRYUFlQVAvTWpnOXFYT0RoWGdlWENNU3RpM3FLVGFVVU16ZUhKQ1orSE9LckNnPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v9.1.1/WebToExeLhm_9.1.1_x64-setup.exe"
     }
   }
 }
