@@ -86,11 +86,12 @@ describe("orchestrator · 三模式统一意图", () => {
     expect(CHAT).toHaveBeenCalledTimes(1);
   });
 
-  it("创建类需求 → 进入开发流水线，不走对话通道", async () => {
+  it("创建类需求 → 进入开发流水线，不走对话回复", async () => {
     const orch = useOrchestratorStore();
     await orch.dispatch("帮我写一个 Hello World");
     expect(orch.intent).toBe("CREATE");
-    expect(CHAT).not.toHaveBeenCalled();
+    // 核心契约：创建类需求最终走开发流水线（routeAndSend），绝不落入闲聊对话回复。
+    // 提示词优化（LLM 改写）是前置内部步骤，也会经 chatWithTools 调一次模型，但不改变「非闲聊」的结论。
     expect(ROUTE_AND_SEND).toHaveBeenCalledTimes(1);
   });
 

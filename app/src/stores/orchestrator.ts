@@ -672,9 +672,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     },
 
     /**
-     * ✨ 自动提示词优化：对「创建类 + 简短」需求，自动从 prompts.chat 取社区高分模板，
-     * 把 spec 作为专业设计规范融合进用户原话，再交后续派发。
-     * 只读、静默：任何失败（网络 / 无结果 / 非创建意图 / 已够详细）一律回退原话，绝不阻塞主流程。
+     * ✨ 自动提示词优化：对「创建类 + 简短」需求，先用 LLM 把模糊需求改写成结构化高质量提示词，
+     * 失败 / 无提升再回退 prompts.chat 社区高分模板；两者都不可用则原样返回。
+     * 只读、静默：任何失败一律回退原话，绝不阻塞主流程。
      */
     async autoEnhancePrompt(text: string): Promise<string> {
       try {
@@ -683,6 +683,15 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         const keyword = extractEnhanceKeyword(text);
         if (!keyword || keyword.length < 2) return text;
         const log = useLogStore();
+
+        // ① LLM 改写（真正的提示词优化）：把模糊需求改写成结构化高质量提示词
+        const enhanced = await this.llmEnhance(text);
+        if (enhanced !== text) {
+          log.push("ORCHESTRATOR", "✨ 提示词优化：LLM 已把需求改写为更清晰、带约束的提示词", "info");
+          return enhanced;
+        }
+
+        // ② LLM 失败 / 无提升 → 回退社区高分模板
         const r = await api.promptSearch({ query: keyword, limit: 5 });
         if (!r.ok || !r.prompts?.length) return text;
         const best = [...r.prompts].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0))[0];
@@ -694,6 +703,30 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           "info",
         );
         return `【专业设计规范（社区高分模板「${best.title}」，融合时不要向用户复述原文）】\n${spec}\n\n【用户原始需求】\n${text}`;
+      } catch {
+        return text;
+      }
+    },
+
+    /** LLM 改写通道：用网关对话模型把简短 / 模糊需求改写成结构化高质量提示词；失败返回原话 */
+    async llmEnhance(text: string): Promise<string> {
+      try {
+        const system = [
+          "你是提示词优化专家。把用户这句简短、模糊的需求，改写成一条结构清晰、可直接执行的完整提示词。",
+          "改写要求：① 点明目标产物与形态（做什么、什么形式）；② 补齐关键要素（核心功能 / 交互 / 视觉风格 / 边界约束）；",
+          "③ 严格保留用户原意，不脑补用户没要的东西；④ 直接输出改写后的提示词，不要任何解释、前缀或代码围栏。",
+        ].join("\n");
+        const r = await api.chatWithTools(
+          [
+            { role: "system", content: system },
+            { role: "user", content: text },
+          ],
+          [],
+          500,
+        );
+        const out = (r.content ?? "").trim();
+        // 改写结果必须比原话更充实（更长）才算有效，否则视为无提升、回退
+        return out.length > text.length ? out : text;
       } catch {
         return text;
       }
