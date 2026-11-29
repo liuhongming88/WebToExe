@@ -139,7 +139,7 @@ export interface ToolSpec {
   /** false = 平台尚未接入（调用会返回 TOOL_UNAVAILABLE） */
   available: boolean;
   /**
-   * 渐进式披露层级（移植 dsh-ops 的 progressive disclosure）：
+   * 渐进式披露层级：
    * - core：完整参数定义常驻系统提示词；
    * - on-demand：系统提示词里只留一行摘要，模型需要时用 load_tool 拉取完整定义。
    * 缺省视为 core，保证旧工具行为不变。

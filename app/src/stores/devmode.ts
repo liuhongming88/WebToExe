@@ -2358,7 +2358,7 @@ export const useDevmodeStore = defineStore("devmode", {
           return false;
         }
 
-        // 编译前置校验 · dsh-ops 重操作分级：
+        // 编译前置校验 · 重操作分级：
         // compile 属于重操作，必须先确认本次会话真的执行过 write_file / apply_patch。
         // 没有落盘 → 直接跳过编译（绝不调用底层编译器），只把模型文字回复展示出来。
         const wroteThisSession = loop.steps.some(

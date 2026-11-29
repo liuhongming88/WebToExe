@@ -38,7 +38,7 @@ const TIMEOUT_TOKEN = "__verify_timeout__";
 /** 验证失败回证据（纯函数，便于单测）：产物路径 + 构建类型 + 插件名 + 插件完整返回。
  *  失败分支用它拼 onFail 的 detailOverride，让 AI 修复时有据可依
  *  （不再只有一句「判定不通过」，而是知道具体插件、产物、构建类型与插件返回的判定依据）。
- *  移植自 75902fb，并入纯函数化骨架。 */
+ *  并入纯函数化骨架。 */
 export function verifyEvidenceText(
   out: string,
   buildType: string,

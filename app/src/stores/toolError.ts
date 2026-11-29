@@ -1,4 +1,4 @@
-// 结构化工具错误（移植 dsh-ops 的 structured error feedback）。
+// 结构化工具错误（结构化错误反馈）。
 //
 // 目的：把「原始 stderr / 自由文本」收敛成稳定结构，让主脑能直接读到
 //   code（可判定） + message（人话） + context（文件/行号/列 + 修复建议）

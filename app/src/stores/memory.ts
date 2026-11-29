@@ -365,7 +365,7 @@ export const useMemoryStore = defineStore("memory", {
       }
     },
 
-    // ---------- 第二战 dsh-mnemon：记忆管理面板（删除 / 编辑 / 清空） ----------
+    // ---------- 记忆管理面板（删除 / 编辑 / 清空） ----------
 
     /** 删除一条用户偏好；返回错误信息（成功为 null） */
     async removePref(key: string): Promise<string | null> {

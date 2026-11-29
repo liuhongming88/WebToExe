@@ -291,7 +291,7 @@ describe("isPureChatTurn · 三模式统一的纯聊天判定", () => {
   it("粘贴的讨论正文里出现「实现 XX 工具」也不再判成生成任务（只看开头 400 字）", () => {
     const padding = "这段是讨论正文，说明架构与取舍。".repeat(30);
     const pasted =
-      "你遇到的网关 401 错误是本地环境问题，与 dsh-ops 的分析无关。" +
+      "你遇到的网关 401 错误是本地环境问题，与外部分析无关。" +
       padding +
       "最后：在 registry 中注册该工具，实现 discover_tools 元工具。";
     expect(isPureChatTurn(pasted)).toBe(true);
