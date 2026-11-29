@@ -3549,19 +3549,63 @@ fn local_skill_prompt_cap(id: &str) -> usize {
     }
 }
 
+/// AGENTS.md 项目指令链的独立预算上限（字符）。项目指令单独设上限，超长截断，
+/// 不挤占主协议铁律、身份、技能清单等其余 system 内容。
+const AGENTS_MAX_CHARS: usize = 8 * 1024;
+
+/// 全局 AGENTS.md 路径：`%APPDATA%/WebToExeLhm/AGENTS.md`（用户级约定，所有项目生效）。
+fn agents_global_path() -> Option<std::path::PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(
+        std::path::PathBuf::from(appdata)
+            .join("WebToExeLhm")
+            .join("AGENTS.md"),
+    )
+}
+
+/// 读取 AGENTS.md 指令链：全局（%APPDATA%/WebToExeLhm/AGENTS.md）→ 项目根（<root>/AGENTS.md），
+/// **越深越优先**（项目级放后面、覆盖全局）。两者都缺时返回空串，不影响主脑。
+///
+/// 安全：只读两个已知路径，内容截断到 [`AGENTS_MAX_CHARS`]，绝不执行、绝不越界。
+fn load_agents_instructions(root: &std::path::Path) -> String {
+    let mut out = String::new();
+    if let Some(gp) = agents_global_path() {
+        if let Ok(s) = std::fs::read_to_string(&gp) {
+            if !s.trim().is_empty() {
+                out.push_str(&format!("\n## 全局约定（{}）\n{}\n", gp.display(), s.trim()));
+            }
+        }
+    }
+    let proj = root.join("AGENTS.md");
+    if let Ok(s) = std::fs::read_to_string(&proj) {
+        if !s.trim().is_empty() {
+            out.push_str(&format!("\n## 项目约定（{}）\n{}\n", proj.display(), s.trim()));
+        }
+    }
+    crate::plugin_runtime::truncate_chars(&out, AGENTS_MAX_CHARS)
+}
+
 /// 聚合主脑 System Prompt——**清单常驻、全文按需**（Anthropic Agent Skills 式分层）。
 ///
-/// 纯函数（便于单测）：`local` 是本地技能元数据，`external` 是外部 skill 插件元数据。
+/// 纯函数（便于单测）：`project_instructions` 是 AGENTS.md 指令链文本（由调用方算好传入，
+/// 保持本函数无 I/O），`local` 是本地技能元数据，`external` 是外部 skill 插件元数据。
 /// 常驻只放 name/标题/描述（几十字/技能），**不注入全文**——主脑据此知道"有哪些技能、
 /// 什么时候该用"；需要完整方法论时输出 `[技能:技能名]` 标记，宿主下一轮按需加载全文。
 /// 好处：常驻 token 是 O(技能数 × 百字) 而非 O(技能数 × 10000)，且主脑不被 N 份完整方法论
 /// 稀释选择信号（清单让"当前该用哪个"的决策信号更清晰）。
 fn aggregate_system_prompt(
     base: &str,
+    project_instructions: &str,
     local: &[crate::skills::SkillMeta],
     external: &[crate::plugin_runtime::SkillPluginMeta],
 ) -> String {
     let mut out = String::from(base);
+    // 项目指令（AGENTS.md 指令链）：独立节，紧跟 base 之后、先于身份/技能清单注入。
+    // 独立预算（load_agents_instructions 已截断），不被其它规则裁掉。
+    if !project_instructions.trim().is_empty() {
+        out.push_str("\n\n【项目指令（AGENTS.md，越深越优先：全局 → 项目根）】");
+        out.push_str(project_instructions);
+    }
     out.push_str(
         "\n\n【身份】你对外自称「WTE 主脑」，代表 WebToExeLhm 平台；\
          回答里不要使用其它产品名自称。\
@@ -3630,7 +3674,10 @@ fn aggregate_system_prompt(
 /// - 返回 `(system prompt, 可引用技能名列表)`，后者供 `extract_skill_refs` 检测主脑按需触发。
 /// - 本地技能走 `skills.rs` 元数据（**不 read_skill 全文**，不 spawn）；外部走 `query_external_skills`
 ///   元数据（**零 RPC**）。任何一路失败只降级不报错。
-async fn build_brain_system_prompt(selected: Option<&[String]>) -> (String, Vec<String>) {
+async fn build_brain_system_prompt(
+    root: &std::path::Path,
+    selected: Option<&[String]>,
+) -> (String, Vec<String>) {
     let mut known: Vec<String> = Vec::new();
     let mut local: Vec<crate::skills::SkillMeta> = Vec::new();
     if let Ok(list) = crate::skills::get_skills().await {
@@ -3659,8 +3706,10 @@ async fn build_brain_system_prompt(selected: Option<&[String]>) -> (String, Vec<
             }
         }
     }
+    let project_instructions = load_agents_instructions(root);
     let system = aggregate_system_prompt(
         crate::orchestrator::BRAIN_PROTOCOL_SYSTEM,
+        &project_instructions,
         &local,
         &external,
     );
@@ -3787,7 +3836,7 @@ where
 
     // 聚合器：BRAIN_PROTOCOL_SYSTEM + 技能清单（常驻，全文按需）——混合架构。
     // 清单只列元数据；主脑回复引用 `[技能:xxx]` 后，按需加载全文追加到 system。
-    let (mut system, known_skills) = build_brain_system_prompt(selected_skills).await;
+    let (mut system, known_skills) = build_brain_system_prompt(root, selected_skills).await;
     let mut loaded_skills: HashSet<String> = HashSet::new();
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
@@ -8165,11 +8214,22 @@ mod tests {
     /// 聚合器：无本地技能、无外部插件 → 只有基础协议 + 技能上下文说明，不出现空章节。
     #[test]
     fn aggregate_with_no_skills_keeps_base_only() {
-        let out = aggregate_system_prompt("BASE", &[], &[]);
+        let out = aggregate_system_prompt("BASE", "", &[], &[]);
         assert!(out.starts_with("BASE"));
         assert!(out.contains("【技能上下文"));
         assert!(!out.contains("## 本地技能"));
         assert!(!out.contains("## 外部技能插件"));
+    }
+
+    /// 聚合器：有项目指令（AGENTS.md 指令链）→ 紧跟 base 注入「项目指令」节；空指令 → 不注入。
+    #[test]
+    fn aggregate_injects_project_instructions_when_present() {
+        let out = aggregate_system_prompt("BASE", "## 全局约定\n只用系统字体", &[], &[]);
+        assert!(out.starts_with("BASE"));
+        assert!(out.contains("【项目指令"));
+        assert!(out.contains("只用系统字体"));
+        let empty = aggregate_system_prompt("BASE", "", &[], &[]);
+        assert!(!empty.contains("【项目指令"));
     }
 
     // —— 空项目状态注入（防呆护栏）：project_has_code 判定 + 标记常量 ——
@@ -8414,7 +8474,7 @@ mod tests {
             skill_meta("python", "Python 脚本", ""),
         ];
         let external = vec![plugin_meta("skill-calc", "计算器插件", "给主脑的计算规范")];
-        let out = aggregate_system_prompt("BASE", &local, &external);
+        let out = aggregate_system_prompt("BASE", "", &local, &external);
         assert!(out.starts_with("BASE"));
         // 顺序：基础 → 本地章节 → 外部章节
         let base_at = out.find("BASE").unwrap();
@@ -8437,7 +8497,7 @@ mod tests {
     #[test]
     fn aggregate_keeps_metadata_not_fulltext() {
         let local = vec![skill_meta("cpp_gui", "C++ Win32 原生 GUI", "描述")];
-        let out = aggregate_system_prompt("BASE", &local, &[]);
+        let out = aggregate_system_prompt("BASE", "", &local, &[]);
         // 技能全文正文绝不会出现在常驻清单里
         assert!(!out.contains("这是一段完整的技能方法论正文"));
         assert!(!out.contains("long full methodology body"));
