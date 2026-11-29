@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 19] = [
+const BUILTIN_SKILLS: [&str; 20] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -170,6 +170,9 @@ const BUILTIN_SKILLS: [&str; 19] = [
     // 游戏开发路由：79 个引擎/学科技能（skills/gamedev/）+ 指纹表 + 版本基线，
     // 命中游戏开发任务时只加载 2–3 个技能，具体正文走 load_tool / [技能:<id>]
     "gamedev_router",
+    // 短剧/漫剧路由：12 个 short-drama-* 技能（skills/shortdrama/）+ 阶段索引 + 触发词，
+    // 命中短剧任务时按阶段只加载 1–3 个，正文走 load_tool / [技能:<id>]
+    "shortdrama_router",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -1689,6 +1692,10 @@ fn external_skills() -> Vec<SkillMeta> {
 /// 正文单独放文件而不是内联常量，便于后续按上游 v2.x 更新索引。
 const GAMEDEV_ROUTER_MD: &str = include_str!("../resources/gamedev/_router.md");
 
+/// 短剧/漫剧路由技能（正文来自 resources/shortdrama/_router.md）：
+/// 12 个 short-drama-* 技能的阶段索引 + 触发词 + 只加载 1–3 个的规则。
+const SHORTDRAMA_ROUTER_MD: &str = include_str!("../resources/shortdrama/_router.md");
+
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
 const BUILTIN_SKILL_VERSION: u32 = 17;
@@ -1742,6 +1749,8 @@ pub fn ensure_default_skills() {
         ("yt_dlp_downloader.md", YT_DLP_DOWNLOADER_MD),
         // 游戏开发路由（v2.0.0 技能包入口）：79 个技能正文在 skills/gamedev/<id>/SKILL.md
         ("gamedev_router.md", GAMEDEV_ROUTER_MD),
+        // 短剧/漫剧路由（技能包入口）：12 个技能正文在 skills/shortdrama/<id>/SKILL.md
+        ("shortdrama_router.md", SHORTDRAMA_ROUTER_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -2020,6 +2029,13 @@ pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> 
     let gd = dir.join("gamedev").join(&name).join("SKILL.md");
     if gd.is_file() {
         return std::fs::read_to_string(&gd)
+            .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
+    }
+    // 短剧/漫剧技能包：skills/shortdrama/<id>/SKILL.md（顶层 shortdrama 目录不是技能包，
+    // 这 12 个技能不进 get_skills() 常驻清单，只在这里按 id 精确读取）
+    let sd = dir.join("shortdrama").join(&name).join("SKILL.md");
+    if sd.is_file() {
+        return std::fs::read_to_string(&sd)
             .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
     }
     let body = std::fs::read_to_string(&path).map_err(|_| {
