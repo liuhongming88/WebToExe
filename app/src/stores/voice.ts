@@ -10,7 +10,7 @@ import { voice } from "../utils/voiceKernel";
  */
 export const useVoiceStore = defineStore("voice", {
   state: () => ({
-    /** 「回复自动语音播报」开关（默认关，不改动既有行为） */
+    /** 「回复自动语音播报」开关（默认开，用户拍板「回复要说话」） */
     ttsReplyOn: voice.ttsReply,
   }),
   actions: {

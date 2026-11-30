@@ -1,18 +1,18 @@
-<!-- 3D 助手（双形态）组件
+﻿<!-- 3D 助手（双形态）组件
      用法：<Assistant3D :phase="phase" :height="320" />
      形态语义：待机/思考/完成 = 助手形态；执行重活/异常 = 机械形态。
      形态切换为过场遮蔽，不出现硬跳帧。 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Assistant3DRig, type AssistantPhase } from "./engine";
+import { buildGeekAssistant, type GeekAssistant, type GeekPhase } from "./geekForm";
 
 // 本地打包，禁止任何在线资源（平台要求完全离线）
-// 助手形象：KayKit Knight（CC0，41 骨骼 / 93 条动画）
+// 极客模式：程序化「连帽衫极客小人」（零 glb，代码控制）
+// 旧形象保留：KayKit Knight（CC0，41 骨骼 / 93 条动画）+ 重载 Mage
 import helperUrl from "../../assets/assistant3d/Knight.glb?url";
-// 重载形象：KayKit Mage（与 Knight 同一套骨骼与动画名，切换零撕裂）
 import mechAsset from "../../assets/assistant3d/Mage.glb?url";
 
-// 独立机械资产开关：置空 = 退回"从助手形体派生"的金属重载形态（零额外体积）。
 const mechAssetUrl: string | null = mechAsset;
 
 const props = withDefaults(
@@ -20,11 +20,21 @@ const props = withDefaults(
     phase?: AssistantPhase;
     height?: number;
     showBadge?: boolean;
-    /** 一次性动作（完成/异常）播完后自动回待机的延时，0 表示不回落 */
     settleMs?: number;
+    /** 程序化极客模式：true 用代码生成的小人（零 glb），false 走 KayKit glb */
+    geek?: boolean;
+    /** 本体可点击（语音输入） */
+    clickable?: boolean;
+    /** 可右键（弹出菜单） */
+    contextMenu?: boolean;
   }>(),
-  { phase: "idle", height: 320, showBadge: true, settleMs: 2600 },
+  { phase: "idle", height: 320, showBadge: true, settleMs: 2600, geek: true, clickable: true, contextMenu: true },
 );
+
+const emit = defineEmits<{
+  (e: "click"): void;
+  (e: "contextmenu", ev: MouseEvent): void;
+}>();
 
 const host = ref<HTMLDivElement | null>(null);
 const canvas = ref<HTMLCanvasElement | null>(null);
@@ -33,8 +43,11 @@ const notice = ref("");
 const currentPhase = ref<AssistantPhase>(props.phase);
 
 let rig: Assistant3DRig | null = null;
+let geek: GeekAssistant | null = null;
 let ro: ResizeObserver | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
+let pulseGetter: (() => number) | null = null;
+let pulseTimer: ReturnType<typeof setInterval> | null = null;
 
 const PHASE_LABEL: Record<AssistantPhase, string> = {
   idle: "待机",
@@ -46,7 +59,8 @@ const PHASE_LABEL: Record<AssistantPhase, string> = {
 
 function applyPhase(next: AssistantPhase) {
   currentPhase.value = next;
-  rig?.setPhase(next);
+  if (props.geek) geek?.setPhase(next as GeekPhase);
+  else rig?.setPhase(next);
   if (settleTimer) {
     clearTimeout(settleTimer);
     settleTimer = null;
@@ -54,29 +68,43 @@ function applyPhase(next: AssistantPhase) {
   if (props.settleMs > 0 && (next === "success" || next === "error")) {
     settleTimer = setTimeout(() => {
       currentPhase.value = "idle";
-      rig?.setPhase("idle");
+      if (props.geek) geek?.setPhase("idle");
+      else rig?.setPhase("idle");
     }, props.settleMs);
   }
 }
 
+function onClick() {
+  if (!props.clickable) return;
+  emit("click");
+}
+function onContext(e: MouseEvent) {
+  if (!props.contextMenu) return;
+  e.preventDefault();
+  emit("contextmenu", e);
+}
+
 onMounted(() => {
   if (!canvas.value || !host.value) return;
-  rig = new Assistant3DRig(canvas.value);
-  rig.onReady = () => {
+  if (props.geek) {
+    geek = buildGeekAssistant(canvas.value, host.value);
     loading.value = false;
-  };
-  rig.onError = (msg) => {
-    notice.value = msg;
-    loading.value = false;
-  };
-  void rig.load(helperUrl, mechAssetUrl);
-
+  } else {
+    rig = new Assistant3DRig(canvas.value);
+    rig.onReady = () => (loading.value = false);
+    rig.onError = (m) => {
+      notice.value = m;
+      loading.value = false;
+    };
+    void rig.load(helperUrl, mechAssetUrl);
+    rig.resize(host.value.clientWidth, host.value.clientHeight);
+  }
   const measure = () => {
     const el = host.value;
-    if (!el || !rig) return;
-    rig.resize(el.clientWidth, el.clientHeight);
+    if (!el) return;
+    if (props.geek) geek?.resize();
+    else rig?.resize(el.clientWidth, el.clientHeight);
   };
-  measure();
   ro = new ResizeObserver(measure);
   ro.observe(host.value);
 });
@@ -84,8 +112,12 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (settleTimer) clearTimeout(settleTimer);
   settleTimer = null;
+  if (pulseTimer) clearInterval(pulseTimer);
+  pulseTimer = null;
   ro?.disconnect();
   ro = null;
+  geek?.dispose();
+  geek = null;
   rig?.dispose();
   rig = null;
 });
@@ -94,12 +126,32 @@ watch(
   () => props.phase,
   (next) => applyPhase(next),
 );
+
+/** 父组件喂声波强度（TTS 播报时）：getter 返回 0..1，驱动极客形象的嘴/胸屏/波纹 */
+function setPulseGetter(fn: () => number): void {
+  pulseGetter = fn;
+  if (pulseTimer) clearInterval(pulseTimer);
+  if (fn && props.geek) {
+    pulseTimer = setInterval(() => {
+      if (geek) geek.setPulse(fn());
+    }, 120);
+  }
+}
+
+defineExpose({ setPulseGetter });
 </script>
 
 <template>
   <div class="a3d" :style="{ height: props.height + 'px' }">
     <div ref="host" class="a3d-stage">
-      <canvas ref="canvas" class="a3d-canvas" />
+      <canvas
+        ref="canvas"
+        class="a3d-canvas"
+        :class="{ 'a3d-clickable': clickable, 'a3d-listening': currentPhase === 'thinking' }"
+        :title="clickable ? '点击助手：语音说需求（识别后直连总控）' : ''"
+        @click="onClick"
+        @contextmenu="onContext"
+      />
 
       <div v-if="loading" class="a3d-loading">
         <span class="dot" /><span class="dot" /><span class="dot" />
@@ -137,6 +189,8 @@ watch(
   width: 100%;
   height: 100%;
 }
+.a3d-canvas.a3d-clickable { cursor: pointer; }
+.a3d-canvas.a3d-listening { filter: drop-shadow(0 0 6px rgba(126,168,255,0.55)); }
 .a3d-loading {
   position: absolute;
   inset: 0;

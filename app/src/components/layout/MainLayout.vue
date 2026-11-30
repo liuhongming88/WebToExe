@@ -57,6 +57,7 @@ import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, 
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 import { useSessionModeStore } from "../../stores/sessionMode";
+import { useVoiceStore } from "../../stores/voice";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
@@ -86,6 +87,106 @@ const router = useRouter();
 const assistant = useAssistantPhaseStore();
 /** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
 const assistantCollapsed = ref(false);
+
+// ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
+const voiceStore = useVoiceStore();
+/** 3D 助手组件 ref（喂 TTS 声波给极客形象口型） */
+const assistantRef = ref<InstanceType<typeof Assistant3D> | null>(null);
+/** 助手形象：true 程序化极客小人（默认，零 glb），false 切回 KayKit glb */
+const geekMode = ref(true);
+/** 助手语音对话进行中（防重入） */
+const assistantBusy = ref(false);
+/** 助手悬浮提示（聆听中/已派发/出错），短暂显示 */
+const assistantHint = ref("");
+let assistantHintTimer: ReturnType<typeof setTimeout> | null = null;
+/** 右键菜单位置（null = 关闭） */
+const assistantMenu = ref<{ x: number; y: number } | null>(null);
+
+/** 喂给极客形象的声波强度（0..1）：TTS 播报时随音量波动，否则 0 */
+function assistantPulse(): number {
+  return voice.speaking ? 0.45 + 0.35 * Math.sin(Date.now() / 80) : 0;
+}
+
+function showAssistantHint(msg: string, ms = 2600) {
+  assistantHint.value = msg;
+  if (assistantHintTimer) clearTimeout(assistantHintTimer);
+  assistantHintTimer = setTimeout(() => (assistantHint.value = ""), ms);
+}
+
+/** 点助手 = 直接语音：录音 → 识别 → 直连总控派发（onWebSubmitIntent 走澄清闸门→orchestrator）→ 回复由 orchestrator speakReply 播报 */
+function startAssistantTalk() {
+  if (assistantBusy.value || voice.listening) return;
+  if (voiceStore.ttsReplyOn) {
+    // 播报优先打断：开始听之前先停掉未念完的回复
+    voice.stop();
+  }
+  assistantBusy.value = true;
+  showAssistantHint("🎤 聆听中…请说需求");
+  const ok = voice.listen({
+    lang: "zh-CN",
+    interimResults: true,
+    continuous: false,
+    onInterim: () => {
+      /* 挂件无需实时上屏，只做「聆听」反馈 */
+    },
+    onFinal: (text) => {
+      const t = (text ?? "").trim();
+      assistantBusy.value = false;
+      if (!t) {
+        showAssistantHint("没有听到内容，请再试一次");
+        return;
+      }
+      showAssistantHint(`已派发总控：${t.slice(0, 18)}${t.length > 18 ? "…" : ""}`, 3200);
+      // 直连总控派发（与原网页输入框同一入口，协议+技能+落盘一次到位）
+      void agent.onWebSubmitIntent({ text: t, ts: Date.now() });
+    },
+    onStateChange: (v) => {
+      if (!v) assistantBusy.value = false;
+    },
+    onError: (msg) => {
+      assistantBusy.value = false;
+      showAssistantHint(`语音输入失败：${msg}`);
+    },
+  });
+  if (!ok) {
+    assistantBusy.value = false;
+    showAssistantHint("当前环境不支持语音输入（需 Chromium 内核 WebView2）");
+  }
+}
+
+/** 右键助手：打开菜单 */
+function openAssistantMenu(e: MouseEvent) {
+  e.preventDefault();
+  assistantMenu.value = { x: e.clientX, y: e.clientY };
+}
+function closeAssistantMenu() {
+  assistantMenu.value = null;
+}
+/** 菜单项：打开设置 / 收起·展开 / 语音播报开关 / 切换形象 */
+function assistantMenuAction(action: "settings" | "toggleCollapse" | "toggleVoice" | "toggleGeek") {
+  assistantMenu.value = null;
+  switch (action) {
+    case "settings":
+      void router.push("/settings");
+      break;
+    case "toggleCollapse":
+      assistantCollapsed.value = !assistantCollapsed.value;
+      break;
+    case "toggleVoice":
+      voiceStore.toggleTtsReply();
+      showAssistantHint(voiceStore.ttsReplyOn ? "🔊 回复播报已开启" : "🔇 回复播报已关闭");
+      break;
+    case "toggleGeek":
+      geekMode.value = !geekMode.value;
+      showAssistantHint(geekMode.value ? "🤖 已切换：程序化极客小人" : "🧙 已切换：KayKit 古典形象");
+      break;
+  }
+}
+
+// 组件挂载/形象切换后重新喂声波 getter（极客形象口型跟随 TTS 音量）
+watch(assistantRef, (el) => {
+  el?.setPulseGetter(assistantPulse);
+});
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
 const showExtension = ref(false);
@@ -998,7 +1099,12 @@ function toggleAutoCompile() {
   }
 }
 
-onBeforeUnmount(() => stopMic());
+onBeforeUnmount(() => {
+  stopMic();
+  if (assistantHintTimer) clearTimeout(assistantHintTimer);
+  assistantHintTimer = null;
+  assistantMenu.value = null;
+});
 
 /** 「项目列表」面板里点「新建项目」：先收列表，再开新建面板 */
 function openNewProjectPanel() {
@@ -1802,8 +1908,9 @@ onBeforeUnmount(() => {
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
     <!-- 🤖 3D 助手挂件（右下角，接入中枢总控 Agent 状态机）：
-         展开态显示 3D 形象（实时随 orchestrator.phase 换形态/动画），收起态缩成角落小圆钮 -->
-    <div class="assistant-float" :class="{ 'is-collapsed': assistantCollapsed }">
+         展开态显示 3D 形象（实时随 orchestrator.phase 换形态/动画），收起态缩成角落小圆钮。
+         点形象 = 直接语音直连总控；右键 = 打开设置/收起/播报开关/切换形象 -->
+    <div class="assistant-float" :class="{ 'is-collapsed': assistantCollapsed }" @contextmenu="openAssistantMenu">
       <button
         v-if="assistantCollapsed"
         class="assistant-mini"
@@ -1822,9 +1929,41 @@ onBeforeUnmount(() => {
         >
           ×
         </button>
-        <Assistant3D :phase="assistant.phase" :height="180" :show-badge="true" />
+        <Assistant3D
+          ref="assistantRef"
+          :key="geekMode ? 'geek' : 'glb'"
+          :phase="assistant.phase"
+          :height="180"
+          :show-badge="true"
+          :geek="geekMode"
+          :clickable="true"
+          :context-menu="true"
+          @click="startAssistantTalk"
+          @contextmenu="openAssistantMenu"
+        />
+        <transition name="fade">
+          <div v-if="assistantHint" class="assistant-hint">{{ assistantHint }}</div>
+        </transition>
       </template>
     </div>
+
+    <!-- 3D 助手右键菜单（点开设置 / 收起展开 / 语音播报开关 / 切换形象） -->
+    <template v-if="assistantMenu">
+      <div class="assistant-menu-backdrop" @click="closeAssistantMenu" @contextmenu.prevent="closeAssistantMenu" />
+      <div class="assistant-menu" :style="{ left: assistantMenu.x + 'px', top: assistantMenu.y + 'px' }">
+        <div class="assistant-menu-title">🤖 3D 助手</div>
+        <button class="assistant-menu-item" @click="assistantMenuAction('settings')">⚙️ 打开设置</button>
+        <button class="assistant-menu-item" @click="assistantMenuAction('toggleCollapse')">
+          {{ assistantCollapsed ? "🔽 展开助手" : "🔼 收起助手" }}
+        </button>
+        <button class="assistant-menu-item" @click="assistantMenuAction('toggleVoice')">
+          {{ voiceStore.ttsReplyOn ? "🔇 关闭回复播报" : "🔊 开启回复播报" }}
+        </button>
+        <button class="assistant-menu-item" @click="assistantMenuAction('toggleGeek')">
+          {{ geekMode ? "🧙 切古典形象" : "🤖 切极客形象" }}
+        </button>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -2570,6 +2709,76 @@ onBeforeUnmount(() => {
 }
 .assistant-close:hover {
   background: rgba(60, 80, 110, 0.95);
+}
+/* 挂件内短暂提示（聆听中/已派发/出错） */
+.assistant-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  z-index: 3;
+  max-width: 190px;
+  padding: 4px 8px;
+  border: 1px solid rgba(120, 170, 255, 0.35);
+  border-radius: 8px;
+  background: rgba(14, 20, 32, 0.92);
+  color: #cfe6ff;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* ===== 3D 助手右键菜单 ===== */
+.assistant-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+}
+.assistant-menu {
+  position: fixed;
+  z-index: 951;
+  min-width: 168px;
+  padding: 6px;
+  border: 1px solid rgba(120, 170, 255, 0.3);
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.96);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+.assistant-menu-title {
+  padding: 4px 10px 6px;
+  color: #8fb4e8;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(120, 170, 255, 0.18);
+  margin-bottom: 4px;
+}
+.assistant-menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #dce8ff;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.assistant-menu-item:hover {
+  background: rgba(70, 100, 150, 0.28);
 }
 
 /* ===== 主脑面板左栏 3D 助手卡片 ===== */

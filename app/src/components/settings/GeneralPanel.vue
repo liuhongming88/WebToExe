@@ -387,7 +387,7 @@ function toggleIdleEnabled() {
         <div class="font-row theme-color-row">
           <div class="font-label">
             回复语音播报
-            <small>开启后闲聊回合的助手回复用本地 TTS 念出来；关闭则保持纯文字（默认关，不改动既有行为）</small>
+            <small>开启后闲聊回合的助手回复用本地 TTS 念出来；关闭则保持纯文字（默认开，用户拍板「回复要说话」）</small>
           </div>
           <button
             class="clip-watch-btn"

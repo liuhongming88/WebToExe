@@ -220,12 +220,13 @@ class VoiceKernel {
     return this.ttsSupported && window.speechSynthesis.speaking;
   }
 
-  /** 「回复自动语音播报」偏好是否开启（默认关，不改动既有行为；持久化到 localStorage）。 */
+  /** 「回复自动语音播报」偏好是否开启（默认开，用户拍板「回复要说话」；持久化到 localStorage）。 */
   get ttsReply(): boolean {
     try {
-      return localStorage.getItem(LS_TTS_REPLY) === "1";
+      // 默认开：未显式写入视为开启；仅显式写入 "0" 才关闭（与 setTtsReply 的 "1"/"0" 对应）。
+      return localStorage.getItem(LS_TTS_REPLY) !== "0";
     } catch {
-      return false;
+      return true;
     }
   }
 
@@ -247,7 +248,7 @@ class VoiceKernel {
   }
 }
 
-/** localStorage 键：助手回复自动语音播报（默认关）。 */
+/** localStorage 键：助手回复自动语音播报（默认开）。 */
 const LS_TTS_REPLY = "webtoexe.ttsReply";
 
 /** 全局单例：整个应用共用同一份能听/能说能力。 */
