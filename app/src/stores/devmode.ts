@@ -1910,6 +1910,20 @@ export const useDevmodeStore = defineStore("devmode", {
         return { ok: false, stopReason: "blocked", error, blockedReason: error };
       }
 
+      // 【语义接住 · 执行侧】本步产物必须吃到副脑理解的功能点/约束/产物名（spec 已灌语义），
+      // 否则「做 3D 迷宫、要通关动画」到结构化执行就丢了，员工只能按步骤标题猜。
+      const spec = useRequirementStore().spec;
+      const semBlock = spec
+        ? [
+            spec.features?.length ? `- 功能点：${spec.features.join("、")}` : "",
+            spec.constraints?.length ? `- 约束：${spec.constraints.join("、")}` : "",
+            spec.target && !/[\\/]/.test(spec.target) ? `- 产物名：${spec.target}` : "",
+            spec.domain ? `- 功能域：${spec.domain}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : "";
+
       const finish = (outcome: TaskExecutionResult): TaskExecutionResult => {
         this.lastTaskOutcome = outcome;
         return outcome;
@@ -1932,7 +1946,7 @@ export const useDevmodeStore = defineStore("devmode", {
             "index.html 会被平台真实归一化为 src/index.html，最终汇报必须以工具返回路径为准。",
             `【锁定的产物根】${root}`,
           ].join("\n\n"),
-          user: `${request}\n\n【执行要求】必须写入【必须写入的相对路径】列出的每个文件；若未声明路径，则按本步目标选择合适相对路径并至少真实写入一个产物。完成后用一句话列出真实产物路径。`,
+          user: `${request}\n\n${semBlock ? `【大脑已理解的用户意图（必须遵守）】\n${semBlock}\n\n` : ""}【执行要求】必须写入【必须写入的相对路径】列出的每个文件；若未声明路径，则按本步目标选择合适相对路径并至少真实写入一个产物。完成后用一句话列出真实产物路径。`,
           history: [],
           root,
           language: useSkillsStore().language,

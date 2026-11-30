@@ -73,6 +73,12 @@ export interface RequirementSpec {
   /** 编译期归因出来的补充说明（缺头文件 / 已配置但仍失败等） */
   notes: string[];
   feasibility: CapState;
+  /** 副脑理解的功能点（计分/倒计时/通关动画…）：主脑生成提示词必须吃到，不只回显 */
+  features?: string[];
+  /** 副脑理解的约束（离线/单文件/免安装/深色…） */
+  constraints?: string[];
+  /** 副脑判定的产物名/操作目标（3D迷宫 / src/main.cpp…）：命名与路径据此，不只靠正则 */
+  target?: string;
 }
 
 export interface BuildDepNote {
@@ -2231,6 +2237,17 @@ export function buildPromptBlock(spec: RequirementSpec): string {
   if (spec.domain) {
     lines.push(`功能域：${spec.domain}——必须按该域实现，严禁跑偏成其它类型的程序。`);
   }
+  // 【语义接住 · 执行侧】副脑理解的功能点/约束/产物名必须进生成提示词，不能只停留在回显。
+  // 例：做 3D 迷宫、要通关动画、离线单文件 → 这些写进 prompt，模型照着做，不用再猜。
+  if (spec.features?.length) {
+    lines.push(`功能点（大脑已理解，必须实现）：${spec.features.join("、")}。`);
+  }
+  if (spec.constraints?.length) {
+    lines.push(`约束（大脑已理解，必须遵守）：${spec.constraints.join("、")}。`);
+  }
+  if (spec.target) {
+    lines.push(`产物名（大脑已理解，按此命名）：${spec.target}。`);
+  }
   const avail = spec.checks.filter((c) => c.state === "available");
   const degraded = spec.checks.filter((c) => c.state === "degradable");
   const blocked = spec.checks.filter((c) => c.state === "blocked");
@@ -2780,6 +2797,14 @@ export const useRequirementStore = defineStore("requirement", {
       // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
       this.intentAction = classifyIntent(clean, decision.actionHint ?? decision.brain);
       this.intentActionSource = decision.actionHint?.source ?? null;
+      // 【语义接住 · 执行侧】intentAction 已带 domain/features/constraints/target（副脑理解），
+      // 必须灌进 spec——否则执行层拿到的规格对象没有这些字段，功能点/约束/产物名只停留在
+      // 回显、进不了生成提示词（真机「3D迷宫要通关动画」的 features 曾在执行层丢失）。
+      if (this.intentAction) {
+        this.spec.features = this.intentAction.features ?? this.spec.features;
+        this.spec.constraints = this.intentAction.constraints ?? this.spec.constraints;
+        if (this.intentAction.target) this.spec.target = this.intentAction.target;
+      }
       // P0-1/P0-2：开发者模式硬指定语言时也要有理解回显（缺口照常计算）
       const echo = buildIntentEcho({
         text: normalizeIntentText(clean),

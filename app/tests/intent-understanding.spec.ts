@@ -117,6 +117,30 @@ describe("功能域锁定：主脑生成不跑偏（看板不再写成打地鼠�
     expect(b).toContain("功能域");
     expect(b).toContain("data");
   });
+
+  it("buildPromptBlock 把副脑理解的功能点/约束/产物名写进主脑 prompt（语义接住）", () => {
+    const spec = {
+      goal: "做个3D迷宫游戏",
+      language: "html",
+      domain: "game",
+      deliverable: "web",
+      gui: false,
+      deps: [],
+      checks: [],
+      notes: [],
+      feasibility: "available",
+      features: ["通关动画", "计时"],
+      constraints: ["离线", "单文件"],
+      target: "3D迷宫",
+    } as unknown as RequirementSpec;
+    const b = buildPromptBlock(spec);
+    expect(b).toContain("功能点");
+    expect(b).toContain("通关动画");
+    expect(b).toContain("约束");
+    expect(b).toContain("离线");
+    expect(b).toContain("产物名");
+    expect(b).toContain("3D迷宫");
+  });
 });
 
 describe("追问/确认句与疑问语气：不被动作词误判进开发流水线", () => {
