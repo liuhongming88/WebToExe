@@ -2,7 +2,7 @@
 // 全局设置 API 链路 · 统一按 BrainConfig 判当前激活网关通道：
 // 开发者 chip / askSwitchToApi 不再因「顶层字段为空」误判免费池。
 import { describe, expect, it } from "vitest";
-import { resolveBrainGateway } from "../src/stores/devmodePure";
+import { resolveBrainGateway, sanitizeProductName } from "../src/stores/devmodePure";
 
 const FREE = "http://127.0.0.1:8787/v1";
 const API_BASE = "https://api.deepseek.com/v1";
@@ -96,5 +96,32 @@ describe("resolveBrainGateway · 统一按 BrainConfig 判 API 链路", () => {
   it("null/缺省配置 → 免费池（不抛错）", () => {
     expect(resolveBrainGateway(null).apiEnabled).toBe(false);
     expect(resolveBrainGateway(undefined).baseUrl).toBe(FREE);
+  });
+});
+
+describe("sanitizeProductName · 产物名听大脑对用户目的的理解", () => {
+  it("副脑目标「3D迷宫」→ 产物名 3D迷宫（旧正则只认 .exe，提取不到）", () => {
+    expect(sanitizeProductName("3D迷宫")).toBe("3D迷宫");
+  });
+
+  it("带包裹符号/空白 → 清洗", () => {
+    expect(sanitizeProductName('「贪吃蛇」')).toBe("贪吃蛇");
+    expect(sanitizeProductName("  snake  ")).toBe("snake");
+  });
+
+  it("路径/扩展名 → 取基名去扩展名（但 CREATE 侧会先拦路径，这里兜底）", () => {
+    expect(sanitizeProductName("E:\\proj\\src\\main.cpp")).toBe("main");
+    expect(sanitizeProductName("snake.exe")).toBe("snake");
+  });
+
+  it("空/纯标点 → 空（不产生垃圾名）", () => {
+    expect(sanitizeProductName("")).toBe("");
+    expect(sanitizeProductName("///")).toBe("");
+    expect(sanitizeProductName("...")).toBe("");
+  });
+
+  it("超长 → 截断到 40", () => {
+    const long = "超".repeat(60);
+    expect(sanitizeProductName(long)).toBe("超".repeat(40));
   });
 });

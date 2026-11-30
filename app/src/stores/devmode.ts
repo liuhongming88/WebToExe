@@ -75,7 +75,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK } from "./devmodePure";
 
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
@@ -1944,7 +1944,9 @@ export const useDevmodeStore = defineStore("devmode", {
           disablePlanProtocol: true,
           maxTurns: await l6FrontMaxTurns(10),
           maxContextChars: l6MaxContextChars("coder"),
-          maxTokens: 8192,
+          // 写盘轮 max_tokens 调大：单文件 HTML 常达 30KB+（约 16K token 输出），
+          // 8192 会截断（真机「3D迷宫」缺 </html> 被安检拒收）。调 16384 让大体积单文件一次塞下。
+          maxTokens: 16384,
           isAborted: () => this.runSeq !== myRun || context.signal?.aborted === true,
           shouldStop: () => context.signal?.aborted === true || useTaskQueueStore().shouldStop(),
           chat: (messages, tools, maxTokens) => {
@@ -2111,11 +2113,19 @@ export const useDevmodeStore = defineStore("devmode", {
 
       // 产物名跟随需求（CREATE / MODIFY 路径）：需求点名「编译出 snake.exe」→
       // product=snake（物理名）+ productTitle=贪吃蛇（列表展示名），两者配对。
+      // 但产物名必须听【大脑对用户目的的理解】：副脑 target 才是「用户要做什么游戏/
+      // 软件」，正则只认 .exe、固定 NAMED_ALIAS 表认不出新题材（真机「3D迷宫」被打成
+      // 旧名「祝你好运.exe」）。仅 CREATE 且目标非路径时用 AI 名；MODIFY / 路径目标
+      // 不重命名（避免把 main.cpp 之类当产物名）。
       // 落点放在 busy/lines 重置之后（见下），否则这条日志会被随后的清屏吞掉。
-      const wantedNow = extractWantedProduct(body);
-      const wantedCn = extractWantedCnTitle(body);
-
       const modifying = intent === "MODIFY";
+      const aiTargetRaw = brainHint?.target || "";
+      const aiProduct =
+        !modifying && aiTargetRaw && !/[\\/]/.test(aiTargetRaw)
+          ? sanitizeProductName(aiTargetRaw)
+          : "";
+      const wantedNow = extractWantedProduct(body) || aiProduct;
+      const wantedCn = extractWantedCnTitle(body) || aiProduct || wantedNow;
 
       const project = useProjectStore();
       const skills = useSkillsStore();
@@ -2193,6 +2203,9 @@ export const useDevmodeStore = defineStore("devmode", {
         }
 
         // 新建可自动建目录；修改必须锚定已有项目，且绝不清理现有源码。
+        // CREATE 且能命名产物（wantedNow 非空）→ 另开独立项目：生成什么就命名什么，
+        // 绝不写进当前旧项目（真机「3D迷宫」被打进旧项目 proj_*，产物还是旧名「祝你好运」）。
+        // 修改 / 无产物名 → 复用当前项目（用户明确要改的就是当前这个）。
         if (hasTarget && !modifying) {
           // 目标只读 + 另开项目：ensureAuto 若拿到含目标路径的 req，会按
           // extractExplicitDir 把当前项目切到目标目录，随后 prepareProjectSrc 会清理目标源码。
@@ -2216,7 +2229,9 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
           }
-        } else if (!modifying && project.autoCreated && build.stage === "done") {          const ok = await project.ensureAuto(body, true);
+        } else if (!modifying && (wantedNow || (project.autoCreated && build.stage === "done"))) {
+          // CREATE 带产物名（AI 命名）或自动项目已完成上一轮 → 另开新项目目录
+          const ok = await project.ensureAuto(body, true);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
@@ -2408,7 +2423,10 @@ export const useDevmodeStore = defineStore("devmode", {
             maxTurns: await l6FrontMaxTurns(8),
             // P1-4：上下文预算按角色分级（架构师 > 编码 > 聊天），并与当日额度水位联动
             maxContextChars: l6MaxContextChars(role),
-            maxTokens: 8192,
+            // 写盘轮 max_tokens 调大：单文件 HTML 常达 30KB+（约 16K token 输出），
+            // 8192 会截断（真机「3D迷宫」缺 </html> 被安检拒收，触发拆块续写绕圈）。
+            // 调 16384 让大体积单文件一次塞得下；仍超限才走 toolLoop 的截断续写。
+            maxTokens: 16384,
             // 工具循环每轮开新流式行：上一轮的正文已经收尾，不能和这一轮粘成一坨
             chat: (messages, tools, maxTokens) => {
               this.beginStreamTurn();

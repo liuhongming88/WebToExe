@@ -674,6 +674,28 @@ export function isFreePoolBase(base: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost):87\d\d/.test(b);
 }
 
+/**
+ * 把副脑意图目标清洗成合法产物名（物理名）。
+ *
+ * 为什么需要：extractWantedProduct 只认「xxx.exe」，extractWantedCnTitle 只在固定
+ * NAMED_ALIAS 表里找（「3D迷宫」不在表）——用户没打 .exe、产物又是新题材时，
+ * 两个都提取为空，产物就沿用旧项目残留的名字（真机「3D迷宫」被打成「祝你好运.exe」）。
+ * 产物名必须听【大脑对用户目的的理解】（副脑 target），这才是「生成什么就命名什么」。
+ *
+ * 清洗：去路径/去扩展名/去包裹引号括号/去空白，限长 40；空或纯标点返回 ""。
+ */
+export function sanitizeProductName(raw: string): string {
+  const s = (raw || "").trim().replace(/^["'`[\]]+/, "").replace(/["'`\]]+$/, "").trim();
+  if (!s) return "";
+  const base = s.split(/[\\/]/).pop() ?? "";
+  const noExt = base.replace(/\.[A-Za-z0-9]{1,5}$/, "").trim();
+  const cleaned = noExt.replace(/[^\u4e00-\u9fa5A-Za-z0-9_-]+/g, "").trim();
+  if (!cleaned) return "";
+  // 纯标点 / 纯符号（如路径盘符残留）不是产物名
+  if (!/[\u4e00-\u9fa5A-Za-z0-9]/.test(cleaned)) return "";
+  return cleaned.length > 40 ? cleaned.slice(0, 40) : cleaned;
+}
+
 /** 一个 Provider 是否指向内置免费池（free-pool 标记 / 空地址 / 本机 8787 网关） */
 export function isFreePoolProvider(p: { baseUrl?: string; model?: string; apiKey?: string }): boolean {
   const m = (p.model ?? "").trim();

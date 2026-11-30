@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-11-30 17:41",
-  "rustTests": 1146,
+  "generatedAt": "2026-11-30 17:56",
+  "rustTests": 1155,
   "rustIgnored": 32,
-  "frontendTests": 2502,
+  "frontendTests": 2511,
   "specFiles": 226,
-  "ipcCommands": 359,
+  "ipcCommands": 360,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 200394,
-  "frontendLines": 99032,
-  "rustLines": 101362,
+  "codeLines": 201080,
+  "frontendLines": 99178,
+  "rustLines": 101902,
   "builtinSkills": 33,
   "builtinSkillVersion": 20,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 895,
-  "commitsLast7d": 253,
-  "commitsToday": 26,
+  "gitCommits": 897,
+  "commitsLast7d": 255,
+  "commitsToday": 28,
   "recentCommits": [
+    {
+      "hash": "d5dc84f",
+      "date": "2026-11-30",
+      "subject": "feat(revision): 写盘并发保护 CAS——过期读取不再覆盖别人新改动 + .wte 写入台账"
+    },
+    {
+      "hash": "f4926f3",
+      "date": "2026-11-30",
+      "subject": "feat(skill): 内置 ponytail_lazy 最小改动纪律（33 个内置技能）+ 主脑常驻三闸 + 补 BrainConfig 测试缺字段"
+    },
     {
       "hash": "8538212",
       "date": "2026-11-30",
@@ -61,16 +71,6 @@
       "hash": "8941fe7",
       "date": "2026-11-30",
       "subject": "feat(engine): OpenMotion 作为外部引擎接入——stdio<->HTTP MCP 桥 + 状态机/启动/挂载"
-    },
-    {
-      "hash": "df9b4b4",
-      "date": "2026-11-30",
-      "subject": "feat(brain): 中枢大脑以模型判意图——模型语义压过正则高置信，正则只兜底"
-    },
-    {
-      "hash": "425e3f0",
-      "date": "2026-11-30",
-      "subject": "feat(brain): 中枢大脑意图消歧强化——识别分析词、否定/切换不再误判、交付动词不降级纯分析"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "11-30",
-      "n": 26
+      "n": 28
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-11-30",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 302 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 304 次提交",
       "untagged": true
     },
     {
@@ -179,12 +179,12 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 136,
+  "rustFiles": 137,
   "stores": 95,
   "components": 86,
   "apiModules": 18,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（136 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（137 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（226 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
