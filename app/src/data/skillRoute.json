@@ -60,6 +60,33 @@
       "negative": ["算法题", "数据大屏", "后台管理系统", "爬虫"]
     },
     {
+      "id": "seedance_director",
+      "title": "Seedance 视频提示词导演",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 75,
+      "budget": 9000,
+      "triggers": {
+        "strong": [
+          "seedance",
+          "即梦视频",
+          "即梦提示词",
+          "视频提示词",
+          "分镜提示词",
+          "镜头表",
+          "视频续写",
+          "续写视频",
+          "提示词压缩",
+          "视频提示词优化",
+          "图生视频提示词",
+          "首尾帧",
+          "参考生视频"
+        ],
+        "weak": ["即梦", "分镜", "运镜", "视频"]
+      },
+      "negative": ["算法题", "数据大屏", "后台管理系统", "爬虫", "视频播放器", "视频下载"]
+    },
+    {
       "id": "uizze-ui",
       "title": "Uizze UI 设计",
       "kind": "skill-package",
