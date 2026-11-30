@@ -20,7 +20,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+    EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindow, IsWindowVisible,
 };
 
 /// COM 初始化守卫：Drop 时自动 CoUninitialize。
@@ -103,8 +103,10 @@ fn find_window(title_substr: &str) -> Result<(HWND, String), AppError> {
 fn resolve_window(title_substr: &str, window_id: Option<u64>) -> Result<(HWND, String), AppError> {
     if let Some(id) = window_id {
         let hwnd = HWND(id as *mut core::ffi::c_void);
-        if hwnd.is_invalid() {
-            return Err(AppError::new("WINDOW_NOT_FOUND", format!("window_id={id} 无效")));
+        // 体检#4：只判空不够——窗口关闭后 HWND 会被系统回收复用，
+        // 不校验 IsWindow 会在 TTL 内对着无关新窗口执行动作。
+        if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            return Err(AppError::new("WINDOW_NOT_FOUND", format!("window_id={id} 无效或窗口已关闭")));
         }
         return Ok((hwnd, window_title(hwnd)));
     }
