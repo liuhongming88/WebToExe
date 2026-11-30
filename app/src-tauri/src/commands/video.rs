@@ -97,7 +97,7 @@ pub async fn video_status() -> Result<VideoDeps, AppError> {
 // ---------------------------------------------------------------------------
 
 /// 一镜。字段尽量宽松（前端/技能产出的 scene_plan 字段名不完全统一）。
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct Scene {
     /// 镜头类型：text_card / stat_card / image / video / chart / diagram …
@@ -678,10 +678,58 @@ pub fn take_handoff() -> Option<VideoHandoff> {
     serde_json::from_str(&raw).ok()
 }
 
+/// 读一份分镜文件（外部客户端推过来的 scene_plan.json）。容错两种顶层形态：
+/// `{"scenes":[...]}` 或直接 `[...]`。读不出就报中文原因，不返回空列表充数。
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanFile {
+    pub path: String,
+    pub scenes: Vec<Scene>,
+}
+
+#[tauri::command]
+pub async fn video_load_plan(path: String) -> Result<PlanFile, AppError> {
+    let p = PathBuf::from(path.trim());
+    if !p.is_file() {
+        return Err(AppError::new(
+            "PLAN_NOT_FOUND",
+            format!("分镜文件不存在：{}", p.display()),
+        ));
+    }
+    let raw = std::fs::read_to_string(&p)
+        .map_err(|e| AppError::new("PLAN_READ_FAILED", format!("读分镜文件失败：{e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| AppError::new("PLAN_BAD_JSON", format!("分镜 JSON 解析失败：{e}")))?;
+    let arr = if v.is_array() {
+        v.clone()
+    } else {
+        v.get("scenes").cloned().ok_or_else(|| {
+            AppError::new("PLAN_NO_SCENES", "分镜文件里没有 scenes 数组".to_string())
+        })?
+    };
+    let scenes: Vec<Scene> = serde_json::from_value(arr).map_err(|e| {
+        AppError::new(
+            "PLAN_BAD_SCENES",
+            format!("scenes 字段格式不对：{e}"),
+        )
+    })?;
+    Ok(PlanFile {
+        path: p.display().to_string(),
+        scenes,
+    })
+}
+
 /// video_take_handoff() —— 前端启动/轮询时取一次；没有就返回 null。
 #[tauri::command]
 pub async fn video_take_handoff() -> Result<Option<VideoHandoff>, AppError> {
     Ok(take_handoff())
+}
+
+/// video_handoff_pending() —— 只判断有没有交接单，不读也不删。
+/// 主界面靠它轮询后跳板块；真正消费留给视频板块页面，避免两边抢。
+#[tauri::command]
+pub async fn video_handoff_pending() -> Result<bool, AppError> {
+    Ok(handoff_path().map(|p| p.is_file()).unwrap_or(false))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 import MainLayout from "./components/layout/MainLayout.vue";
 import SettingsView from "./views/SettingsView.vue";
+import VideoView from "./views/VideoView.vue";
 import { pinia } from "./stores/pinia";
 import { useWebchatStore } from "./stores/webchat";
 
@@ -9,6 +10,8 @@ const router = createRouter({
   routes: [
     { path: "/", name: "workspace", component: MainLayout },
     { path: "/settings", name: "settings", component: SettingsView },
+    // 视频生成终端（独立板块）：外部客户端（文影工坊）推交接单后也跳这里
+    { path: "/video", name: "video", component: VideoView },
   ],
 });
 

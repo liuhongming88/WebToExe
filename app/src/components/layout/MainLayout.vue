@@ -21,6 +21,7 @@ import RequirementCard from "../workbench/RequirementCard.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import ExtensionHub from "../ExtensionHub.vue";
 import TitleBar from "./TitleBar.vue";
+import { videoApi } from "../../api/modules/video";
 import NewProjectPopover from "./NewProjectPopover.vue";
 import ProjectListPopover from "./ProjectListPopover.vue";
 import FeatureGuide from "../common/FeatureGuide.vue";
@@ -1395,9 +1396,37 @@ function watchComposerBand() {
   if (console) splashRO.observe(console);
 }
 
+/**
+ * 视频交接单轮询：外部客户端（文影工坊「剧本分镜」页）点「生成视频」后
+ * 会 POST /video/open 落一份交接单；这里只探「有没有」，不消费——
+ * 真正的读取留给视频板块页面，避免两边抢同一份单子。
+ */
+let handoffTimer: ReturnType<typeof setInterval> | null = null;
+function startVideoHandoffWatch() {
+  if (handoffTimer) return;
+  handoffTimer = setInterval(async () => {
+    try {
+      const pending = await videoApi.videoHandoffPending();
+      if (pending && router.currentRoute.value.path !== "/video") {
+        void router.push("/video");
+      }
+    } catch {
+      // 首帧期间 Tauri 可能未就绪、接口也可能还没起来：轮询失败不打扰用户
+    }
+  }, 4000);
+}
+function stopVideoHandoffWatch() {
+  if (handoffTimer) {
+    clearInterval(handoffTimer);
+    handoffTimer = null;
+  }
+}
+
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
+  // 外部（文影工坊）点「生成视频」→ 交接单落盘 → 这里轮询到就跳视频板块（不消费，留给板块页取）
+  startVideoHandoffWatch();
   // 3D 助手情绪状态轮询（语音收音/播报状态镜像）
   assistant.startPolling();
   // 开发者终端「＋ → 新建项目」跨组件请求：DevTerminal 只 dispatch，这里统一开面板
@@ -1492,6 +1521,7 @@ onBeforeUnmount(() => {
     clearArmTimer = null;
   }
   stopHintTicker();
+  stopVideoHandoffWatch();
 });
 </script>
 
@@ -1573,6 +1603,18 @@ onBeforeUnmount(() => {
           <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点。
                注：ExtensionHub 实例本身已提到根级（儿童模式也要能直达 Token 福利 Tab，
                而 rail 在儿童模式下 v-if 不渲染） -->
+          <!-- 视频生成终端（V9.2 独立板块）：分镜质量门 + 外部 CLI 出片 -->
+          <button
+            class="rail-btn"
+            title="视频生成终端：分镜质量门 + 外部 CLI 出片"
+            @click="router.push('/video')"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="6" width="12" height="12" rx="2" />
+              <path d="M15 10l6 3-6 3v-6z" />
+            </svg>
+            <span class="txt">视频生成</span>
+          </button>
           <div class="ext-anchor">
             <button
               class="rail-btn"
