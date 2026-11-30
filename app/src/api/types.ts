@@ -25,6 +25,7 @@ export interface OpenMotionStatus {
   nodeVersion: string;
   nodeOk: boolean;
   depsInstalled: boolean;
+  kitRegistered: boolean;
   serviceUp: boolean;
   running: boolean;
   mounted: boolean;

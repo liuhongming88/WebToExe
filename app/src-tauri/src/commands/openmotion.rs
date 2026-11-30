@@ -32,6 +32,8 @@ pub struct OpenMotionStatus {
     pub node_version: String,
     pub node_ok: bool,
     pub deps_installed: bool,
+    /// 官方技能包（<root>/skills）是否已注册进平台技能库——这是默认接入形态。
+    pub kit_registered: bool,
     pub service_up: bool,
     pub running: bool,
     pub mounted: bool,
@@ -91,7 +93,9 @@ fn root_candidates() -> Vec<PathBuf> {
 }
 
 fn looks_like_root(p: &Path) -> bool {
-    p.join("package.json").is_file() && p.join("src").join("entrypoints").join("api.ts").is_file()
+    // 技能包接入只依赖 package.json + skills/；api.ts 仅自托管服务需要，不作硬门槛。
+    p.join("package.json").is_file()
+        && (p.join("skills").is_dir() || p.join("src").join("entrypoints").join("api.ts").is_file())
 }
 
 fn resolve_root() -> (PathBuf, bool) {
@@ -178,6 +182,8 @@ fn build_status() -> OpenMotionStatus {
     let valid = looks_like_root(&root);
     let (node_path, node_version, node_ok, node_found) = node_version();
     let deps_installed = valid && root.join("node_modules").is_dir();
+    let skills_root = root.join("skills");
+    let kit_registered = valid && crate::skills::is_skill_root_registered(&skills_root);
     let service_up = port_open();
     let cfg = read_config();
     let running = cfg.pid > 0 && service_up;
@@ -185,19 +191,16 @@ fn build_status() -> OpenMotionStatus {
     let mounted = !server_id.is_empty();
 
     let hint = if !valid {
-        "未找到 OpenMotion 源码目录：请 git clone https://github.com/nexu-io/openmotion 后在此处指定路径（或设 OPENMOTION_ROOT）".to_string()
+        "未找到 OpenMotion 源码目录：点「一键接入」由平台自动下载（含技能包与模板库），无需账号或注册".to_string()
     } else if !node_found {
-        "未检测到 Node.js：请在工具链页安装托管 Node".to_string()
-    } else if !node_ok {
-        format!("Node {node_version} 低于 OpenMotion 要求（>=22.18），请升级托管 Node")
-    } else if !deps_installed {
-        format!("依赖未安装：在 {} 执行 npm ci（首次较重，需联网）", root.display())
-    } else if !service_up {
-        "依赖已就绪，点「启动引擎」拉起本地服务（约 10-30 秒）".to_string()
-    } else if !mounted {
-        "服务在线，点「挂载为工具」把 openmotion_* 工具注册进主脑工具池".to_string()
+        "源码已就位，但未检测到 Node.js：请在工具链页安装托管 Node（技能包不受影响，仅本地渲染需要）".to_string()
+    } else if kit_registered {
+        format!(
+            "已接入：9 个 openmotion* 技能包已进技能库，模板库在 {}/library。自托管 4173 服务需要 Postgres+Redis，非必需",
+            root.display()
+        )
     } else {
-        "已接入：主脑可直接调用 openmotion_* 工具".to_string()
+        "源码已就位但技能包未注册：点「一键接入」完成注册（无需联网重下）".to_string()
     };
 
     OpenMotionStatus {
@@ -208,6 +211,7 @@ fn build_status() -> OpenMotionStatus {
         node_version,
         node_ok: node_ok || !node_found,
         deps_installed,
+        kit_registered,
         service_up,
         running,
         mounted,
@@ -223,19 +227,25 @@ pub fn openmotion_status() -> OpenMotionStatus {
     build_status()
 }
 
-/// 指定 OpenMotion 源码目录。
+/// 指定 OpenMotion 源码目录（同时尝试注册其技能包，让指定路径即用）。
 #[tauri::command]
 pub fn openmotion_set_root(root: String) -> Result<OpenMotionStatus, AppError> {
     let p = PathBuf::from(root.trim());
     if !looks_like_root(&p) {
         return Err(AppError::new(
             "OPENMOTION_ROOT_INVALID",
-            "该目录不像 OpenMotion 源码根（需包含 package.json 与 src/entrypoints/api.ts）",
+            "该目录不像 OpenMotion 源码根（需包含 package.json，以及 skills/ 或 src/entrypoints/api.ts）",
         ));
     }
     let mut cfg = read_config();
     cfg.root = p.display().to_string();
     write_config(&cfg).map_err(|e| AppError::new("OPENMOTION_CONFIG_FAILED", e))?;
+    let skills_root = p.join("skills");
+    if skills_root.is_dir() {
+        if let Err(e) = crate::skills::register_skill_root_sync(&skills_root) {
+            log_line(&format!("[set_root] 技能根注册失败：{e}"));
+        }
+    }
     Ok(build_status())
 }
 
@@ -533,69 +543,111 @@ fn install_blocking() -> Result<(), AppError> {
         let parent = target.parent().unwrap_or(Path::new(".")).to_path_buf();
         let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "openmotion".into());
         let git_s = git.display().to_string();
-        run_step(
-            "git clone",
-            &git_s,
-            &[
-                // 禁 LFS smudge：仓库带参考片/模板媒体，不拉大文件，clone 从几百 MB 降到几十 MB
-                "-c",
-                "filter.lfs.process=",
-                "-c",
-                "filter.lfs.smudge=",
-                "-c",
-                "filter.lfs.required=false",
-                "clone",
-                "--depth",
-                "1",
-                "--single-branch",
-                "--branch",
-                "main",
-                "https://github.com/nexu-io/openmotion.git",
-                &name,
-            ],
-            &parent,
-            Duration::from_secs(600),
-        )
-        .map_err(|e| AppError::new("OPENMOTION_CLONE_FAILED", e))?;
+        // 直连 GitHub 在国内常被重置：按序回退到加速镜像，谁通用谁。
+        let urls = [
+            "https://github.com/nexu-io/openmotion.git",
+            "https://ghfast.top/https://github.com/nexu-io/openmotion.git",
+            "https://gh-proxy.com/https://github.com/nexu-io/openmotion.git",
+        ];
+        let mut last_err = String::from("未尝试任何克隆地址");
+        for (i, url) in urls.iter().enumerate() {
+            log_line(&format!("[step] git clone 尝试 {}/{} {url}", i + 1, urls.len()));
+            let _ = std::fs::remove_dir_all(&target);
+            match run_step(
+                "git clone",
+                &git_s,
+                &[
+                    // 禁 LFS smudge：仓库带参考片/模板媒体，不拉大文件，clone 从几百 MB 降到几十 MB
+                    "-c",
+                    "filter.lfs.process=",
+                    "-c",
+                    "filter.lfs.smudge=",
+                    "-c",
+                    "filter.lfs.required=false",
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--single-branch",
+                    "--branch",
+                    "main",
+                    url,
+                    &name,
+                ],
+                &parent,
+                Duration::from_secs(600),
+            ) {
+                Ok(()) => {
+                    last_err.clear();
+                    break;
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        if !last_err.is_empty() {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(AppError::new(
+                "OPENMOTION_CLONE_FAILED",
+                format!("源码下载失败（已试直连与镜像）：{last_err}"),
+            ));
+        }
     }
 
-    // 2) 依赖
+    // 2) 依赖（仅为本地渲染 CLI 与 lint；失败不阻断技能接入）
     if !target.join("node_modules").is_dir() {
         let npm = npm_exe();
         let npm_s = npm.clone();
-        run_step(
+        if let Err(e) = run_step(
             "npm ci",
             "cmd",
             &["/C", &npm_s, "ci", "--no-audit", "--no-fund"],
             &target,
             Duration::from_secs(1800),
-        )
-        .map_err(|e| AppError::new("OPENMOTION_DEPS_FAILED", e))?;
-    }
-
-    // 3) Studio 构建产物（失败不阻断，服务可能按需构建）
-    if !target.join("dist").is_dir() {
-        let npm = npm_exe();
-        let npm_s = npm.clone();
-        if let Err(e) = run_step(
-            "npm run build:studio",
-            "cmd",
-            &["/C", &npm_s, "run", "build:studio"],
-            &target,
-            Duration::from_secs(1800),
         ) {
-            log_line(&format!("[install] build:studio 未成功，继续尝试启动：{e}"));
+            log_line(&format!("[install] npm ci 未成功（技能接入不受影响，渲染将不可用）：{e}"));
         }
     }
+
+    // 3) Studio 网页版构建产物不再需要：默认接入不走 4173 服务，跳过 build:studio 以省 3-5 分钟。
 
     // 4) 记录 root
     let mut cfg = read_config();
     cfg.root = target.display().to_string();
     let _ = write_config(&cfg);
 
-    // 5) 启动 + 挂载
-    openmotion_start()?;
-    openmotion_mount()?;
+    // 5) 注册官方技能包：默认接入形态——只读挂载 <root>/skills（9 个 openmotion* 技能），
+    //    配 library/ 模板库与 hyperframes 渲染 CLI，零账号、零注册、零服务端。
+    let skills_root = target.join("skills");
+    if !skills_root.is_dir() {
+        return Err(AppError::new(
+            "OPENMOTION_KIT_MISSING",
+            format!("{} 下没有 skills/ 目录，上游结构可能已变，请更新接入逻辑", target.display()),
+        ));
+    }
+    match crate::skills::register_skill_root_sync(&skills_root) {
+        Ok(true) => log_line(&format!("[kit] 已注册技能根 {}", skills_root.display())),
+        Ok(false) => log_line("[kit] 技能根此前已注册，跳过"),
+        Err(e) => {
+            return Err(AppError::new(
+                "OPENMOTION_KIT_FAILED",
+                format!("技能包注册失败：{e}"),
+            ))
+        }
+    }
+
+    // 6) 可选：自托管 4173 服务（需 Postgres+Redis），只在环境已备齐时才拉起，失败不影响技能接入。
+    let has_db = std::env::var("DATABASE_URL").map(|v| !v.trim().is_empty()).unwrap_or(false);
+    let has_redis = std::env::var("REDIS_URL").map(|v| !v.trim().is_empty()).unwrap_or(false);
+    if has_db && has_redis && !port_open() {
+        match openmotion_start() {
+            Ok(_) => match openmotion_mount() {
+                Ok(_) => log_line("[install] 自托管服务已启动并挂载"),
+                Err(e) => log_line(&format!("[install] 启动成功但挂载失败：{e}")),
+            },
+            Err(e) => log_line(&format!("[install] 自托管服务未启动（不影响技能接入）：{e}")),
+        }
+    } else {
+        log_line("[install] 未检测到 DATABASE_URL/REDIS_URL，跳过自托管服务（技能包已可用）");
+    }
     log_line("[install] 完成");
     Ok(())
 }

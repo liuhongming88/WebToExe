@@ -1454,6 +1454,29 @@ pub async fn list_skill_roots() -> Result<Vec<String>, crate::error::AppError> {
         .collect())
 }
 
+/// 同步版注册：供安装流程等非 tauri 上下文的后台线程调用。
+/// 返回 true 表示新写入，false 表示此前已注册。
+pub(crate) fn register_skill_root_sync(
+    path: &std::path::Path,
+) -> Result<bool, crate::error::AppError> {
+    use crate::error::AppError;
+    if !path.is_dir() {
+        return Err(AppError::new("SKILL_ROOT_INVALID", "所选路径不是已存在的目录"));
+    }
+    let mut roots = user_skill_roots();
+    if roots.iter().any(|r| r == path) {
+        return Ok(false);
+    }
+    roots.push(path.to_path_buf());
+    write_user_skill_roots(&roots)?;
+    Ok(true)
+}
+
+/// 查询某个目录是否已作为技能根注册。
+pub(crate) fn is_skill_root_registered(path: &std::path::Path) -> bool {
+    user_skill_roots().iter().any(|r| r == path)
+}
+
 /// 关联一个本地技能根目录（只读扫描其下 <dir>/SKILL.md 技能包，绝不写回源目录）。
 /// 校验：必须是已存在的目录；去重后落盘，返回最新列表。
 #[tauri::command]

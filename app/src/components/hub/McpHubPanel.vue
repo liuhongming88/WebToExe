@@ -34,8 +34,8 @@
           <b>OpenMotion</b>
           <span class="om-tag">外部引擎 · 不内置运行时</span>
         </div>
-        <span class="om-state" :class="{ ok: omReady, warn: om?.serviceUp && !omReady }">
-          {{ omReady ? "已接入" : om?.serviceUp ? "服务在线" : "未接入" }}
+        <span class="om-state" :class="{ ok: omReady }">
+          {{ omReady ? "已接入" : "未接入" }}
         </span>
       </div>
       <div class="om-steps">
@@ -43,14 +43,14 @@
           <i></i><b>{{ s.k }}</b><span>{{ s.v }}</span>
         </div>
       </div>
-      <div class="om-hint">{{ omBusy === "install" ? "正在下载并安装引擎，首次约 5-10 分钟，期间请勿关闭应用…" : om?.hint || "正在探测…" }}</div>
+      <div class="om-hint">{{ omBusy === "install" ? "正在下载技能包与模板库（走镜像回退，约 1-3 分钟），无需账号或注册…" : om?.hint || "正在探测…" }}</div>
       <div class="om-actions">
         <button v-if="!omReady" class="mh-btn primary om-main" type="button" :disabled="!!omBusy" @click="omInstall">
-          {{ omBusy === "install" ? "安装中…" : "一键接入" }}
+          {{ omBusy === "install" ? "接入中…" : "一键接入（免注册）" }}
         </button>
         <button v-else class="mh-btn om-main" type="button" :disabled="!!omBusy" @click="loadOm">🔄 刷新状态</button>
         <button class="mh-btn" type="button" :disabled="!!omBusy" @click="omLog">看日志</button>
-        <button v-if="om?.mounted" class="mh-btn danger" type="button" :disabled="!!omBusy" @click="omUnmount">卸载</button>
+        <button v-if="om?.mounted" class="mh-btn danger" type="button" :disabled="!!omBusy" @click="omUnmount">卸载挂载</button>
       </div>
       <details class="om-adv">
         <summary>高级：指定已有的源码目录</summary>
@@ -58,9 +58,20 @@
           <input
             v-model="omRoot"
             class="mh-input"
-            placeholder="含 package.json 与 src/entrypoints/api.ts 的目录"
+            placeholder="含 package.json 与 skills/ 的 OpenMotion 目录"
           />
           <button class="mh-btn" type="button" :disabled="!!omBusy" @click="setOmRoot">指定</button>
+        </div>
+      </details>
+      <details class="om-adv">
+        <summary>高级：自托管 4173 服务（需 Postgres + Redis，可跳过）</summary>
+        <div class="om-two">
+          <button class="mh-btn" type="button" :disabled="!!omBusy || !!om?.serviceUp" @click="omStart">启动自托管服务</button>
+          <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.running" @click="omStop">停止</button>
+        </div>
+        <div class="om-two">
+          <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.serviceUp || !!om?.mounted" @click="omMount">挂载到工具池</button>
+          <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.mounted" @click="omUnmount">卸载</button>
         </div>
       </details>
       <pre v-if="omLogText" class="om-log">{{ omLogText }}</pre>
@@ -184,20 +195,20 @@ const omRoot = ref("");
 const omBusy = ref("");
 const omLogText = ref("");
 
-/** 四步状态机：源码就位 → 依赖齐 → 服务在线 → 工具已挂载 */
+/** 四步状态机：源码就位 → 技能包注册 → 渲染 CLI → 自托管服务（可选，不计入组网成败） */
 const omSteps = computed(() => {
   const s = om.value;
   return [
     { k: "源码", v: s?.valid ? "已识别" : "缺失", on: !!s?.valid, bad: !s?.valid },
-    { k: "依赖", v: s?.depsInstalled ? "node_modules 就绪" : "待 npm ci", on: !!s?.depsInstalled, bad: !!s?.valid && !s?.depsInstalled },
-    { k: "服务", v: s?.serviceUp ? `:4173 在线` : "未启动", on: !!s?.serviceUp, bad: !!s?.depsInstalled && !s?.serviceUp },
-    { k: "挂载", v: s?.mounted ? "openmotion_* 已进工具池" : "未挂载", on: !!s?.mounted, bad: !!s?.serviceUp && !s?.mounted },
+    { k: "技能包", v: s?.kitRegistered ? "9 个技能已进库" : "待注册", on: !!s?.kitRegistered, bad: !!s?.valid && !s?.kitRegistered },
+    { k: "渲染", v: s?.depsInstalled ? "CLI 就绪" : "待 npm ci", on: !!s?.depsInstalled, bad: !!s?.kitRegistered && !s?.depsInstalled },
+    { k: "自托管", v: s?.serviceUp ? ":4173 在线" : "未启用（可选）", on: !!s?.serviceUp, bad: false },
   ];
 });
 
 const omReady = computed(() => {
   const s = om.value;
-  return !!(s?.valid && s?.depsInstalled && s?.serviceUp && s?.mounted);
+  return !!(s?.valid && s?.kitRegistered);
 });
 
 async function loadOm() {
@@ -499,6 +510,9 @@ onMounted(() => {
 .om-adv summary { cursor: pointer; padding: 2px 0; }
 .om-row { display: flex; gap: 8px; margin-top: 8px; }
 .om-row .mh-input { flex: 1; min-width: 0; height: 30px; }
+/* 高级区按钮统一两列等宽，避免宽窄参差 */
+.om-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.om-two .mh-btn { min-width: 0; width: 100%; }
 .om-log {
   margin: 0; padding: 8px; max-height: 180px; overflow: auto; border-radius: 8px;
   border: 1px solid var(--border-color); background: var(--bg-elevated);
