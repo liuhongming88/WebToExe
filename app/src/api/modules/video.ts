@@ -73,6 +73,10 @@ export interface RenderRequest {
   height?: number;
   noBrowserGpu?: boolean;
   cli?: string;
+  /** 分镜：目录里没有 index.html 时后端先按它生成合成工程（已有工程不动） */
+  scenes?: Scene[];
+  project?: string;
+  title?: string;
 }
 
 export interface RenderResult {
@@ -103,6 +107,27 @@ export interface DepsConfig {
   chrome: string;
 }
 
+/** 分镜 → 合成工程（写 index.html），返回工程信息 */
+export interface BuildRequest {
+  scenes: Scene[];
+  project: string;
+  title: string;
+  dir: string;
+  width?: number;
+  height?: number;
+}
+
+export interface BuildResult {
+  ok: boolean;
+  dir: string;
+  indexHtml: string;
+  totalDuration: number;
+  scenes: number;
+  /** 目录里原有 index.html 不是本平台生成的，已改名备份 */
+  replacedExisting: boolean;
+  error: string;
+}
+
 export const videoApi = {
   videoStatus: () => invoke<VideoDeps>("video_status"),
   /** 手工指定 ffmpeg / ffprobe / chrome 路径：校验存在 + 落盘 + 回最新探测 */
@@ -112,6 +137,9 @@ export const videoApi = {
   videoQualityGate: (input: QualityGateInput) =>
     invoke<QualityGateResult>("video_quality_gate", { input }),
   videoRender: (req: RenderRequest) => invoke<RenderResult>("video_render", { req }),
+  /** 分镜 → 合成工程：没有 index.html 的目录渲染不出片，先由它生成 */
+  videoBuildProject: (req: BuildRequest) =>
+    invoke<BuildResult>("video_build_project", { req }),
   videoTakeHandoff: () => invoke<VideoHandoff | null>("video_take_handoff"),
   videoHandoffPending: () => invoke<boolean>("video_handoff_pending"),
   videoLoadPlan: (path: string) => invoke<PlanFile>("video_load_plan", { path }),

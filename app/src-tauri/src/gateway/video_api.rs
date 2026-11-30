@@ -6,11 +6,13 @@
 //!   所以这里单独起一个只绑 127.0.0.1 的小服务，token **落盘**到
 //!   `%APPDATA%\WebToExeLhm\video_api.json`，外部客户端读文件即可对接。
 //!
-//! 提供三条与 IPC 同名同语义的接口（能力层是同一份代码，不存在两套判据）：
+//! 提供与 IPC 同名同语义的接口（能力层是同一份代码，不存在两套判据）：
 //!   GET  /health              —— 探活（免鉴权，只回 ok 与端口）
 //!   GET  /video/status        —— 依赖真探测（ffmpeg / ffprobe / chrome / hyperframes）
 //!   POST /video/quality-gate  —— 出片前两道门（6 维幻灯风险 + 交付承诺核对）
+//!   POST /video/build-project —— 分镜 → 可渲染的合成工程（写 index.html）
 //!   POST /video/render        —— 调外部 hyperframes CLI 出片 + ffprobe 回读
+//!   POST /video/open          —— 交接：让平台切到「视频生成」板块
 //!
 //! 端口：8792 起，被占则顺延到 8796（与 8787 那组不冲突，互不影响）。
 
@@ -27,8 +29,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::commands::video::{
-    evaluate, probe_deps, QualityGateInput, QualityGateResult, RenderRequest, RenderResult,
-    VideoDeps, VideoHandoff,
+    build_project, evaluate, probe_deps, BuildRequest, QualityGateInput, QualityGateResult,
+    RenderRequest, RenderResult, VideoDeps, VideoHandoff,
 };
 
 /// 视频接口默认端口（与网关 8787 隔离，避免两套鉴权搅在一起）。
@@ -269,12 +271,33 @@ async fn open(State(state): State<ApiState>, headers: HeaderMap, body: String) -
     }
 }
 
+/// `/video/build-project`：分镜 → 可渲染的 hyperframes 工程（写 index.html）。
+/// 外部客户端可以自己调它，省掉手工搭工程这一步。
+async fn build(State(state): State<ApiState>, headers: HeaderMap, body: String) -> Response {
+    if let Err(r) = check_auth(&state, &headers) {
+        return r;
+    }
+    let req: BuildRequest = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "code": "BAD_BODY", "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let result = build_project(&req);
+    Json(json!({ "ok": result.ok, "result": result })).into_response()
+}
+
 fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/video/status", get(status))
         .route("/video/quality-gate", post(quality_gate))
         .route("/video/render", post(render))
+        .route("/video/build-project", post(build))
         .route("/video/open", post(open))
         .with_state(state)
 }

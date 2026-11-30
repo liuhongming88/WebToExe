@@ -571,6 +571,7 @@ pub fn run() {
             commands::video::video_load_plan,
             commands::video::video_set_deps,
             commands::video::video_deps_config,
+            commands::video::video_build_project,
             commands::openmotion::openmotion_install,
             commands::openmotion::openmotion_set_root,
             commands::openmotion::openmotion_start,

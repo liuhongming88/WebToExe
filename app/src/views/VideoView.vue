@@ -36,11 +36,12 @@ const totalDuration = computed(() =>
   scenes.value.reduce((s, x) => s + (Number.isFinite(x.duration) ? x.duration : 0), 0),
 );
 const motionCount = computed(() => scenes.value.filter((s) => s.motion).length);
-const textCount = computed(() =>
-  scenes.value.filter((s) =>
-    ["text_card", "title", "hero_title", "quote", "subtitle", "lower_third"].includes(s.kind),
-  ).length,
-);
+/** 文字类分镜（含后端约定的纯文字卡 "text"） */
+const TEXT_KINDS = ["text_card", "text", "title", "hero_title", "quote", "subtitle", "lower_third"];
+function isTextKind(kind: string) {
+  return TEXT_KINDS.includes(kind);
+}
+const textCount = computed(() => scenes.value.filter((s) => isTextKind(s.kind)).length);
 
 const depsRows = computed(() => {
   const d = deps.value;
@@ -72,6 +73,7 @@ function say(kind: "info" | "ok" | "warn" | "err", msg: string) {
 }
 
 const KIND_CN: Record<string, string> = {
+  text: "文字卡",
   text_card: "文字卡",
   title: "标题",
   hero_title: "大标题",
@@ -202,10 +204,21 @@ async function render() {
   say("info", "正在调用外部 hyperframes CLI 渲染（可能几分钟）…");
   const started = performance.now();
   try {
+    // 分镜一并送过去：工程目录里没有 index.html 时后端先按分镜生成合成工程，
+    // 已有工程不动。这样「出分镜 → 点渲染」就能直接出片。
     renderResult.value = await videoApi.videoRender({
       workspace: workspace.value.trim(),
       output: output.value.trim(),
       noBrowserGpu: true,
+      scenes: scenes.value.map((s) => ({
+        kind: s.kind,
+        intent: s.intent,
+        motion: s.motion,
+        duration: s.duration,
+        say: s.say,
+      })),
+      project: handoff.value?.project ?? "",
+      title: handoff.value?.title ?? planPath.value.split(/[\\/]/).pop() ?? "",
     });
     const r = renderResult.value;
     if (r.ok) {
@@ -303,7 +316,7 @@ onMounted(async () => {
             <div class="shot-idx">{{ String(i + 1).padStart(2, "0") }}</div>
             <div class="shot-main">
               <div class="shot-line">
-                <span class="kind" :class="{ text: ['text_card', 'title', 'hero_title', 'quote', 'subtitle', 'lower_third'].includes(s.kind) }">
+                <span class="kind" :class="{ text: isTextKind(s.kind) }">
                   {{ kindCn(s.kind) }}
                 </span>
                 <span class="dur">{{ fmtSeconds(s.duration) }}</span>
@@ -335,7 +348,7 @@ onMounted(async () => {
             v-for="(s, i) in scenes"
             :key="i"
             class="seg"
-            :class="{ moving: s.motion, text: ['text_card', 'title', 'hero_title', 'quote', 'subtitle', 'lower_third'].includes(s.kind) }"
+            :class="{ moving: s.motion, text: isTextKind(s.kind) }"
             :style="{ flexGrow: Math.max(s.duration || 0.5, 0.5) }"
             :title="`镜 ${i + 1} · ${kindCn(s.kind)} · ${fmtSeconds(s.duration)}`"
           />

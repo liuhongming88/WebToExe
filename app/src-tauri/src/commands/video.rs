@@ -592,6 +592,11 @@ pub struct RenderRequest {
     pub no_browser_gpu: Option<bool>,
     /// 显式指定 hyperframes 可执行路径（空=自动探测）
     pub cli: Option<String>,
+    /// 分镜：给了就在「目录里没有 index.html」时先自动生成合成工程再渲染。
+    /// 已有工程时一律不动它（别人手搭的工程不能被悄悄覆盖）。
+    pub scenes: Option<Vec<Scene>>,
+    pub project: Option<String>,
+    pub title: Option<String>,
 }
 
 /// 宽高 → hyperframes 的分辨率预设。0.9.7 只认 `--resolution` 预设名，
@@ -707,6 +712,52 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
             elapsed_seconds: 0.0,
         });
     }
+
+    // 目录里没有 index.html 时，用分镜现场造一个合成工程（渲染器只认 index.html）。
+    // 已有工程一律不碰——别人手搭的工程不能被悄悄覆盖。
+    let index = workspace.join("index.html");
+    let mut built_note = String::new();
+    if !index.is_file() {
+        match req.scenes.as_ref() {
+            Some(scenes) if !scenes.is_empty() => {
+                let br = build_project(&BuildRequest {
+                    scenes: scenes.clone(),
+                    project: req.project.clone().unwrap_or_default(),
+                    title: req.title.clone().unwrap_or_default(),
+                    dir: workspace.display().to_string(),
+                    width: req.width,
+                    height: req.height,
+                });
+                if !br.ok {
+                    return Ok(RenderResult {
+                        ok: false,
+                        output: req.output.clone(),
+                        probe: None,
+                        error: format!("按分镜生成合成工程失败：{}", br.error),
+                        log_tail: String::new(),
+                        elapsed_seconds: started.elapsed().as_secs_f64(),
+                    });
+                }
+                built_note = format!(
+                    "（工程目录里没有 index.html，已按 {} 镜分镜生成合成工程，总时长 {:.1} 秒）\n",
+                    br.scenes, br.total_duration
+                );
+            }
+            _ => {
+                return Ok(RenderResult {
+                    ok: false,
+                    output: req.output.clone(),
+                    probe: None,
+                    error: format!(
+                        "工程目录里没有 index.html，也没传分镜：{}",
+                        workspace.display()
+                    ),
+                    log_tail: String::new(),
+                    elapsed_seconds: started.elapsed().as_secs_f64(),
+                });
+            }
+        }
+    }
     let cli = req
         .cli
         .clone()
@@ -807,6 +858,12 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
         let lines: Vec<&str> = joined.lines().filter(|l| !l.trim().is_empty()).collect();
         let from = lines.len().saturating_sub(12);
         lines[from..].join("\n")
+    };
+    // 自动建工程这件事要让人看得见（否则用户不知道画面是哪来的）
+    let tail = if built_note.is_empty() {
+        tail
+    } else {
+        format!("{built_note}{tail}")
     };
     if !ok_proc || !output.is_file() {
         return Ok(RenderResult {
@@ -950,6 +1007,373 @@ pub async fn video_handoff_pending() -> Result<bool, AppError> {
     Ok(handoff_path().map(|p| p.is_file()).unwrap_or(false))
 }
 
+// ---------------------------------------------------------------------------
+// 分镜 → hyperframes 合成工程
+// ---------------------------------------------------------------------------
+//
+// 渲染器只认 `index.html` 里的合成：`#root[data-composition-id][data-duration]`
+// 里面挂若干 `.clip[data-start][data-duration][data-track-index]`，时间轴注册在
+// `window.__timelines["main"]`（已实测：clip 的时间窗由 data-start/data-duration
+// 自动显隐，不需要自己写显示/隐藏逻辑）。
+//
+// 这一层把 scene_plan 变成这样一份工程，让「文影工坊出分镜 → 平台渲染出片」
+// 中间不再需要人手工搭工程。生成物带 BUILD_MARK，覆盖别人写的工程会先备份。
+
+const BUILD_MARK: &str = "<!-- webtoexe-generated -->";
+const BUILD_FPS: u32 = 30;
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BuildRequest {
+    pub scenes: Vec<Scene>,
+    pub project: String,
+    pub title: String,
+    /// 工程目录（不存在自动创建）
+    pub dir: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildResult {
+    pub ok: bool,
+    pub dir: String,
+    pub index_html: String,
+    pub total_duration: f64,
+    pub scenes: usize,
+    /// 目录里原有 index.html 不是本平台生成的，已改名备份
+    pub replaced_existing: bool,
+    pub error: String,
+}
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn is_text_kind(kind: &str) -> bool {
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "text" | "text_card" | "title" | "caption"
+    )
+}
+
+fn kind_cn_short(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "video" | "live" | "footage" | "实拍" => "实拍",
+        "image" | "still" | "photo" | "静帧" => "静帧",
+        "text" | "text_card" | "title" | "caption" => "文字卡",
+        "chart" | "diagram" | "stat_card" => "图表",
+        _ => "镜头",
+    }
+}
+
+/// 色调：冷蓝与暖橙交替（电影调子），文字卡不走渐变。
+fn shot_hue(i: usize, kind: &str) -> u32 {
+    if is_text_kind(kind) {
+        return 0;
+    }
+    const CYCLE: [u32; 6] = [212, 24, 200, 8, 222, 30];
+    CYCLE[i % CYCLE.len()]
+}
+
+/// 有效时长：分镜写成 0 / 负数 / 空串时给 3 秒兜底，避免整片时长为 0。
+fn shot_duration(s: &Scene) -> f64 {
+    if s.duration.is_finite() && s.duration > 0.05 {
+        // 单镜最短 0.5 秒（否则 tween 与帧对齐都不成立）
+        s.duration.max(0.5)
+    } else {
+        3.0
+    }
+}
+
+const BUILD_CSS: &str = r#"
+      :root { --u: 1px; }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: __W__px; height: __H__px; overflow: hidden; background: #000; }
+      #root {
+        position: relative; width: 100%; height: 100%; background: #000;
+        font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Source Han Sans SC", sans-serif;
+      }
+      .clip { position: absolute; inset: 0; overflow: hidden; }
+      .bg {
+        position: absolute; inset: -8%; transform-origin: 50% 50%;
+        background: radial-gradient(115% 85% at 58% 34%,
+          hsl(var(--hue) 30% 17%) 0%, hsl(var(--hue) 38% 8%) 52%, #04060a 100%);
+      }
+      .vig {
+        position: absolute; inset: 0;
+        box-shadow: inset 0 0 calc(var(--u) * 260) calc(var(--u) * 110) rgba(0, 0, 0, .86);
+      }
+      .stage {
+        position: absolute; inset: 0; display: flex; flex-direction: column;
+        justify-content: center; padding: 0 calc(var(--u) * 140); transform-origin: 52% 58%;
+      }
+      .tag {
+        position: absolute; top: calc(var(--u) * 70); left: calc(var(--u) * 140);
+        font-size: calc(var(--u) * 28); letter-spacing: .32em; color: rgba(255, 255, 255, .46);
+      }
+      .tag b { color: rgba(255, 255, 255, .86); font-weight: 600; letter-spacing: .1em; }
+      .intent {
+        font-size: calc(var(--u) * 74); line-height: 1.3; font-weight: 600; color: #f3ece0;
+        max-width: calc(var(--u) * 1320);
+        text-shadow: 0 calc(var(--u) * 6) calc(var(--u) * 44) rgba(0, 0, 0, .72);
+      }
+      .capwrap {
+        position: absolute; left: 0; right: 0; bottom: calc(var(--u) * 92);
+        display: flex; justify-content: center;
+      }
+      .cap {
+        max-width: calc(var(--u) * 1480);
+        padding: calc(var(--u) * 16) calc(var(--u) * 34);
+        border-radius: calc(var(--u) * 8);
+        background: rgba(4, 6, 10, .62);
+        border-left: calc(var(--u) * 4) solid hsl(var(--hue) 60% 55%);
+        color: #fff; font-size: calc(var(--u) * 38); line-height: 1.5;
+      }
+      .card-clip { background: #050608; display: flex; align-items: center; justify-content: center; }
+      .cardtext {
+        font-size: calc(var(--u) * 92); line-height: 1.36; font-weight: 700; color: #f6f1e8;
+        text-align: center; padding: 0 calc(var(--u) * 180); letter-spacing: .02em;
+      }
+"#;
+
+const BUILD_TPL: &str = r#"<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=__W__, height=__H__" />
+__MARK__
+    <title>__TITLE__</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>__CSS__</style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="__DUR__"
+      data-width="__W__"
+      data-height="__H__"
+    >
+__BODY__
+    </div>
+    <script>
+      const __u = Math.min(window.innerWidth / __W__, window.innerHeight / __H__);
+      document.documentElement.style.setProperty("--u", __u + "px");
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = tl;
+__JS__
+      tl.seek(0);
+    </script>
+  </body>
+</html>
+"#;
+
+const HYPERFRAMES_JSON: &str = r#"{
+  "$schema": "https://hyperframes.heygen.com/schema/hyperframes.json",
+  "registry": "https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry",
+  "paths": {
+    "blocks": "compositions",
+    "components": "compositions/components",
+    "assets": "assets"
+  },
+  "media": {
+    "autoProxy": true
+  }
+}
+"#;
+
+/// 纯函数：分镜 → 合成 HTML（便于单测，不碰盘）。
+fn build_html(scenes: &[Scene], title: &str, w: u32, h: u32, fps: u32) -> (String, f64) {
+    let _ = fps; // 帧率写在工程外部（render 的 --fps），合成本身只关心秒
+    let mut body = String::new();
+    let mut js = String::new();
+    let mut cursor = 0.0f64;
+
+    for (i, s) in scenes.iter().enumerate() {
+        let dur = shot_duration(s);
+        let start = cursor;
+        cursor += dur;
+        let nn = format!("{:02}", i + 1);
+
+        if is_text_kind(&s.kind) {
+            let text = if !s.say.trim().is_empty() {
+                s.say.trim()
+            } else {
+                s.intent.trim()
+            };
+            body.push_str(&format!(
+                "      <div class=\"clip card-clip\" id=\"c{i}\" data-start=\"{start:.3}\" \
+data-duration=\"{dur:.3}\" data-track-index=\"0\">\n        \
+<div class=\"cardtext\" id=\"ct{i}\">{text}</div>\n      </div>\n",
+                text = esc_html(text)
+            ));
+            js.push_str(&format!(
+                "      tl.fromTo(\"#ct{i}\", {{ opacity: 0, scale: 0.96 }}, \
+{{ opacity: 1, scale: 1, duration: 0.6, ease: \"power3.out\" }}, {start:.3});\n"
+            ));
+            continue;
+        }
+
+        let hue = shot_hue(i, &s.kind);
+        let intent = if s.intent.trim().is_empty() {
+            s.say.trim()
+        } else {
+            s.intent.trim()
+        };
+        let cap = if s.say.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n        <div class=\"capwrap\"><div class=\"cap\" id=\"cap{i}\">\
+{}</div></div>",
+                esc_html(s.say.trim())
+            )
+        };
+
+        body.push_str(&format!(
+            "      <div class=\"clip\" id=\"c{i}\" data-start=\"{start:.3}\" \
+data-duration=\"{dur:.3}\" data-track-index=\"0\" style=\"--hue:{hue}\">\n        \
+<div class=\"bg\" id=\"bg{i}\"></div><div class=\"vig\"></div>\n        \
+<div class=\"stage\" id=\"st{i}\">\n          \
+<div class=\"tag\"><b>{nn}</b> · {kcn}</div>\n          \
+<div class=\"intent\">{intent}</div>\n        </div>{cap}\n      </div>\n",
+            kcn = kind_cn_short(&s.kind),
+            intent = esc_html(intent)
+        ));
+
+        // 背景缓慢推近：让每一镜在时间窗内真的有位移（不是一张静止图）
+        js.push_str(&format!(
+            "      tl.fromTo(\"#bg{i}\", {{ scale: 1.10 }}, \
+{{ scale: 1.0, duration: {dur:.3}, ease: \"none\" }}, {start:.3});\n\
+      tl.fromTo(\"#st{i}\", {{ opacity: 0, y: 26 }}, \
+{{ opacity: 1, y: 0, duration: 0.45, ease: \"power2.out\" }}, {start:.3});\n"
+        ));
+        // 运动镜再加一层推轨位移，运镜意图在画面上看得出来
+        if s.motion {
+            js.push_str(&format!(
+                "      tl.fromTo(\"#st{i}\", {{ x: 0, y: 0 }}, \
+{{ x: -46, y: -16, duration: {dur:.3}, ease: \"none\" }}, {start:.3});\n"
+            ));
+        }
+        if !cap.is_empty() {
+            js.push_str(&format!(
+                "      tl.fromTo(\"#cap{i}\", {{ opacity: 0, y: 16 }}, \
+{{ opacity: 1, y: 0, duration: 0.4, ease: \"power2.out\" }}, {:.3});\n",
+                start + 0.15
+            ));
+        }
+    }
+
+    // 空分镜：给一个占位合成，避免生成一个 0 秒工程让渲染器报错
+    if scenes.is_empty() {
+        body.push_str(
+            "      <div class=\"clip card-clip\" id=\"c0\" data-start=\"0\" data-duration=\"3\" \
+data-track-index=\"0\">\n        <div class=\"cardtext\">（还没有分镜）</div>\n      </div>\n",
+        );
+        cursor = 3.0;
+    }
+
+    let html = BUILD_TPL
+        .replace("__MARK__", BUILD_MARK)
+        .replace("__CSS__", BUILD_CSS)
+        .replace("__TITLE__", &esc_html(title))
+        .replace("__BODY__", &body)
+        .replace("__JS__", &js)
+        .replace("__DUR__", &format!("{cursor:.3}"))
+        .replace("__W__", &w.to_string())
+        .replace("__H__", &h.to_string());
+
+    (html, cursor)
+}
+
+/// 同步落盘：生成 index.html（+ hyperframes.json）。覆盖非本平台工程前先备份。
+pub fn build_project(req: &BuildRequest) -> BuildResult {
+    let dir = PathBuf::from(req.dir.trim());
+    let index = dir.join("index.html");
+    let mut replaced = false;
+
+    if req.dir.trim().is_empty() {
+        return BuildResult {
+            ok: false,
+            dir: String::new(),
+            index_html: String::new(),
+            total_duration: 0.0,
+            scenes: 0,
+            replaced_existing: false,
+            error: "没给工程目录".into(),
+        };
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return BuildResult {
+            ok: false,
+            dir: dir.display().to_string(),
+            index_html: String::new(),
+            total_duration: 0.0,
+            scenes: 0,
+            replaced_existing: false,
+            error: format!("建目录失败：{e}"),
+        };
+    }
+
+    // 别人写的工程不覆盖，改名留档
+    if index.is_file() {
+        let existing = std::fs::read_to_string(&index).unwrap_or_default();
+        if !existing.contains(BUILD_MARK) {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let bak = dir.join(format!("index.html.bak.{stamp}"));
+            let _ = std::fs::rename(&index, &bak);
+            replaced = true;
+        }
+    }
+
+    let w = req.width.unwrap_or(1920);
+    let h = req.height.unwrap_or(1080);
+    let (html, total) = build_html(&req.scenes, &req.title, w, h, BUILD_FPS);
+
+    if let Err(e) = std::fs::write(&index, html) {
+        return BuildResult {
+            ok: false,
+            dir: dir.display().to_string(),
+            index_html: index.display().to_string(),
+            total_duration: total,
+            scenes: req.scenes.len(),
+            replaced_existing: replaced,
+            error: format!("写 index.html 失败：{e}"),
+        };
+    }
+    let hf = dir.join("hyperframes.json");
+    if !hf.is_file() {
+        let _ = std::fs::write(&hf, HYPERFRAMES_JSON);
+    }
+
+    BuildResult {
+        ok: true,
+        dir: dir.display().to_string(),
+        index_html: index.display().to_string(),
+        total_duration: total,
+        scenes: req.scenes.len(),
+        replaced_existing: replaced,
+        error: String::new(),
+    }
+}
+
+/// video_build_project(scenes, dir, title) —— 把分镜变成可渲染的工程。
+#[tauri::command]
+pub async fn video_build_project(req: BuildRequest) -> Result<BuildResult, AppError> {
+    Ok(build_project(&req))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,5 +1502,75 @@ mod tests {
         assert_eq!(got.scene_plan, h.scene_plan);
         assert_eq!(got.project, h.project);
         assert!(take_handoff().is_none(), "取过一次就该消失，否则会重复跳板块");
+    }
+
+    /// 合成工程：时间窗必须首尾相接、总时长等于各镜之和。
+    #[test]
+    fn build_html_tiles_time_windows() {
+        let scenes = vec![
+            scene("video", "开场", true, "旁白一"),
+            scene("image", "中段", false, "旁白二"),
+            scene("text_card", "落标题", false, "三年前的雨夜"),
+        ];
+        let (html, total) = build_html(&scenes, "第12章", 1920, 1080, BUILD_FPS);
+        assert!((total - 9.0).abs() < 1e-6, "三镜各 3 秒应合计 9，实际 {total}");
+        // 每镜一条 clip，start 依次是 0 / 3 / 6
+        assert!(html.contains("data-start=\"0.000\" data-duration=\"3.000\""));
+        assert!(html.contains("data-start=\"3.000\" data-duration=\"3.000\""));
+        assert!(html.contains("data-start=\"6.000\" data-duration=\"3.000\""));
+        assert!(html.contains("data-composition-id=\"main\""));
+        assert!(html.contains("data-duration=\"9.000\""));
+        // 时间轴注册名必须与合成 id 一致，否则 hyperframes 不驱动动画
+        assert!(html.contains("window.__timelines[\"main\"] = tl"));
+        assert!(html.contains(BUILD_MARK), "生成物必须带标记，否则下次会误备份");
+    }
+
+    /// 文字卡走独立布局，不该带背景渐变（否则一排卡看着像幻灯）。
+    #[test]
+    fn text_card_uses_card_layout() {
+        let (html, _) = build_html(&[scene("text_card", "落标题", false, "雨夜")], "t", 1920, 1080, 30);
+        assert!(html.contains("card-clip"));
+        assert!(!html.contains("--hue:0"), "文字卡不该输出渐变色调");
+        assert!(html.contains("雨夜"));
+    }
+
+    /// 运动镜要额外一条推轨位移；非运动镜不能有。
+    #[test]
+    fn motion_scene_gets_extra_tween() {
+        let moving = scene("video", "推进", true, "旁白");
+        let still = scene("video", "推进", false, "旁白");
+        let (h1, _) = build_html(&[moving], "t", 1920, 1080, 30);
+        let (h2, _) = build_html(&[still], "t", 1920, 1080, 30);
+        assert!(h1.contains("x: -46, y: -16"));
+        assert!(!h2.contains("x: -46, y: -16"));
+    }
+
+    /// 分镜文案里的尖括号/引号在写进 HTML 前必须转义，否则工程直接坏掉。
+    #[test]
+    fn html_escapes_scene_text() {
+        let mut s = scene("video", "<script>alert(1)</script>", false, "他说：\"走\" & <完>");
+        s.say = "他说：\"走\" & <完>".into();
+        let (html, _) = build_html(&[s], "t", 1920, 1080, 30);
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("&amp; &lt;完&gt;"));
+    }
+
+    /// 空分镜也要给一个能渲染的占位合成，不能生成 0 秒工程。
+    #[test]
+    fn empty_plan_still_builds_renderable_project() {
+        let (html, total) = build_html(&[], "t", 1920, 1080, 30);
+        assert!(total >= 3.0);
+        assert!(html.contains("还没有分镜"));
+        assert!(html.contains("data-duration=\"3.000\""));
+    }
+
+    /// 时长写成 0 / 负数时兜底 3 秒，避免整片时长塌成 0。
+    #[test]
+    fn zero_duration_falls_back() {
+        let mut s = scene("video", "x", false, "y");
+        s.duration = 0.0;
+        let (_, total) = build_html(&[s], "t", 1920, 1080, 30);
+        assert!((total - 3.0).abs() < 1e-6);
     }
 }
