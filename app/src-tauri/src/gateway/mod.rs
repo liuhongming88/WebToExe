@@ -24,6 +24,7 @@ pub mod remote_access;
 pub mod router;
 pub mod toolprobe;
 pub mod upstream;
+pub mod video_api;
 pub mod ws;
 
 use router::{build_router, GatewayState};
