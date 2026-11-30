@@ -421,6 +421,9 @@ pub struct WriteTextResult {
     /// 命门文件被覆盖时的备份路径（`<file>.bak`）；普通写入为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
+    /// 落盘后该文件的 sha256（前端据此更新手上的版本，连续写同一文件无需重读）
+    #[serde(default)]
+    pub sha: String,
 }
 
 /// 知识通道专用：在项目根内写任意文本文件（SKILL.md / chapters / 索引三件套）。
@@ -433,6 +436,9 @@ pub async fn write_text_file(
     append: Option<bool>,
     // A 级命门守卫：本轮已 read_file 过的相对路径；None = 老调用方不启用
     read_paths: Option<Vec<String>>,
+    // 并发写保护（CAS）：调用方读到的 sha256；None = 老调用方不校验。
+    // 追加模式（append=true）不做 CAS——追加不改前文，不会冲掉别人的改动。
+    expect_sha: Option<String>,
 ) -> Result<WriteTextResult, AppError> {
     use std::io::Write;
     let root_path = crate::security::validate_project_root(&root)?;
@@ -477,6 +483,13 @@ pub async fn write_text_file(
             .map_err(|e| AppError::new("BOOK_WRITE", format!("创建目录失败：{e}")))?;
     }
     let append = append.unwrap_or(false);
+    // CAS：整份覆盖前比对「我读到的版本」与磁盘现状，过期就拒绝（追加模式放行）
+    let sha_before = if append {
+        None
+    } else {
+        super::revision::check(&target, &rel, expect_sha.as_deref())?;
+        super::revision::sha_of_file(&target)
+    };
     let mut f = fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -486,11 +499,15 @@ pub async fn write_text_file(
         .map_err(|e| AppError::new("BOOK_WRITE", format!("打开文件失败：{e}")))?;
     f.write_all(content.as_bytes())
         .map_err(|e| AppError::new("BOOK_WRITE", format!("写入失败：{e}")))?;
+    if !append {
+        super::revision::log_write(&root_path, "write_text", &rel, &sha_before, &target);
+    }
     Ok(WriteTextResult {
         path: target.to_string_lossy().into_owned(),
         bytes: content.len(),
         created: !existed,
         backup,
+        sha: super::revision::sha_of_file(&target).unwrap_or_default(),
     })
 }
 

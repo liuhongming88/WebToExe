@@ -5,12 +5,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   changeSummary,
+  expectShaFor,
   guardedReadPaths,
+  guardedReadShas,
   guardWarning,
   hasRead,
   isGuardFile,
   noteChange,
   noteRead,
+  noteWriteSha,
   normalizeRel,
   peekChanges,
   resetWriteGuard,
@@ -76,5 +79,42 @@ describe("命门写入守卫 · 前端半边", () => {
   it("路径归一化：去 ./、反斜杠转正、去首尾斜杠", () => {
     expect(normalizeRel(".\\src\\main.cpp")).toBe("src/main.cpp");
     expect(normalizeRel("/src/main.cpp/")).toBe("src/main.cpp");
+  });
+});
+
+// 并发写保护（revision / CAS）的前端半边：把「读到的版本」记成指纹，写回时传给后端比对。
+// 落盘层的拒绝逻辑在 Rust（revision.rs + write_code 单测覆盖），这里锁指纹记账口径。
+describe("并发写保护 · 指纹记账（CAS）", () => {
+  beforeEach(() => resetWriteGuard());
+
+  it("read_file 带 sha 才记指纹；不同写法的同一路径归一化后只留一条", () => {
+    noteRead("src/stats.ts", "AABBCC");
+    noteRead(".\\src\\stats.ts", "aabbcc");
+    expect(expectShaFor("src/stats.ts")).toBe("aabbcc");
+    expect(expectShaFor(".\\src\\stats.ts")).toBe("aabbcc");
+    expect(guardedReadShas()).toEqual([{ path: "src/stats.ts", sha: "aabbcc" }]);
+  });
+
+  it("没有 sha 的读取不产生指纹（宁可不校验，也不拿旧指纹误拦）", () => {
+    noteRead("src/a.ts", "112233");
+    noteRead("src/a.ts"); // 后端没回传 sha
+    expect(expectShaFor("src/a.ts")).toBeUndefined();
+    expect(hasRead("src/a.ts")).toBe(true); // 命门守卫的「读过」语义不受影响
+  });
+
+  it("写入成功后用新 sha 覆盖指纹：连续改同一文件不必重读", () => {
+    noteRead("src/a.ts", "old111");
+    noteWriteSha("src/a.ts", "new222");
+    expect(expectShaFor("src/a.ts")).toBe("new222");
+    // 后端没回传 sha → 清掉，避免拿过期指纹拦自己
+    noteWriteSha("src/a.ts", "");
+    expect(expectShaFor("src/a.ts")).toBeUndefined();
+  });
+
+  it("reset 清空指纹（新一轮任务不继承上一轮的版本认知）", () => {
+    noteRead("src/a.ts", "abc");
+    expect(guardedReadShas().length).toBe(1);
+    resetWriteGuard();
+    expect(guardedReadShas()).toEqual([]);
   });
 });

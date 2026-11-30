@@ -32,11 +32,14 @@ import { auditRedundancy } from "../utils/antiRedundancy";
 import { formatScanReport, scanSources } from "../utils/securityScan";
 // A 级命门写入守卫 + B 级变更台账（前端记账，落盘层裁决在 Rust）
 import {
+  expectShaFor,
   guardWarning,
   guardedReadPaths,
+  guardedReadShas,
   isGuardFile,
   noteChange,
   noteRead,
+  noteWriteSha,
 } from "./writeGuard";
 
 export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolError";
@@ -637,8 +640,8 @@ register(
           `文件未找到或不可读：${raw}。请确认绝对路径存在；目录内只读单个文件时不要带通配符。`,
         );
       }
-      noteRead(file.path);
-      return { path: raw, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
+      noteRead(file.path, file.sha);
+      return { path: raw, code: file.code, bytes: file.bytes, truncated: bundle.truncated, sha: file.sha };
     }
     const root = needRoot(ctx);
     const bundle = await api.readProjectFiles(root, [raw]);
@@ -649,9 +652,16 @@ register(
           `请确认路径是相对项目根的路径；若目标在其它目录，先 open_project 切换项目根，或切到「完全允许」后传绝对路径。`,
       );
     }
-    // A 级守卫记账：本轮确实读过它，后续覆盖命门文件才会被放行
-    noteRead(file.path);
-    return { path: file.path, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
+    // A 级守卫记账：本轮确实读过它，后续覆盖命门文件才会被放行；
+    // 同时记下这份内容的 sha256，写回时作为 CAS 期望值（别人先改了会被拒绝）
+    noteRead(file.path, file.sha);
+    return {
+      path: file.path,
+      code: file.code,
+      bytes: file.bytes,
+      truncated: bundle.truncated,
+      sha: file.sha,
+    };
   },
 );
 
@@ -775,7 +785,7 @@ register(
     if (patchText.trim()) {
       const relPath =
         typeof args.path === "string" && args.path.trim() ? args.path.trim() : entryRelPath(ctx);
-      const r = await api.applySearchReplace(root, relPath, patchText);
+      const r = await api.applySearchReplace(root, relPath, patchText, undefined, expectShaFor(relPath));
       if (!r.ok) {
         const f = r.failures[0];
         // 结构化抛回：Agent 循环会当作一次工具失败并打回 AI 重写补丁
@@ -796,12 +806,19 @@ register(
         applied: r.applied,
         ok: true,
         newCode: r.newCode,
-      };
-    }
+      };    }
     const code = typeof args.code === "string" ? args.code : "";
     if (code.trim().length < 20) throw Object.assign(new Error("code 太短，疑似片段"), { code: "BAD_ARGS" });
-    const r = await api.writeCode(root, code, ctx.language, undefined, guardedReadPaths());
+    const r = await api.writeCode(
+      root,
+      code,
+      ctx.language,
+      undefined,
+      guardedReadPaths(),
+      guardedReadShas(),
+    );
     recordWrites(r.files?.map((f) => f.path) ?? [r.entryPath], "overwrite", r.backup);
+    for (const f of r.files ?? []) noteWriteSha(f.path, f.sha);
     return { entryPath: r.entryPath, mode: "full", files: r.files, fixes: r.fixes ?? [] };
   },
 );
@@ -910,7 +927,16 @@ register(
       path = "src/index.html";
       normalized = `已按平台约定落到 ${path}（构建器只认 src/index.html）`;
     }
-    const r = await api.writeTextFile(root, path, str(args, "content"), append, guardedReadPaths());
+    // CAS：这个文件我读到的是哪个版本（append 模式后端不校验，追加不会冲掉别人改动）
+    const r = await api.writeTextFile(
+      root,
+      path,
+      str(args, "content"),
+      append,
+      guardedReadPaths(),
+      append ? undefined : expectShaFor(path),
+    );
+    noteWriteSha(path, r.sha);
     noteChange(path, r.created ? "create" : append ? "append" : "overwrite", r.backup);
     // 命门文件被覆盖：终端红字警告（模型侧同时收到结构化 guard 字段）
     const warn = isGuardFile(path) && !r.created ? guardWarning(path, r.backup) : null;
@@ -946,8 +972,16 @@ register(
       typeof args.language === "string" && args.language
         ? (args.language as "cpp" | "python" | "html")
         : ctx.language;
-    const r = await api.writeCode(root, code, lang, undefined, guardedReadPaths());
+    const r = await api.writeCode(
+      root,
+      code,
+      lang,
+      undefined,
+      guardedReadPaths(),
+      guardedReadShas(),
+    );
     recordWrites(r.files?.map((f) => f.path) ?? [r.entryPath], "overwrite", r.backup);
+    for (const f of r.files ?? []) noteWriteSha(f.path, f.sha);
     const guarded = isGuardFile(r.entryPath) ? guardWarning(r.entryPath, r.backup) : null;
     return {
       entryPath: r.entryPath,
@@ -3009,6 +3043,7 @@ export async function executeTool(
       "PATCH_MISMATCH",
       "TOOL_DENIED",
       "STALE_REF", // V8.3 眼手：ref 过期，模型须重新 desktop_snapshot
+      "STALE_WRITE", // 并发写保护：手上版本已过期，模型须重新 read_file 再改
     ];
     const code = valid.includes(raw as ToolErrorCode) ? (raw as ToolErrorCode) : "EXEC_FAILED";
     // 保留结构化上下文（文件 / 行号 / 修复建议）：这是模型「定点修复」的唯一依据

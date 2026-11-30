@@ -723,6 +723,10 @@ pub async fn apply_search_replace(
     path: String,
     patch_text: String,
     backup: Option<bool>,
+    // 并发写保护（CAS）：调用方读到的 sha256；None = 老调用方不校验。
+    // 补丁命中率很高时（SEARCH 片段在旧版本里仍能匹配），仅靠 SEARCH 兜不住并行覆盖，
+    // 所以落盘前再比一次内容指纹。
+    expect_sha: Option<String>,
 ) -> Result<ApplyPatchResult, AppError> {
     let root_path = security::validate_project_root(&root)?;
     let target = security::normalize_inside(&root_path, &path)?;
@@ -732,6 +736,12 @@ pub async fn apply_search_replace(
             &format!("目标文件不存在：{path}"),
         ));
     }
+    let rel = path.replace('\\', "/");
+    let sha_before = super::revision::guard_write(
+        &target,
+        &rel,
+        &expect_sha.map(|sha| vec![super::revision::PathSha { path: rel.clone(), sha }]),
+    )?;
     let original = tokio::fs::read_to_string(&target)
         .await
         .map_err(|e| AppError::internal().with_detail(format!("读取失败：{e}")))?;
@@ -747,6 +757,7 @@ pub async fn apply_search_replace(
         tokio::fs::write(&target, &result.new_code)
             .await
             .map_err(|e| AppError::internal().with_detail(format!("写入失败：{e}")))?;
+        super::revision::log_write(&root_path, "apply_patch", &rel, &sha_before, &target);
     }
     Ok(result)
 }

@@ -30,10 +30,12 @@ export const projectApi = {
     skipHtmlValidation?: boolean,
     /** A 级守卫：本轮 read_file 过的相对路径；传数组＝严格模式（覆盖命门文件前必须先读过） */
     readPaths?: string[],
+    /** 并发写保护（CAS）：读到的各文件 sha256；磁盘已变（别人先改了）→ 整笔拒绝写 */
+    expectShas?: Array<{ path: string; sha: string }>,
   ) =>
     invoke<{
       entryPath: string;
-      files: Array<{ path: string; bytes: number }>;
+      files: Array<{ path: string; bytes: number; sha?: string }>;
       backup: string | null;
       /** 写入目标是平台自身源码：前端改动热重载，Rust 改动需重启 */
       selfUpdate: boolean;
@@ -53,6 +55,7 @@ export const projectApi = {
       language: language ?? null,
       skipHtmlValidation: skipHtmlValidation ?? null,
       readPaths: readPaths ?? null,
+      expectShas: expectShas ?? null,
     }),
 /** 读取 <root>/src/ 下的全部源码（增量开发时作为上下文发给网页） */
   readProjectSources: (root: string) => invoke<SourceBundle>("read_project_sources", { root }),

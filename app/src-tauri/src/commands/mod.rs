@@ -39,6 +39,8 @@ pub mod plugin_probe;
 pub mod profile;
 pub mod prompt_mcp;
 pub mod remote_link;
+/// 写盘并发保护（revision / CAS）＋ 写入版本台账
+pub mod revision;
 pub mod scrapling_bridge;
 pub mod skill_translate;
 pub mod syntax_check;

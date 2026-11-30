@@ -262,14 +262,20 @@ export const miscApi = {
     append?: boolean,
     /** A 级守卫：本轮 read_file 过的相对路径；传数组＝严格模式 */
     readPaths?: string[],
+    /** 并发写保护（CAS）：读到的这个文件的 sha256；磁盘已变（别人先改了）→ 拒绝写入 */
+    expectSha?: string,
   ) =>
-    invoke<{ path: string; bytes: number; created: boolean; backup?: string }>("write_text_file", {
-      root,
-      path,
-      content,
-      append: append ?? null,
-      readPaths: readPaths ?? null,
-    }),
+    invoke<{ path: string; bytes: number; created: boolean; backup?: string; sha: string }>(
+      "write_text_file",
+      {
+        root,
+        path,
+        content,
+        append: append ?? null,
+        readPaths: readPaths ?? null,
+        expectSha: expectSha ?? null,
+      },
+    ),
 /** 第三层：副脑意图路由（强制 JSON 判断；副脑不可用回退本地关键词）
    * context：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」）。 */
   routeIntent: (requirement: string, context?: string) =>

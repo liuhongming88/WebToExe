@@ -529,6 +529,12 @@ export interface SourceFileInfo {
   path: string;
   code: string;
   bytes: number;
+  /**
+   * 磁盘原文 sha256（对完整文件算，不随 code 截断变化）。
+   * 写回时当 CAS 期望值传回后端：读到之后别人先改过 → 拒绝写入，不会静默覆盖。
+   * 老后端/读失败时为空串，等价于不校验。
+   */
+  sha?: string;
 }
 
 export interface SourceBundle {

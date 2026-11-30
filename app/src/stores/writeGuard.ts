@@ -41,6 +41,8 @@ export function isGuardFile(path: string): boolean {
 
 // 本轮已读集合 / 本轮变更台账（模块级，随任务重置）
 const readSet = new Set<string>();
+/** 已读内容的 sha256（path → sha）：写回时作为 CAS 期望值，别人先改过就会被后端拒绝 */
+const readSha = new Map<string, string>();
 interface ChangeRecord {
   path: string;
   kind: "create" | "overwrite" | "append";
@@ -51,13 +53,46 @@ let changes: ChangeRecord[] = [];
 /** 任务开始时清空（前端每次进新一轮任务都要调） */
 export function resetWriteGuard(): void {
   readSet.clear();
+  readSha.clear();
   changes = [];
 }
 
-/** read_file 成功读取后记账（同一轮内覆盖命门文件就靠这份清单放行） */
-export function noteRead(path: string): void {
+/**
+ * read_file 成功读取后记账。
+ * `sha` 是后端回传的磁盘原文 sha256：有则记下（写回时做 CAS 校验），
+ * 没有则清掉旧值——不知道手上这份是不是最新版本时，宁可不校验也不拿旧指纹误拦。
+ */
+export function noteRead(path: string, sha?: string): void {
   const rel = normalizeRel(path);
-  if (rel) readSet.add(rel);
+  if (!rel) return;
+  readSet.add(rel);
+  const s = (sha ?? "").trim().toLowerCase();
+  if (s) readSha.set(rel, s);
+  else readSha.delete(rel);
+}
+
+/** 本轮读到的 sha（透传给 Rust 做 CAS）；没有指纹的文件不出现 */
+export function guardedReadShas(): Array<{ path: string; sha: string }> {
+  return Array.from(readSha.entries()).map(([path, sha]) => ({ path, sha }));
+}
+
+/** 取某个文件的期望 sha（写回单文件时用） */
+export function expectShaFor(path: string): string | undefined {
+  return readSha.get(normalizeRel(path));
+}
+
+/**
+ * 写入成功后更新指纹：后端已回传新 sha，连续写同一文件不必重新 read_file。
+ * 回传为空（后端没算）则清掉，避免拿过期指纹去拦自己。
+ */
+export function noteWriteSha(path: string, sha?: string | null): void {
+  const rel = normalizeRel(path);
+  if (!rel) return;
+  const s = (sha ?? "").trim().toLowerCase();
+  if (s) readSha.set(rel, s);
+  else readSha.delete(rel);
+  // 写过的文件也算「本轮碰过」，命门守卫口径与原来一致
+  readSet.add(rel);
 }
 
 /** 本轮读了哪些文件（透传给 Rust `read_paths`） */

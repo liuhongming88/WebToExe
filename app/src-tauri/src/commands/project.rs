@@ -431,6 +431,9 @@ fn braces_unbalanced(code: &str) -> bool {
 pub struct WrittenFile {
     pub path: String,
     pub bytes: usize,
+    /// 落盘后该文件的 sha256（前端据此更新「我手上的版本」，连续写同一文件不必重读）
+    #[serde(default)]
+    pub sha: String,
 }
 
 /// Diff 增量结果：SEARCH/REPLACE 已在本地原文件上应用，前端据此做绿色高亮。
@@ -518,6 +521,9 @@ pub async fn write_code(
     // 覆盖 src/main.* / index.html / package.json / Cargo.toml 等命门文件前必须读过它，
     // 否则直接拒绝落盘；读过则强制 .bak + 打警告。
     read_paths: Option<Vec<String>>,
+    // 并发写保护（CAS）：调用方「读到的那些文件的 sha256」。None = 老调用方/测试，不校验；
+    // Some = 严格模式：落盘前比对磁盘当前 sha，不一致（别人先改了）直接拒绝写，返回 STALE_WRITE。
+    expect_shas: Option<Vec<crate::commands::revision::PathSha>>,
 ) -> Result<WriteCodeResult, AppError> {
     if code.trim().is_empty() {
         return Err(AppError::new("WRITE_CODE_INVALID", "代码为空，未写入"));
@@ -669,6 +675,8 @@ pub async fn write_code(
         snapshot_files(&root, &[rel.clone()])?;
         // A 级守卫：命门文件覆盖前必须 read_file 过（否则整笔拒绝）
         let guarded = guard_target(&rel, &target, &read_paths)?;
+        // CAS：读到的那份版本已过期（别人先改了）就拒绝写，绝不覆盖
+        let sha_before = crate::commands::revision::guard_write(&target, &rel, &expect_shas)?;
         let bak = target.with_extension(bak_ext);
         let _ = tokio::fs::copy(&target, &bak).await;
         let backup = bak.is_file().then(|| bak.to_string_lossy().to_string());
@@ -679,11 +687,13 @@ pub async fn write_code(
             .await
             .map_err(|e| AppError::new("DIFF_FAILED", "写入补丁结果失败").with_detail(e.to_string()))?;
         let bytes = body.len();
+        crate::commands::revision::log_write(&root, "apply_patch", &rel, &sha_before, &target);
         return Ok(WriteCodeResult {
             entry_path: target.to_string_lossy().to_string(),
             files: vec![WrittenFile {
                 path: target.to_string_lossy().to_string(),
                 bytes,
+                sha: crate::commands::revision::sha_of_file(&target).unwrap_or_default(),
             }],
             backup,
             self_update,
@@ -771,6 +781,8 @@ pub async fn write_code(
         snapshot_files(&root, &["src/index.html".to_string()])?;
         // A 级守卫：覆盖入口页面必须先 read_file 过
         let guarded = guard_target("src/index.html", &target, &read_paths)?;
+        // CAS：入口页面的读到版本已过期则拒绝写
+        let sha_before = crate::commands::revision::guard_write(&target, "src/index.html", &expect_shas)?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("html.bak");
@@ -787,11 +799,13 @@ pub async fn write_code(
             .map_err(|e| {
                 AppError::new("WRITE_CODE_FAILED", "写入 src/index.html 失败").with_detail(e.to_string())
             })?;
+        crate::commands::revision::log_write(&root, "write_file", "src/index.html", &sha_before, &target);
         return Ok(WriteCodeResult {
             entry_path: target.to_string_lossy().to_string(),
             files: vec![WrittenFile {
                 path: target.to_string_lossy().to_string(),
                 bytes: body.len(),
+                sha: String::new(),
             }],
             backup,
             self_update,
@@ -821,6 +835,8 @@ pub async fn write_code(
         snapshot_files(&root, &["src/main.py".to_string()])?;
         // A 级守卫：覆盖 Python 入口必须先 read_file 过
         let guarded = guard_target("src/main.py", &target, &read_paths)?;
+        // CAS：Python 入口的读到版本已过期则拒绝写
+        let sha_before = crate::commands::revision::guard_write(&target, "src/main.py", &expect_shas)?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("py.bak");
@@ -835,11 +851,13 @@ pub async fn write_code(
         tokio::fs::write(&target, &body)
             .await
             .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入 src/main.py 失败").with_detail(e.to_string()))?;
+        crate::commands::revision::log_write(&root, "write_file", "src/main.py", &sha_before, &target);
         return Ok(WriteCodeResult {
             entry_path: target.to_string_lossy().to_string(),
             files: vec![WrittenFile {
                 path: target.to_string_lossy().to_string(),
                 bytes: body.len(),
+                sha: String::new(),
             }],
             backup,
             self_update,
@@ -1068,6 +1086,8 @@ pub async fn write_code(
         }
         // A 级守卫：命门文件（入口源码）覆盖前必须 read_file 过，否则整笔拒绝
         let guarded = guard_target(rel_path, &target, &read_paths)?;
+        // CAS：这个文件在别人手里已经改过（读到版本过期）就整笔拒绝，不覆盖
+        let sha_before = crate::commands::revision::guard_write(&target, rel_path, &expect_shas)?;
         // 备份：入口文件（main.cpp 或需求点名的 snake.cpp）被覆盖写时先备份
         let is_entry_file = target
             .file_name()
@@ -1096,9 +1116,11 @@ pub async fn write_code(
         tokio::fs::write(&target, body)
             .await
             .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入文件失败").with_detail(e.to_string()))?;
+        crate::commands::revision::log_write(&root, "write_file", rel_path, &sha_before, &target);
         written.push(WrittenFile {
             path: target.to_string_lossy().to_string(),
             bytes: body.len(),
+            sha: crate::commands::revision::sha_of_file(&target).unwrap_or_default(),
         });
     }
 
@@ -3239,6 +3261,11 @@ pub struct SourceFile {
     pub path: String,
     pub code: String,
     pub bytes: usize,
+    /// 磁盘原文 sha256（对「完整文件」算，不受下面 code 截断影响）。
+    /// 前端把它当「我读到的那份版本」，写回时作为 expect_sha 传回来做 CAS 比对；
+    /// 拿不到（文件读失败）时为空串，等价于不做校验。
+    #[serde(default)]
+    pub sha: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -3350,6 +3377,7 @@ fn read_source_files(root: &Path) -> Vec<SourceFile> {
                 path,
                 bytes: code.len(),
                 code,
+                sha: String::new(),
             })
         })
         .collect();
@@ -3400,6 +3428,7 @@ fn read_all_source_files(root: &Path) -> Vec<SourceFile> {
             path: rel,
             bytes: code.len(),
             code,
+            sha: String::new(),
         });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -3446,6 +3475,7 @@ fn scan_all_source_files(root: &Path) -> Vec<SourceFile> {
             path: rel,
             bytes: code.len(),
             code,
+            sha: String::new(),
         });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -3789,6 +3819,7 @@ pub async fn read_project_sources_all(root: String) -> Result<SourceBundle, AppE
             path: rel,
             bytes: code.len(),
             code,
+            sha: String::new(),
         };
         // 1) 单文件 2MB 硬上限（防前端内存溢出）
         if sf.code.len() > MAX_FILE_READ_BYTES {
@@ -4096,6 +4127,10 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
             warnings.push(format!("文件不可读 {}", rel));
             continue;
         };
+        // 版本指纹：对磁盘完整原文算 sha256（截断发生在下面，不能拿截断后的算）
+        let sha = std::fs::read(&abs)
+            .map(|b| crate::commands::revision::sha_of_bytes(&b))
+            .unwrap_or_default();
         if code.len() > MAX_FILE_READ_BYTES {
             code = truncate_code(&code, MAX_FILE_READ_BYTES).0;
             truncated = true;
@@ -4108,7 +4143,7 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
             warnings.push(format!("文件 {} 超过上下文预算，已截断", rel));
         }
         total += code.len();
-        files.push(SourceFile { path: rel, bytes: code.len(), code });
+        files.push(SourceFile { path: rel, bytes: code.len(), code, sha });
     }
     Ok(SourceBundle {
         files,
@@ -4229,6 +4264,7 @@ pub async fn restore_code_history(root: String, id: String) -> Result<RestoreRes
         written.push(WrittenFile {
             path: target.to_string_lossy().to_string(),
             bytes: f.code.len(),
+            sha: crate::commands::revision::sha_of_file(&target).unwrap_or_default(),
         });
     }
 
@@ -4657,6 +4693,7 @@ int main() {
             Some("python".to_string()),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4710,6 +4747,7 @@ int add(int a, int b) { return a + b; }
             dir.to_string_lossy().to_string(),
             code,
             Some("cpp".to_string()),
+            None,
             None,
             None,
         )
@@ -4782,6 +4820,7 @@ int add(int a, int b) { return a + b; }
             dir.to_string_lossy().to_string(),
             code,
             Some("cpp".to_string()),
+            None,
             None,
             None,
         )
@@ -4920,6 +4959,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
             Some("html".to_string()),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4944,6 +4984,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
             dir.to_string_lossy().to_string(),
             html.to_string(),
             Some("cpp".to_string()),
+            None,
             None,
             None,
         )
@@ -4975,6 +5016,7 @@ int main() { return 0; }
             Some("html".to_string()),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4997,6 +5039,7 @@ int main() { return 0; }
             dir.to_string_lossy().to_string(),
             diff.to_string(),
             Some("python".to_string()),
+            None,
             None,
             None,
         )
@@ -5715,6 +5758,66 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         assert_eq!(out, code);
     }
 
+    // ---------- 并发写保护（revision / CAS）----------
+
+    /// 端到端：读到 v1、磁盘已变 v2 时 write_code 必须整笔拒绝（STALE_WRITE），
+    /// 磁盘保持 v2 原样；带正确 sha 时放行，并把这一笔记进 .wte/rev_log.jsonl。
+    #[tokio::test]
+    async fn write_code_rejects_stale_revision() {
+        let dir = std::env::temp_dir().join(format!("wte_cas_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let v1 = "// v1\nint main() { return 0; }\n";
+        std::fs::write(dir.join("src").join("main.cpp"), v1).unwrap();
+        let stale = crate::commands::revision::sha_of_file(&dir.join("src/main.cpp")).unwrap();
+
+        // 另一个会话把手上的改动写进去了
+        let v2 = "// v2 by other session\nint main() { return 2; }\n";
+        std::fs::write(dir.join("src").join("main.cpp"), v2).unwrap();
+
+        let expect = Some(vec![crate::commands::revision::PathSha {
+            path: "src/main.cpp".to_string(),
+            sha: stale,
+        }]);
+        let err = super::write_code(
+            dir.to_string_lossy().to_string(),
+            "// v3 from me\nint main() { return 3; }\n".to_string(),
+            None,
+            None,
+            None,
+            expect,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "STALE_WRITE", "{}", err.message);
+        // 盘上仍是别人的 v2，绝没被覆盖
+        assert_eq!(std::fs::read_to_string(dir.join("src/main.cpp")).unwrap(), v2);
+
+        // 重读拿到最新 sha 后再写 → 放行，并留台账
+        let fresh = crate::commands::revision::sha_of_file(&dir.join("src/main.cpp")).unwrap();
+        let ok = super::write_code(
+            dir.to_string_lossy().to_string(),
+            "// v3 from me\nint main() { return 3; }\n".to_string(),
+            None,
+            None,
+            None,
+            Some(vec![crate::commands::revision::PathSha {
+                path: "src/main.cpp".to_string(),
+                sha: fresh,
+            }]),
+        )
+        .await
+        .unwrap();
+        assert!(!ok.files[0].sha.is_empty(), "写入结果必须回传新 sha");
+        assert!(std::fs::read_to_string(dir.join("src/main.cpp"))
+            .unwrap()
+            .contains("v3 from me"));
+        let log = std::fs::read_to_string(dir.join(".wte/rev_log.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["path"], "src/main.cpp");
+        assert_eq!(last["tool"], "write_file");
+    }
+
     // ---------- Replit 式检查点快照 ----------
 
     /// 端到端：write_code 覆盖前自动快照 → rollback 后内容还原为快照前的版本，
@@ -5731,6 +5834,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         let r1 = super::write_code(
             dir.to_string_lossy().to_string(),
             "// round-1\n#include <iostream>\nint main() { std::cout << 1; return 0; }\n".to_string(),
+            None,
             None,
             None,
             None,
@@ -5757,6 +5861,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         super::write_code(
             dir.to_string_lossy().to_string(),
             "// round-2\n#include <iostream>\nint main() { std::cout << 2; return 0; }\n".to_string(),
+            None,
             None,
             None,
             None,
@@ -5787,6 +5892,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5805,6 +5911,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         super::write_code(
             dir.to_string_lossy().to_string(),
             "#include <iostream>\nint main() { std::cout << \"first\"; return 0; }\n".to_string(),
+            None,
             None,
             None,
             None,

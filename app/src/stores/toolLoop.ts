@@ -1409,6 +1409,14 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           "err",
         );
       }
+      // 并发写保护：手上的版本已被别人改过 → 落盘层整笔拒绝，提示先重读再改
+      if (!result.ok && result.error?.code === "STALE_WRITE") {
+        useLogStore().push(
+          "GUARDIAN",
+          `[REV] ⛔ 拒绝覆盖（内容已被别的会话改过，先 read_file 再改）：${result.error.message.slice(0, 200)}`,
+          "err",
+        );
+      }
       messages.push({
         role: "tool",
         tool_call_id: c.id,

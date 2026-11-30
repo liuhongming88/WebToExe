@@ -74,12 +74,20 @@ export const systemApi = {
     invoke<{ ok: boolean }>("resolve_ask_user", { id, choice }),
 /** 模块二 · Rust 补丁：读文件 → 应用 SEARCH/REPLACE → 成功回写。
    *  backup=true（源码自举域）时，写入前先快照原始内容到自举沙箱，供 rollbackSelfPatch 一键还原。 */
-  applySearchReplace: (root: string, path: string, patchText: string, backup = false) =>
+  applySearchReplace: (
+    root: string,
+    path: string,
+    patchText: string,
+    backup = false,
+    /** 并发写保护（CAS）：读到的这个文件的 sha256；磁盘已变（别人先改了）→ 拒绝应用 */
+    expectSha?: string,
+  ) =>
     invoke<RustApplyPatchResult>("apply_search_replace", {
       root,
       path,
       patchText,
       backup,
+      expectSha: expectSha ?? null,
     }),
 /** 记忆管理 Agent：读取三本长期记忆库（env / prefs / fixes） */
   memoryLoad: () => invoke<MemoryBundle>("memory_load"),

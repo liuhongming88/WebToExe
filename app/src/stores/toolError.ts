@@ -23,6 +23,11 @@ export type ToolErrorCode =
   | "STALE_REF"
   /** A 级命门写入守卫：覆盖项目入口/清单等命门文件前必须先 read_file 确认现状 */
   | "GUARDED_NEEDS_READ"
+  /**
+   * 并发写保护（revision / CAS）：手上的版本已被别人改过（并行会话先写了同一文件）。
+   * 落盘层整笔拒绝，模型必须重新 read_file 拿最新内容后重做，不允许直接重试覆盖。
+   */
+  | "STALE_WRITE"
   /** read_skill 白名单拒绝：技能未安装 / 技能名非法 / 资料路径越界 */
   | "SKILL_NOT_INSTALLED"
   | "SKILL_NAME_INVALID"
