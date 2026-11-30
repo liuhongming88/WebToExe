@@ -124,4 +124,23 @@ describe("记忆门禁 · 语义重排（gateSemantic）", () => {
     expect(gate.matched).toBe(false);
     expect(gate.hits).toHaveLength(0);
   });
+
+  it("BM25 零命中时兜底召回：完全换说法也能捞回相关记忆", async () => {
+    CHAT_WITH_TOOLS.mockResolvedValueOnce({ ok: true, content: "[0]", tool_calls: [], model: "" });
+    const m = useMemoryStore();
+    m.appendEvent("issue", "游戏存档系统崩溃", { project: "D:/proj", outcome: "failed" });
+    // query「做一个贪吃蛇」与「游戏存档系统崩溃」完全无关键词重叠 → BM25 零命中 → 触发兜底
+    const gate = await m.gateSemantic("做一个贪吃蛇", { project: "D:/proj" });
+    expect(gate.matched).toBe(true);
+    expect(gate.warning).toContain("[失败]");
+    expect(CHAT_WITH_TOOLS).toHaveBeenCalledTimes(1);
+  });
+
+  it("兜底召回 LLM 判空时返回未命中", async () => {
+    CHAT_WITH_TOOLS.mockResolvedValueOnce({ ok: true, content: "[]", tool_calls: [], model: "" });
+    const m = useMemoryStore();
+    m.appendEvent("issue", "游戏存档系统崩溃", { project: "D:/proj" });
+    const gate = await m.gateSemantic("做一个贪吃蛇", { project: "D:/proj" });
+    expect(gate.matched).toBe(false);
+  });
 });

@@ -68,3 +68,41 @@ export function parseRerankIndices(raw: string, count: number): number[] {
   }
   return out;
 }
+
+/** 可注入的 LLM 通道（与 api.chatWithTools 兼容，单测可 mock） */
+export interface ChatLike {
+  (
+    messages: unknown[],
+    tools: unknown[],
+    maxTokens?: number,
+  ): Promise<{ ok: boolean; content: string }>;
+}
+
+/**
+ * 调 LLM 判断候选与当前任务的语义相关性，返回相关候选编号（按相关度排序）。
+ * 返回 null = LLM 不可用 / 异常（调用方降级）；返回 [] = LLM 判定全不相关。
+ * 纯编排函数：prompt 构造与解析复用 buildRerankPrompt / parseRerankIndices，chat 注入。
+ */
+export async function rerankByLLM(
+  query: string,
+  candidates: RerankCandidate[],
+  chat: ChatLike,
+  maxTokens = 256,
+): Promise<number[] | null> {
+  if (!candidates.length) return [];
+  const { system, user } = buildRerankPrompt(query, candidates);
+  try {
+    const resp = await chat(
+      [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      [],
+      maxTokens,
+    );
+    if (!resp.ok) return null;
+    return parseRerankIndices(resp.content, candidates.length);
+  } catch {
+    return null;
+  }
+}

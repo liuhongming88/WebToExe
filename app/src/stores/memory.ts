@@ -24,9 +24,10 @@ import {
   type MemoryEventKind,
   type MemoryEventOutcome,
   type MemoryGateResult,
+  type RankedEvent,
   type RankOptions,
 } from "../utils/memoryGate";
-import { buildRerankPrompt, parseRerankIndices } from "../utils/semanticRerank";
+import { rerankByLLM } from "../utils/semanticRerank";
 import { useLogStore } from "./log";
 import { FACT_TS_SUFFIX, governProjectFacts } from "../utils/projectFacts";
 import { sameTopic } from "../utils/sessionDigest";
@@ -57,6 +58,8 @@ const PROJECT_FIELD_ORDER = ["stack", "ui", "entry", "artifact", "last", "clarif
 const RERANK_POOL = 15;
 const RERANK_MIN_SCORE = 0.3;
 const RERANK_MAX_TOKENS = 256;
+// 兜底语义召回：BM25 零命中时把最近 N 条交给 LLM 判断（控制 Token 成本）
+const FALLBACK_POOL = 20;
 
 /**
  * 项目路径 → 短稳定 hash（djb2 / base36）。
@@ -67,6 +70,22 @@ export function projectKeyOf(root: string): string {
   let h = 5381;
   for (let i = 0; i < p.length; i++) h = ((h << 5) + h + p.charCodeAt(i)) >>> 0;
   return h.toString(36);
+}
+
+/** 兜底召回候选：最近 N 条，排除被取代的，按项目隔离（与 memoryGate 的 inScope 同口径） */
+function fallbackPool(events: readonly MemoryEvent[], project?: string): MemoryEvent[] {
+  const superseded = new Set(
+    events.map((e) => e.supersedes).filter((id): id is string => typeof id === "string" && !!id),
+  );
+  const norm = (p?: string) => String(p ?? "").trim().replace(/\\/g, "/").toLowerCase();
+  const p = norm(project);
+  return events
+    .filter((e) => !superseded.has(e.id))
+    .filter((e) => {
+      const ep = norm(e.project);
+      return !p ? !ep : !ep || ep === p;
+    })
+    .slice(0, FALLBACK_POOL);
 }
 
 export const useMemoryStore = defineStore("memory", {
@@ -259,40 +278,38 @@ export const useMemoryStore = defineStore("memory", {
         limit: RERANK_POOL,
         minScore: RERANK_MIN_SCORE,
       });
-      // 候选 ≤3 条时 BM25 已经够准，不再浪费一次 LLM 调用
-      if (!base.matched || base.hits.length <= 3) return base;
 
-      // 2. 语义重排：交给免费模型池判断哪些与当前任务真正相关
-      try {
-        const candidates = base.hits.map((h) => ({
-          id: h.event.id,
-          kind: h.event.kind,
-          text: h.event.text,
-        }));
-        const { system, user } = buildRerankPrompt(taskText, candidates);
-        const resp = await api.chatWithTools(
-          [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-          [],
+      // 2. BM25 命中：候选 ≤3 直接返回（够准，省一次 LLM 调用）；>3 语义重排
+      if (base.matched) {
+        if (base.hits.length <= 3) return base;
+        const indices = await rerankByLLM(
+          taskText,
+          base.hits.map((h) => ({ id: h.event.id, kind: h.event.kind, text: h.event.text })),
+          (m, t, mt) => api.chatWithTools(m, t, mt),
           RERANK_MAX_TOKENS,
         );
-        if (!resp.ok) return base; // 免费模型池不可用 → 降级回 BM25
-
-        const indices = parseRerankIndices(resp.content, candidates.length);
+        if (indices === null) return base; // LLM 不可用 → 降级回 BM25
         if (!indices.length) {
           // LLM 判断候选全不相关：宁可少报，也不拿关键词巧合误导模型
           return { matched: false, hits: [], warning: "", fragileFiles: [] };
         }
-
-        // 3. 按重排结果取前 3 条，复用 buildGateResult 重新生成警告块
-        const reranked = indices.slice(0, 3).map((i) => base.hits[i]!);
-        return buildGateResult(reranked);
-      } catch {
-        // 语义重排任何异常 → 降级回 BM25，绝不阻断主流程
-        return base;
+        return buildGateResult(indices.slice(0, 3).map((i) => base.hits[i]!));
       }
+
+      // 3. BM25 零命中：兜底语义召回——把最近 N 条交给 LLM，捞回「完全换说法」的记忆
+      const recent = fallbackPool(this.events, opts.project);
+      if (!recent.length) return base;
+      const indices = await rerankByLLM(
+        taskText,
+        recent.map((e) => ({ id: e.id, kind: e.kind, text: e.text })),
+        (m, t, mt) => api.chatWithTools(m, t, mt),
+        RERANK_MAX_TOKENS,
+      );
+      if (indices === null || !indices.length) return base; // LLM 不可用 / 判空 → 不命中
+      const reranked: RankedEvent[] = indices
+        .slice(0, 3)
+        .map((i) => ({ event: recent[i]!, score: 0, overlap: 0 }));
+      return buildGateResult(reranked);
     },
 
     /**
