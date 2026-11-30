@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyIntent,
   intentLogLine,
+  pickBrainActionHint,
   shouldRunIntentClassifier,
   type IntentClassifyResult,
 } from "../src/utils/intentClassifier";
@@ -286,6 +287,74 @@ describe("intentClassifier · 副脑结果并入动作分类", () => {
     // 副脑判 chat → 连"只打名词"也判定为闲聊
     expect(isPureChatTurn("贪吃蛇", { intent_type: "chat", confidence: 85 })).toBe(true);
     expect(isPureChatTurn("贪吃蛇")).toBe(false);
+  });
+});
+
+describe("intentClassifier · 模型链裁决（补漏）", () => {
+  it("本地关键词降级（source=local）不得压过正则 90 分硬结论", () => {
+    // 正则：写个贪吃蛇游戏 → create@90
+    const base = classifyIntent("写个贪吃蛇游戏");
+    expect(base.action).toBe("create");
+    expect(base.confidence).toBeGreaterThanOrEqual(90);
+    // local 判 chat@80：本质仍是正则，不能当语义权威
+    const merged = classifyIntent("写个贪吃蛇游戏", {
+      intent_type: "chat",
+      action: "chat",
+      confidence: 80,
+      source: "local",
+    });
+    expect(merged.action).toBe("create");
+  });
+
+  it("真实模型（source=brain）判 chat@80 可以掀掉正则 90 分", () => {
+    const merged = classifyIntent("写个贪吃蛇游戏", {
+      intent_type: "chat",
+      action: "chat",
+      confidence: 80,
+      source: "brain",
+    });
+    expect(merged.action).toBe("chat");
+  });
+
+  it("主模型真实命中即封顶：免费池更强的动作不得覆盖", () => {
+    const hint = pickBrainActionHint([
+      { intent_type: "code", action: "modify", confidence: 78, source: "brain" },
+      { intent_type: "code", action: "create", confidence: 95, source: "free-pool" },
+      { intent_type: "code", action: "chat", confidence: 92, source: "web-ai" },
+    ]);
+    expect(hint?.source).toBe("brain");
+    expect(hint?.action).toBe("modify");
+  });
+
+  it("主模型弱判（<55）视为没判出 → 降级到免费池 / 网页 AI，最后才是 local", () => {
+    const toPool = pickBrainActionHint([
+      { intent_type: "code", action: "create", confidence: 40, source: "brain" },
+      { intent_type: "code", action: "create", confidence: 90, source: "free-pool" },
+    ]);
+    expect(toPool?.source).toBe("free-pool");
+
+    const toWeb = pickBrainActionHint([
+      { intent_type: "code", action: "create", confidence: 40, source: "brain" },
+      { intent_type: "code", action: "analyze", confidence: 0, source: "local" },
+      { intent_type: "code", action: "analyze", confidence: 88, source: "web-ai" },
+    ]);
+    expect(toWeb?.source).toBe("web-ai");
+
+    const toLocal = pickBrainActionHint([
+      { intent_type: "code", action: "create", confidence: 52, source: "brain" },
+      { intent_type: "code", action: "create", confidence: 70, source: "local" },
+    ]);
+    expect(toLocal?.source).toBe("local");
+  });
+
+  it("三路都没有动作语义 → 返回 null（动作分类回纯正则）", () => {
+    expect(
+      pickBrainActionHint([
+        { intent_type: "code", confidence: 90, source: "brain" },
+        null,
+        undefined,
+      ]),
+    ).toBeNull();
   });
 });
 

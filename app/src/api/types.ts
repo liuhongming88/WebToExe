@@ -667,8 +667,11 @@ export interface RouteResult {
 /** 第三层：副脑意图路由结果（source = brain 副脑判断 | local 本地关键词兜底） */
 export interface IntentResult {
   ok: boolean;
-  /** brain = 副脑判断；local = 本地关键词兜底；free-pool = 免 Key 免费池兜底（方案①） */
-  source: "brain" | "local" | "free-pool";
+  /**
+   * brain = 副脑判断；local = 本地关键词兜底；free-pool = 免 Key 免费池兜底（方案①）；
+   * web-ai = 用户已挂载的网页 AI 兜底（独立真实通道，不得冒充副脑）。
+   */
+  source: "brain" | "local" | "free-pool" | "web-ai";
   /** code = 写程序；chat = 纯文字回复；analyze = 检查现有代码 */
   intent_type: "code" | "chat" | "analyze" | "research";
   /** cpp | html | python | ""（仅 code 时有意义） */

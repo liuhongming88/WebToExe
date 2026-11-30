@@ -7,7 +7,12 @@
 // 这里只做「理解与决策」，不阻断发送：卡片是提示，Prompt 才是实际约束。
 import { defineStore } from "pinia";
 import { api, type ExtEnvInfo, type IntentResult } from "../api/invoke";
-import { classifyIntent, type IntentClassifyResult, type BrainActionHint } from "../utils/intentClassifier";
+import {
+  classifyIntent,
+  pickBrainActionHint,
+  type IntentClassifyResult,
+  type BrainActionHint,
+} from "../utils/intentClassifier";
 import {
   buildIntentAgentPrompt,
   parseIntentAgentReply,
@@ -321,6 +326,11 @@ export interface IntentDecision {
   /** 副脑原始结果（source=brain 时存在，便于卡片展示「副脑判断」） */
   brain: IntentResult | null;
   /**
+   * 模型链动作裁决结果（主模型 > 免费池 > 网页 AI > 本地降级，主模型命中即封顶）。
+   * 动作分类只认这一份，避免三路模型的动作语义各自为政、互相覆盖。
+   */
+  actionHint?: BrainActionHint | null;
+  /**
    * 置信度 0-100（终极意图理解引擎）：
    * - <70 视为「瞎猜」，触发需求澄清面板（Grill-Me），AI 主动问而不是赌。
    * - 显式点名 90 / 上下文锚定 85 / 记忆唤醒 75 / 副脑透传 / 本地兜底 55（故意低于 70）。
@@ -398,7 +408,9 @@ export function parseWebAiIntent(raw: string): IntentResult | null {
   if (!ir) return null;
   return {
     ok: true,
-    source: "brain",
+    // 网页 AI 是独立通道，绝不冒充主副脑（source=brain）——
+    // 否则 mergeBrainAction 会把网页 AI 的动作当成「主模型语义」压过正则，降级当代理人。
+    source: "web-ai",
     // action 缺失时沿用老口径：非 analyze 一律按 code
     intent_type: ir.action === "analyze" ? "analyze" : ir.action === "chat" ? "chat" : "code",
     language: ir.language ?? "",
@@ -423,6 +435,24 @@ export function skillLanguageOf(skill: string): CodeLanguage | null {
   if (/mobile|bigdata|dashboard|kid|game|html|web|css|svg|gsap|animation|explainer|anatomy/.test(s))
     return "html";
   if (/cpp|qt|gui|console/.test(s)) return "cpp";
+  return null;
+}
+
+/**
+ * 模型链获胜者（动作语义判定用）——严格优先级：
+ *   主副脑(brain) > 免 Key 免费池(free-pool) > 网页 AI(web-ai) > 无（正则兜底）。
+ * 铁律：主副脑一旦命中，绝不允许被免费池或网页 AI 覆盖（异步返回先后不影响优先级）；
+ *       只有主模型缺失 / 超时才降级。source=local 的副脑是本地关键词（非模型），
+ *       不参与优先，直接放行到免费池 / 网页 AI。
+ */
+export function winnerModelChannel(
+  brain: IntentResult | null,
+  freePool: IntentResult | null,
+  webAi: IntentResult | null,
+): IntentResult | null {
+  if (brain?.source === "brain") return brain;
+  if (freePool?.source === "free-pool") return freePool;
+  if (webAi) return webAi;
   return null;
 }
 
@@ -2290,6 +2320,10 @@ export const useRequirementStore = defineStore("requirement", {
     intentDecision: null as IntentDecision | null,
     /** 最近一次 P0 动作分类（副脑结果已并入）：供 routeSkill 日志与流水线复用 */
     intentAction: null as IntentClassifyResult | null,
+    /** 动作分类实际采信的模型通道（brain / free-pool / web-ai / local / null），用于留痕排障 */
+    intentActionSource: null as BrainActionHint["source"] | null,
+    /** 模型链获胜者（主副脑 > 免费池 > 网页 AI）：动作语义判定的唯一模型来源。 */
+    intentBrainModel: null as IntentResult | null,
     /** 判定来源标签（context / brain / memory / local），卡片展示用 */
     intentSource: null as IntentSource | null,
     /** 🧠 意图拆解在途（主脑正在思考）：路由/兜底未返回时置真，
@@ -2590,6 +2624,10 @@ export const useRequirementStore = defineStore("requirement", {
           freePool,
           webAi,
         });
+        // 模型链动作裁决（补漏）：三路真实模型的动作语义按「主模型 > 免费池 > 网页 AI > 本地」
+        // 收敛成一份，主模型真实命中即封顶，下游不得覆盖；弱判（<55）视为没判出，继续降级。
+        const actionHint = pickBrainActionHint([brain, freePool, webAi]);
+        decision.actionHint = actionHint;
         // 不静默降级：尝试过真实模型但没命中，且最终靠本地/记忆兜底时，必须明示。
         const realModelHit =
           decision.source === "brain" ||
@@ -2606,7 +2644,9 @@ export const useRequirementStore = defineStore("requirement", {
             ? freePool.tasks
             : (webAi?.tasks ?? []);
         // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
-        this.intentAction = classifyIntent(effective, decision.brain);
+        // 用模型链裁决结果（不是只喂副脑），免费池 / 网页 AI 的动作语义不再丢失
+        this.intentAction = classifyIntent(effective, actionHint ?? decision.brain);
+        this.intentActionSource = actionHint?.source ?? null;
         this.intentSource = decision.source;
         // P0-1/P0-2：生成理解回显与缺口清单（澄清只问缺的槽位）。
         const echo = buildIntentEcho({
@@ -2758,7 +2798,8 @@ export const useRequirementStore = defineStore("requirement", {
         ? { ...decision, language: "html", ui_type: "web" }
         : decision;
       // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
-      this.intentAction = classifyIntent(clean, decision.brain);
+      this.intentAction = classifyIntent(clean, decision.actionHint ?? decision.brain);
+      this.intentActionSource = decision.actionHint?.source ?? null;
       // P0-1/P0-2：开发者模式硬指定语言时也要有理解回显（缺口照常计算）
       const echo = buildIntentEcho({
         text: normalizeIntentText(clean),

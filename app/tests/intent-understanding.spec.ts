@@ -50,6 +50,7 @@ describe("副脑 action 直采：真正听懂「做什么动作」", () => {
         intent_type: "chat",
         action: "chat",
         confidence: 60,
+        source: "brain",
       }).action,
     ).toBe("create");
     // 副脑很有把握这是反问/闲聊（82）→ 覆盖正则 create(90)，不再空转生成
@@ -58,6 +59,7 @@ describe("副脑 action 直采：真正听懂「做什么动作」", () => {
         intent_type: "chat",
         action: "chat",
         confidence: 82,
+        source: "brain",
       }).action,
     ).toBe("chat");
   });

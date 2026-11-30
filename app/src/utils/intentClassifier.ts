@@ -175,6 +175,32 @@ function normalizeBrainAction(action?: string): IntentAction | "" {
   }
 }
 
+/**
+ * 模型链动作裁决（补漏·第二处）：主模型 > 免费池 > 网页 AI > 本地降级。
+ *
+ * 为什么需要：resolveIntent 三层兜底里，免费池 / 网页 AI 都是独立真实通道，
+ * 此前只把 decision.brain 喂给 classifyIntent，另外两路的 action 语义被直接丢弃，
+ * 于是「主模型说 chat、免费池看懂了 create」这类情况仍落回正则，模型链内部互相覆盖。
+ *
+ * 规则（用户定的优先级）：
+ *   - 只有真实模型（brain / free-pool / web-ai）参与裁决，local 永远排最后；
+ *   - 主模型真实命中即封顶，免费池 / 网页 AI 不得覆盖它；
+ *   - 采信门槛 confidence ≥55（与 mergeBrainAction 同口径）：主模型只给 40 分的弱判
+ *     视为「没判出」，继续往下降级，避免弱判一锤定音。
+ */
+export function pickBrainActionHint(
+  candidates: Array<BrainActionHint | null | undefined>,
+): BrainActionHint | null {
+  const order = ["brain", "free-pool", "web-ai", "local"] as const;
+  for (const src of order) {
+    const hit = candidates.find(
+      (c) => !!c && c.source === src && !!normalizeBrainAction(c.action) && c.confidence >= 55,
+    );
+    if (hit) return hit;
+  }
+  return null;
+}
+
 export function mergeBrainAction(
   base: IntentClassifyResult,
   brain?: BrainActionHint | null,
@@ -191,15 +217,15 @@ export function mergeBrainAction(
   const brainAction = normalizeBrainAction(brain.action);
   if (brainAction && brain.confidence >= 55) {
     // 防回归：正则已是高置信硬信号（≥90，如「写个计算器」动词+对象）且副脑结论不同 →
-    // 只有两种例外可压过正则：① 副脑判闲聊/问询（正则 90 是误判，副脑才懂）；
-    // ② 副脑是【真实模型】且够自信（≥70）——模型语义是权威，正则只是猜词，
-    //    「平台比模型傻」的病根就在这层高置信硬挡，必须让模型说了算。
+    // 只有一种例外可压过正则：副脑是【真实模型】且够自信（≥70）。
+    // 强制入口校验 source！local 是断网时 Rust 端退的本地关键词（本质仍是正则），
+    // 绝不能当语义权威——否则「local 标成真实命中」就是让正则当代理人一锤定音。
+    // 这条同时管住 brainAsks（chat/question/lookup）：真实模型判闲聊/问询才压过正则，
+    // local 判 chat 不能压过「写个贪吃蛇」这种明确指令。
     const settled =
       base.action === "create" || base.action === "modify" || base.action === "build";
     if (settled && base.confidence >= 90 && brainAction !== base.action) {
-      const brainAsks =
-        brainAction === "chat" || brainAction === "question" || brainAction === "lookup";
-      if ((brainAsks && brain.confidence >= 70) || (realModel && brain.confidence >= 70)) {
+      if (realModel && brain.confidence >= 70) {
         return {
           ...base,
           action: brainAction,
