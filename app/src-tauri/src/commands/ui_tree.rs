@@ -247,6 +247,12 @@ pub fn make_ref(snapshot_id: &str, index: usize) -> String {
     format!("@s{snapshot_id}:e{index}")
 }
 
+/// 体检#2：同名序计序口径——只数「可交互 role」节点，与 collect_nodes / register_snapshot
+/// 完全同口径。执行侧若把 Text/Pane 等非交互同名元素也计进去，序就会错配命中错控件。
+pub(crate) fn counts_toward_name_ord(control_type: i32) -> bool {
+    role_from_control_type(control_type).is_some()
+}
+
 /// V9.4 动作归一化（纯函数，可单测）：模型口语 → UIA 模式动作。
 /// click/点击→invoke；type 走 desktop_type_ref 不在此列；未知返回 None。
 pub(crate) fn normalize_action(raw: &str) -> Option<&'static str> {
@@ -476,6 +482,17 @@ mod tests {
         assert_eq!(role_from_control_type(50004), Some("Edit"));
         assert_eq!(role_from_control_type(50011), Some("MenuItem"));
         assert_eq!(role_from_control_type(99999), None);
+    }
+
+    /// 体检#2：计序口径只认可交互 role；Text(50020)/Pane(50033) 等同名非交互元素不占序。
+    #[test]
+    fn name_ord_basis_excludes_non_interactive() {
+        assert!(counts_toward_name_ord(50000));
+        assert!(counts_toward_name_ord(50002));
+        assert!(counts_toward_name_ord(50024));
+        assert!(!counts_toward_name_ord(50020), "Text 不占同名序");
+        assert!(!counts_toward_name_ord(50033), "Pane 不占同名序");
+        assert!(!counts_toward_name_ord(99999));
     }
 
     #[test]

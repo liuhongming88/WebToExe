@@ -324,7 +324,6 @@ fn find_element_by_name(
             .map_err(|e| AppError::new("UIA_FIND_FAILED", format!("{e}")))?;
         let len = arr.Length().unwrap_or(0);
         let mut same_name_seen = 0usize;
-        let mut first_name_idx: Option<i32> = None;
         for i in 0..len {
             let el = match arr.GetElement(i) {
                 Ok(e) => e,
@@ -336,24 +335,20 @@ fn find_element_by_name(
                 return Ok(el);
             }
             let n = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-            if !name.is_empty() && n == name {
+            // 体检#2：计序只数可交互 role，与快照留档 name_ord 同口径；
+            // 否则 Text/Pane 同名元素占序 → 命中错控件。
+            let ct = el.CurrentControlType().unwrap_or_default().0;
+            if !name.is_empty() && n == name && crate::commands::ui_tree::counts_toward_name_ord(ct) {
                 same_name_seen += 1;
                 if same_name_seen == name_ord.max(1) {
                     return Ok(el);
                 }
-                if first_name_idx.is_none() {
-                    first_name_idx = Some(i);
-                }
             }
         }
-        // 同名序漂移（界面插入/删除了同名元素）：退回第一个同名元素，由调用方决定是否重快照
-        if let Some(idx) = first_name_idx {
-            if let Ok(el) = arr.GetElement(idx) {
-                return Ok(el);
-            }
-        }
+        // 体检#2：同名序漂移（界面插入/删除了同名元素）绝不静默退回第一个同名元素——
+        // 那正是「眼看见、手点别处」。安全失败为 STALE_REF，迫使调用方重快照。
     }
-    Err(AppError::new("STALE_REF", "元素已从界面消失，请重新 desktop_snapshot"))
+    Err(AppError::new("STALE_REF", "元素已从界面消失或同名序已漂移，请重新 desktop_snapshot"))
 }
 
 /// V9.4 agent-desktop 蒸馏①④：按 ref 执行模式动作 + 可选动作后等待。
