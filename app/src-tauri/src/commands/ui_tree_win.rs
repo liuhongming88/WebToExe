@@ -289,13 +289,19 @@ pub fn wait_ui_change(hwnd: u64, before: u64, wait_ms: u64) -> (u64, bool) {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(150));
         let elapsed = start.elapsed().as_millis() as u64;
+        if elapsed >= cap {
+            return (elapsed, false);
+        }
         if let Ok(fp) = window_fingerprint(hwnd) {
             if fp != before {
                 return (elapsed, true);
             }
         }
-        if elapsed >= cap {
-            return (elapsed, false);
+        // 体检#8：遍历后再判一次帽——密集窗口单次指纹遍历可达秒级，
+        // 只在遍历前判帽会让实际等待远超 wait_ms。
+        let after = start.elapsed().as_millis() as u64;
+        if after >= cap {
+            return (after, false);
         }
     }
 }

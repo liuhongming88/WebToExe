@@ -331,7 +331,10 @@ pub async fn desktop_snapshot(
     });
     #[cfg(windows)]
     {
-        crate::commands::ui_tree_win::snapshot(&title, is_skeleton, wid, root_target.as_ref())
+        spawn_uia(move || {
+            crate::commands::ui_tree_win::snapshot(&title, is_skeleton, wid, root_target.as_ref())
+        })
+        .await
     }
     #[cfg(not(windows))]
     {
@@ -374,8 +377,10 @@ pub async fn desktop_click_ref(
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
-    let (waited, changed) =
-        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, "invoke", None, wait)?;
+    let (waited, changed) = spawn_uia(move || {
+        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, "invoke", None, wait)
+    })
+    .await?;
     #[cfg(not(windows))]
     let (waited, changed) = {
         let _ = (&t.name, t.hwnd, wait);
@@ -405,9 +410,10 @@ pub async fn desktop_type_ref(
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
-    let (waited, changed) = crate::commands::ui_tree_win::act_ref(
-        &t.name, &t.automation_id, t.name_ord, t.hwnd, "value", Some(&text), wait,
-    )?;
+    let (waited, changed) = spawn_uia(move || {
+        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, "value", Some(&text), wait)
+    })
+    .await?;
     #[cfg(not(windows))]
     let (waited, changed) = {
         let _ = (&t.name, t.hwnd, text, wait);
@@ -445,8 +451,10 @@ pub async fn desktop_act_ref(
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
-    let (waited, changed) =
-        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, act, None, wait)?;
+    let (waited, changed) = spawn_uia(move || {
+        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, act, None, wait)
+    })
+    .await?;
     #[cfg(not(windows))]
     let (waited, changed) = {
         let _ = (&t.name, t.hwnd, wait);
@@ -469,6 +477,18 @@ async fn await_approval(app: &tauri::AppHandle, kind: &str, desc: &str) -> Resul
         .map_err(|_| AppError::new("SECURITY_TIMEOUT", "审批超时，操作已取消"))?
         .map_err(|_| AppError::new("SECURITY_CHANNEL", "审批通道已关闭"))?;
     Ok(approved)
+}
+
+/// 体检#8：UIA 同步 COM 遍历与轮询等待不得占用 tokio worker 线程（并发桌面任务会互相饿），
+/// 统一丢阻塞线程池；join 失败按任务失败返回，绝不 panic 穿到 runtime。
+async fn spawn_uia<F, T>(f: F) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::new("UIA_TASK_FAILED", format!("UIA 后台任务失败: {e}")))?
 }
 
 // 测试所需的可访问性：让单测能直接验证 ref 注册/校验与类型映射。
