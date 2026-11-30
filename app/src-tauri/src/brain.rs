@@ -3714,12 +3714,19 @@ async fn build_brain_system_prompt(
         }
     }
     let project_instructions = load_agents_instructions(root);
-    let system = aggregate_system_prompt(
+    let mut system = aggregate_system_prompt(
         crate::orchestrator::BRAIN_PROTOCOL_SYSTEM,
         &project_instructions,
         &local,
         &external,
     );
+    // 已挂载 MCP 服务的真实工具清单：主脑只看得到协议里「可以 mcp_tool」，
+    // 却不知道有哪些工具名 = 接了也用不起来。这里把 Hub 索引（tools/list 结果）
+    // 常驻注入，工具名/说明都来自真实声明，禁止臆造。
+    let digest = crate::commands::mcp_hub::external_tool_digest(28);
+    if !digest.is_empty() {
+        system.push_str(&digest);
+    }
     (system, known)
 }
 

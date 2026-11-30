@@ -227,6 +227,82 @@ fn cache() -> &'static Mutex<ToolCache> {
     TOOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 工具索引落盘（`mcp_tool_index.json`）：tools/list 的产物跨进程持久化，
+/// 供主脑 system prompt 注入「真实可调工具」，避免它只能猜工具名。
+fn index_file() -> Option<PathBuf> {
+    dirs::data_dir().map(|d| d.join("WebToExeLhm").join("mcp_tool_index.json"))
+}
+
+type IndexStore = HashMap<String, Vec<McpToolInfo>>;
+
+fn read_index() -> IndexStore {
+    index_file()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<IndexStore>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_index(server: &McpHubServer, tools: &[McpToolInfo]) {
+    let Some(path) = index_file() else { return };
+    let mut store = read_index();
+    store.insert(server.id.clone(), tools.to_vec());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(s) = serde_json::to_vec_pretty(&store) {
+        let _ = std::fs::write(path, s);
+    }
+}
+
+/// 给主脑 system prompt 的「外部工具清单」段落。
+///
+/// 来源只有两处：已挂服务 + 已扫描索引。绝不编造工具名——索引为空时
+/// 只列服务并明确要求先扫描，主脑据此不会假装调用成功。
+pub fn external_tool_digest(limit: usize) -> String {
+    let servers = installed_servers();
+    if servers.is_empty() {
+        return String::new();
+    }
+    let index = read_index();
+    let mut lines: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for s in &servers {
+        let Some(tools) = index.get(&s.id) else { continue };
+        for t in tools {
+            if total >= limit {
+                break;
+            }
+            total += 1;
+            let desc: String = t.description.chars().take(90).collect();
+            lines.push(format!(
+                "- `{}` — {}（服务：{}）",
+                t.name,
+                desc.replace('\n', " ").trim(),
+                s.name
+            ));
+        }
+        if total >= limit {
+            break;
+        }
+    }
+    let mut out = String::from("\n\n### 外部工具（MCP Hub · 真实声明）\n");
+    out.push_str("调用格式：{\"action\":\"mcp_tool\",\"tool\":\"<工具名>\",\"arguments\":{...}}。工具名必须来自下列清单，禁止臆造；未知工具按真实报错处理。\n");
+    if lines.is_empty() {
+        let names: Vec<String> = servers
+            .iter()
+            .map(|s| format!("{}（{}）", s.name, s.id))
+            .collect();
+        out.push_str(&format!(
+            "已挂载但尚未扫描工具的服务：{}。需要工具名时先让用户点「扫描工具」，或调用 mcp_hub_tools 扫描后再用。\n",
+            names.join("、")
+        ));
+        return out;
+    }
+    out.push_str(&lines.join("\n"));
+    out.push('\n');
+    out
+}
+
 /// 扫描 plugins/ 下所有 `apiKind == "mcp"` 的插件（读原始 plugin.json，
 /// 因为 scan_plugins 的公开结构不暴露 apiKind/endpoint）。
 fn installed_servers() -> Vec<McpHubServer> {
@@ -350,6 +426,7 @@ pub async fn mcp_hub_tools(
         .find(|s| s.id == server_id)
         .ok_or_else(|| format!("未找到已安装的 MCP 服务：{server_id}"))?;
     let tools = list_tools(&app, &server).await?;
+    save_index(&server, &tools);
     let mut c = cache().lock().map_err(|_| "工具缓存锁失效".to_string())?;
     for t in &tools {
         c.insert(t.name.clone(), (server.id.clone(), Instant::now()));

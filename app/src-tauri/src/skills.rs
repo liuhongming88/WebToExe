@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 31] = [
+const BUILTIN_SKILLS: [&str; 32] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -186,6 +186,8 @@ const BUILTIN_SKILLS: [&str; 31] = [
     "cdr_design",
     "ai_design",
     "ps_design",
+    // V9.4 外部引擎：OpenMotion 视频工作室（不内置运行时，走 MCP 工具桥）
+    "openmotion_video",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -2177,6 +2179,45 @@ $ai.Quit()
 5. 完成报输出绝对路径。
 "#;
 
+// V9.4 外部引擎技能：OpenMotion 视频工作室（本平台不内置其运行时，走 MCP Hub 工具桥）
+const OPENMOTION_VIDEO_MD: &str = r#"---
+name: openmotion_video
+description: 用外部引擎 OpenMotion 做视频——参考片逆向重制、Motion.md 镜头拆解、HTML 动效工程编辑、MP4 导出。用户要求「参考这个视频做一版 / 复刻广告片 / 改造模板 / 导出竖版短视频」且已接入 OpenMotion 时使用。触发词：复刻视频、参考片、Motion.md、动效、重制、模板改造、导出 MP4。
+---
+
+# 技能：OpenMotion 视频工作室（外部引擎）
+
+OpenMotion 是独立安装的外部引擎，**不在本平台内核里**。平台通过 MCP Hub 把它的工具暴露为 `openmotion_*`，主脑用 `mcp_tool` 调用。别试图在平台里重造它的渲染链路。
+
+## 前置检查（缺一步就停，不要硬编）
+1. 引擎状态：MCP Hub 面板「外部引擎 · OpenMotion」四步全部点亮（源码 / 依赖 / 服务 / 挂载）。缺哪步就告诉用户点哪一步，不要假装能跑。
+2. 工具可见：system prompt 的「外部工具（MCP Hub · 真实声明）」段里能看到 `openmotion_*`。看不到就说明没扫描，先让用户点「扫描工具」。
+
+## 核心原则
+- **视频即代码**：项目是 HTML/CSS/JS + 媒体，可编辑、可版本化。改的是工程源码，不是生成一段不可控视频。
+- **Motion.md 是契约**：镜头顺序、时长、转场、可替换素材都写在这份 Markdown 里。先有 Motion.md，再谈渲染。
+- **BYOA/BYOK 归用户**：模型 key 由用户在 OpenMotion 侧配置，平台不代管、不代填。
+
+## 标准四步
+1. 拆参考片：`openmotion_recreate` 或模板工具 → 产出 Motion.md（镜头 / 时长 / 转场 / 声音线索 / 可替换项）。
+2. 重建立场：按用户品牌 kit 与文案重写 HTML 场景，缺失素材再走媒体生成工具。
+3. 比对剪辑：同一时间点在原片与重制版之间对齐节奏，改时长与转场，不要靠感觉。
+4. 导出与留源：导出 MP4 **并保留 HTML 源码与媒体**；导出前确认版本快照就是审过的那一版。
+
+## 硬约束
+- 工具名与参数必须来自真实 tools/list 声明；查不到就先用 `mcp_hub_tools` 扫描，禁止臆造。
+- 引擎服务没起（端口 4173 不通）时，任何 `openmotion_*` 调用都会失败——失败要如实报「引擎未启动」，不许编造结果。
+- 用户的品牌素材、key、工程文件不进平台仓库；数据目录由 `MOTION_DATA_DIR` 指向平台 app data。
+- 交付时给：成片绝对路径 + 可编辑工程路径 + 用了哪个 Motion.md。
+
+## 失败处理
+| 现象 | 动作 |
+|---|---|
+| 工具报 upstream 未返回 | 检查 `:4173` 是否在监听，必要时重启引擎 |
+| 工具名不存在 | 重新扫描 tools/list，按真实清单换名 |
+| 导出失败 | 先看引擎日志（面板「看日志」），不要重复盲目重试 |
+"#;
+
 // V9.3 设计工作技能：Photoshop 图像处理（JSX 脚本；PS 的 COM 只能开/关文件、跑动作，精细操作用 JSX）
 const PS_DESIGN_MD: &str = r#"---
 name: ps_design
@@ -2295,6 +2336,8 @@ pub fn ensure_default_skills() {
         ("cdr_design.md", CDR_DESIGN_MD),
         ("ai_design.md", AI_DESIGN_MD),
         ("ps_design.md", PS_DESIGN_MD),
+        // V9.4 外部引擎：OpenMotion 视频工作室
+        ("openmotion_video.md", OPENMOTION_VIDEO_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
