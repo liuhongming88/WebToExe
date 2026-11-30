@@ -56,11 +56,86 @@ pub(crate) fn find_hyperframes(root_hint: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// 用户手工指定的依赖路径（填过才存在）。文件：`%APPDATA%\WebToExeLhm\video_deps.json`
+///
+/// 为什么需要它：本机的 ffmpeg / ffprobe 常常不在 PATH（便携版、备份目录里那份），
+/// 只按 PATH 探测会把「明明能出片」判成缺依赖，功能直接不可用。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DepsConfig {
+    pub ffmpeg: String,
+    pub ffprobe: String,
+    pub chrome: String,
+}
+
+pub(crate) fn deps_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("WebToExeLhm").join("video_deps.json")
+}
+
+pub fn load_deps_config() -> DepsConfig {
+    let p = deps_config_path();
+    match std::fs::read_to_string(&p) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Err(_) => DepsConfig::default(),
+    }
+}
+
+fn save_deps_config(cfg: &DepsConfig) -> Result<PathBuf, AppError> {
+    let p = deps_config_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| AppError::new("DEPS_CONFIG_WRITE", format!("依赖配置序列化失败：{e}")))?;
+    std::fs::write(&p, json)
+        .map_err(|e| AppError::new("DEPS_CONFIG_WRITE", format!("依赖配置写不进 {}：{e}", p.display())))?;
+    Ok(p)
+}
+
+/// 配置里填了且文件真的存在才算数（填了个错路径不如不填）
+fn configured(path: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(path.trim());
+    if path.trim().is_empty() || !p.is_file() {
+        return None;
+    }
+    Some(p)
+}
+
+/// 同一个文件夹里找配对的兄弟二进制（选了 ffmpeg 顺手带出 ffprobe）
+fn sibling_of(known: &Path, name: &str) -> Option<PathBuf> {
+    let dir = known.parent()?;
+    for cand in [name.to_string(), format!("{name}.exe")] {
+        let p = dir.join(&cand);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// 探测出片依赖。`root_hint` 是外部引擎根（openmotion 的 root），可为空。
+///
+/// 查找顺序：`video_deps.json` 里手填的路径 → 环境变量（FFMPEG_PATH / FFMPEG_BIN）→ PATH
+/// → 与另一项同目录互推。
 pub fn probe_deps(root_hint: Option<&Path>) -> VideoDeps {
-    let ffmpeg = super::openmotion::which_bin("ffmpeg", &["FFMPEG_PATH"]);
-    let ffprobe = super::openmotion::which_bin("ffprobe", &["FFPROBE_PATH"]);
-    let chrome = super::openmotion::find_chrome();
+    let cfg = load_deps_config();
+    let mut ffmpeg = configured(&cfg.ffmpeg)
+        .or_else(|| super::openmotion::which_bin("ffmpeg", &["FFMPEG_PATH", "FFMPEG_BIN"]));
+    let mut ffprobe = configured(&cfg.ffprobe)
+        .or_else(|| super::openmotion::which_bin("ffprobe", &["FFPROBE_PATH", "FFPROBE_BIN"]));
+    if ffmpeg.is_none() {
+        if let Some(p) = ffprobe.as_deref().and_then(|p| sibling_of(p, "ffmpeg")) {
+            ffmpeg = Some(p);
+        }
+    }
+    if ffprobe.is_none() {
+        if let Some(p) = ffmpeg.as_deref().and_then(|p| sibling_of(p, "ffprobe")) {
+            ffprobe = Some(p);
+        }
+    }
+    let chrome = configured(&cfg.chrome).or_else(super::openmotion::find_chrome);
     let hyperframes = find_hyperframes(root_hint);
     let mut missing = Vec::new();
     if ffmpeg.is_none() {
@@ -92,9 +167,108 @@ pub async fn video_status() -> Result<VideoDeps, AppError> {
     Ok(probe_deps(om_root.as_deref()))
 }
 
+/// 手工指定某个依赖的路径（ffmpeg / ffprobe / chrome），落盘后立刻重新探测。
+///
+/// 前端选文件 → 这里校验「文件真存在」→ 写 `video_deps.json` → 回最新探测结果。
+/// ffmpeg / ffprobe 选了其中一个，同目录里的另一个会自动带出来（本机常见：一对放在同一文件夹）。
+#[tauri::command]
+pub async fn video_set_deps(kind: String, path: String) -> Result<VideoDeps, AppError> {
+    let p = PathBuf::from(path.trim());
+    if !p.is_file() {
+        return Err(AppError::new(
+            "DEP_NOT_FOUND",
+            format!("指定的文件不存在：{}", p.display()),
+        ));
+    }
+    let mut cfg = load_deps_config();
+    match kind.as_str() {
+        "ffmpeg" | "ffprobe" => {
+            let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+            if kind == "ffmpeg" {
+                cfg.ffmpeg = p.display().to_string();
+                if let Some(s) = sibling_of(&p, "ffprobe") {
+                    cfg.ffprobe = s.display().to_string();
+                }
+            } else {
+                cfg.ffprobe = p.display().to_string();
+                if let Some(s) = sibling_of(&p, "ffmpeg") {
+                    cfg.ffmpeg = s.display().to_string();
+                }
+            }
+            // 同目录的 ffmpeg 需要能跑（不是只判存在）：这是 ffprobe 回读与出片的真实依赖
+            if cfg.ffmpeg.is_empty() && cfg.ffprobe.is_empty() {
+                return Err(AppError::new("DEP_INVALID", format!("目录 {dir} 里找不到 ffmpeg/ffprobe")));
+            }
+        }
+        "chrome" => cfg.chrome = p.display().to_string(),
+        other => {
+            return Err(AppError::new(
+                "DEP_KIND_UNKNOWN",
+                format!("不认识的依赖类型：{other}（只认 ffmpeg / ffprobe / chrome）"),
+            ));
+        }
+    }
+    save_deps_config(&cfg)?;
+    let om_root = super::openmotion::resolve_root_public();
+    Ok(probe_deps(om_root.as_deref()))
+}
+
+/// 前端展示「已经填过哪些路径」（不填就是空串）
+#[tauri::command]
+pub async fn video_deps_config() -> Result<DepsConfig, AppError> {
+    Ok(load_deps_config())
+}
+
 // ---------------------------------------------------------------------------
 // 第一道门：幻灯风险 6 维评分
 // ---------------------------------------------------------------------------
+
+/// motion 的宽松解析：模型和文影工坊的分镜表里，这一列既可能是 true/false，
+/// 也可能被写成「推进」「横移」「环绕」这类中文运镜描述，甚至写成「无」「静止」。
+/// 幻灯风险只关心「这一镜有没有运动」，所以：字符串非空且不是明确的否定就算有。
+/// （实测：写成中文运镜时用严格 bool 反序列化会把整份分镜判成格式错误，
+/// 端到端直接断在「载入」这一步。）
+fn de_bool_like<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let v = Option::<serde_json::Value>::deserialize(d).map_err(serde::de::Error::custom)?;
+    Ok(match v {
+        Some(serde_json::Value::Bool(b)) => b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Some(serde_json::Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                false
+            } else {
+                !matches!(
+                    t,
+                    "false" | "0" | "无" | "否" | "静止" | "none" | "no" | "None"
+                )
+            }
+        }
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        _ => false,
+    })
+}
+
+/// duration 的宽松解析：表格里常被当文本改，可能是 "6"、"6s"、"6秒"，也可能真的是数字。
+fn de_f64_like<'de, D>(d: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let v = Option::<serde_json::Value>::deserialize(d).map_err(serde::de::Error::custom)?;
+    Ok(match v {
+        Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(serde_json::Value::String(s)) => {
+            let t = s.trim().trim_end_matches('s').trim_end_matches('秒').trim();
+            t.parse::<f64>().unwrap_or(0.0)
+        }
+        _ => 0.0,
+    })
+}
 
 /// 一镜。字段尽量宽松（前端/技能产出的 scene_plan 字段名不完全统一）。
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -107,10 +281,10 @@ pub struct Scene {
     #[serde(alias = "intent", alias = "purpose", alias = "shot_intent")]
     pub intent: String,
     /// 是否有真实运动素材
-    #[serde(alias = "has_motion", alias = "video")]
+    #[serde(alias = "has_motion", alias = "video", deserialize_with = "de_bool_like")]
     pub motion: bool,
     /// 该镜时长（秒）
-    #[serde(alias = "duration_s", alias = "seconds")]
+    #[serde(alias = "duration_s", alias = "seconds", deserialize_with = "de_f64_like")]
     pub duration: f64,
     /// 旁白/字幕文本（空 = 纯装饰）
     #[serde(alias = "narration", alias = "voiceover", alias = "text")]
@@ -420,6 +594,20 @@ pub struct RenderRequest {
     pub cli: Option<String>,
 }
 
+/// 宽高 → hyperframes 的分辨率预设。0.9.7 只认 `--resolution` 预设名，
+/// 没有 `--width/--height`；映射不上就返回 None（让 CLI 用合成自己声明的尺寸）。
+fn resolution_preset(w: u32, h: u32) -> Option<&'static str> {
+    match (w, h) {
+        (1920, 1080) => Some("landscape"),
+        (1080, 1920) => Some("portrait"),
+        (3840, 2160) => Some("landscape-4k"),
+        (2160, 3840) => Some("portrait-4k"),
+        (1080, 1080) => Some("square"),
+        (2160, 2160) => Some("square-4k"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderResult {
@@ -538,17 +726,47 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
         cmd.arg("--no-browser-gpu");
     }
     if let (Some(w), Some(h)) = (req.width, req.height) {
-        cmd.arg("--width").arg(w.to_string()).arg("--height").arg(h.to_string());
+        // hyperframes 0.9.7 没有 --width/--height，只有 --resolution 预设
+        // （landscape 1920x1080 / portrait 1080x1920 / landscape-4k / portrait-4k / square）。
+        // 传不存在的 flag 会被 CLI 当未知参数拒掉（实测 "Unknown flag: --width"），出片直接失败，
+        // 所以这里只按预设映射，映射不上就不传，让 CLI 用合成自己声明的分辨率。
+        if let Some(preset) = resolution_preset(w, h) {
+            cmd.arg("--resolution").arg(preset);
+        }
     }
     // Chrome 路径：外部引擎默认找不到浏览器，显式给（本机实测必需）
     if !deps.chrome.is_empty() {
         cmd.env("HYPERFRAMES_BROWSER_PATH", &deps.chrome);
     }
+    // 外部引擎查 ffmpeg/ffprobe 走两套逻辑：FFMPEG_PATH 认 ffmpeg，ffprobe 则只认 PATH
+    // （实测缺 ffprobe 会直接拒渲染：✗ FFprobe not found / not found on PATH）。
+    // 本机 ffmpeg 与 ffprobe 分处两个目录，所以两个目录都要进 PATH 前缀。
+    // 顺序有讲究：ffmpeg 目录必须排在 ffprobe 目录之前。
+    // 本机 ffprobe 所在的目录（Trae CN\resources\app\bin）里还躺着一个精简版 ffmpeg
+    // （--disable-everything，不支持 image2pipe），如果它抢到 PATH 首位，hyperframes
+    // 编码阶段会直接报 "Unknown input format: 'image2pipe'" 而失败。
+    let mut path_prefix: Vec<String> = Vec::new();
+    for p in [&deps.ffmpeg, &deps.ffprobe] {
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(dir) = Path::new(p).parent() {
+            let s = dir.display().to_string();
+            if !path_prefix.iter().any(|d| d.eq_ignore_ascii_case(&s)) {
+                path_prefix.push(s);
+            }
+        }
+    }
     if !deps.ffmpeg.is_empty() {
         cmd.env("FFMPEG_PATH", &deps.ffmpeg);
+    }
+    if !deps.ffprobe.is_empty() {
+        cmd.env("FFPROBE_PATH", &deps.ffprobe);
+    }
+    if !path_prefix.is_empty() {
         cmd.env("PATH", format!(
             "{};{}",
-            Path::new(&deps.ffmpeg).parent().map(|p| p.display().to_string()).unwrap_or_default(),
+            path_prefix.join(";"),
             std::env::var("PATH").unwrap_or_default()
         ));
     }

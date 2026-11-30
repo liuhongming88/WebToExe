@@ -96,8 +96,19 @@ export interface PlanFile {
   scenes: Scene[];
 }
 
+/** 用户手工指定的依赖路径（%APPDATA%\WebToExeLhm\video_deps.json） */
+export interface DepsConfig {
+  ffmpeg: string;
+  ffprobe: string;
+  chrome: string;
+}
+
 export const videoApi = {
   videoStatus: () => invoke<VideoDeps>("video_status"),
+  /** 手工指定 ffmpeg / ffprobe / chrome 路径：校验存在 + 落盘 + 回最新探测 */
+  videoSetDeps: (kind: "ffmpeg" | "ffprobe" | "chrome", path: string) =>
+    invoke<VideoDeps>("video_set_deps", { kind, path }),
+  videoDepsConfig: () => invoke<DepsConfig>("video_deps_config"),
   videoQualityGate: (input: QualityGateInput) =>
     invoke<QualityGateResult>("video_quality_gate", { input }),
   videoRender: (req: RenderRequest) => invoke<RenderResult>("video_render", { req }),

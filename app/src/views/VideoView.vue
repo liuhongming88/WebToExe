@@ -5,6 +5,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { errMsg } from "../api/base";
 import { videoApi } from "../api/modules/video";
 import type {
@@ -43,12 +44,13 @@ const textCount = computed(() =>
 
 const depsRows = computed(() => {
   const d = deps.value;
-  if (!d) return [] as { name: string; ok: boolean; path: string }[];
+  if (!d)
+    return [] as { name: string; ok: boolean; path: string; kind: "ffmpeg" | "ffprobe" | "chrome" | null }[];
   return [
-    { name: "FFmpeg", ok: !!d.ffmpeg, path: d.ffmpeg },
-    { name: "FFprobe", ok: !!d.ffprobe, path: d.ffprobe },
-    { name: "Chrome", ok: !!d.chrome, path: d.chrome },
-    { name: "HyperFrames", ok: !!d.hyperframes, path: d.hyperframes },
+    { name: "FFmpeg", ok: !!d.ffmpeg, path: d.ffmpeg, kind: "ffmpeg" as const },
+    { name: "FFprobe", ok: !!d.ffprobe, path: d.ffprobe, kind: "ffprobe" as const },
+    { name: "Chrome", ok: !!d.chrome, path: d.chrome, kind: "chrome" as const },
+    { name: "HyperFrames", ok: !!d.hyperframes, path: d.hyperframes, kind: null },
   ];
 });
 
@@ -127,6 +129,28 @@ async function refreshDeps() {
     }
   } catch (e) {
     say("err", `依赖探测失败：${errMsg(e)}`);
+  }
+}
+
+/** 手工指定依赖路径：本机 ffmpeg 往往不在 PATH（便携版 / 备份目录），只按 PATH 探会误判成缺 */
+async function pickDep(kind: "ffmpeg" | "ffprobe" | "chrome") {
+  const titleText =
+    kind === "chrome" ? "选择 chrome.exe" : kind === "ffmpeg" ? "选择 ffmpeg.exe" : "选择 ffprobe.exe";
+  try {
+    const picked = await open({
+      title: titleText,
+      multiple: false,
+      directory: false,
+      filters: [{ name: "可执行文件", extensions: ["exe", "cmd", "bat"] }],
+    });
+    if (!picked) return;
+    const path = typeof picked === "string" ? picked : (picked as string[])[0];
+    if (!path) return;
+    deps.value = await videoApi.videoSetDeps(kind, path);
+    if (deps.value.ready) say("ok", "依赖已齐全，可以出片。");
+    else say("warn", `已记录路径，仍缺：${deps.value.missing.join(" / ")}`);
+  } catch (e) {
+    say("err", `指定路径失败：${errMsg(e)}`);
   }
 }
 
@@ -365,6 +389,14 @@ onMounted(async () => {
               <span class="dot" :class="{ ok: d.ok }" />
               <span class="dep-name">{{ d.name }}</span>
               <span class="dep-path" :title="d.path">{{ d.ok ? "就绪" : "缺失" }}</span>
+              <button
+                v-if="d.kind"
+                class="dep-pick"
+                :title="`指定 ${d.name} 的可执行文件路径（本机不在 PATH 时用）`"
+                @click="pickDep(d.kind)"
+              >
+                指定
+              </button>
             </li>
           </ul>
           <p v-if="deps" class="dep-note">
@@ -806,6 +838,22 @@ onMounted(async () => {
   margin: 10px 0 0;
   font-size: var(--fs-12);
   color: var(--t3);
+}
+/* 缺失时的手工指路按钮：只有 ffmpeg / ffprobe / chrome 三项有（hyperframes 走 openmotion 接入） */
+.dep-pick {
+  margin-left: auto;
+  padding: 1px 8px;
+  font-size: var(--fs-12);
+  color: var(--t2);
+  background: transparent;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.16));
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.dep-pick:hover {
+  color: var(--t1);
+  border-color: var(--c-accent, #4f8cff);
 }
 
 .vfoot {
