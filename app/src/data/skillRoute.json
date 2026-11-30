@@ -87,6 +87,29 @@
       "negative": ["算法题", "数据大屏", "后台管理系统", "爬虫", "视频播放器", "视频下载"]
     },
     {
+      "id": "ui_design_intelligence",
+      "title": "UI 设计智能",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 68,
+      "budget": 9000,
+      "triggers": {
+        "strong": [
+          "设计系统",
+          "字体搭配",
+          "配色方案",
+          "行业配色",
+          "design system",
+          "ux检查",
+          "无障碍检查",
+          "落地页设计",
+          "设计智能"
+        ],
+        "weak": ["配色", "字体", "落地页", "仪表盘", "后台"]
+      },
+      "negative": ["算法", "linux内核", "编译原理", "游戏引擎"]
+    },
+    {
       "id": "uizze-ui",
       "title": "Uizze UI 设计",
       "kind": "skill-package",

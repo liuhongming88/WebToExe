@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 34] = [
+const BUILTIN_SKILLS: [&str; 35] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -192,6 +192,8 @@ const BUILTIN_SKILLS: [&str; 34] = [
     "ponytail_lazy",
     // V9.4 Seedance 视频提示词导演工艺（seedance-2.0 Skill OS 蒸馏改写版，只取功能不装原包）
     "seedance_director",
+    // V9.4 UI 设计智能（ui-ux-pro-max-skill 蒸馏改写版：行业→设计系统映射 + UX 清单）
+    "ui_design_intelligence",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -2454,6 +2456,73 @@ metadata:
 - 只输出提示词（及镜头表），不解释不寒暄；预筛改写披露是唯一允许的一行备注。
 "#;
 
+// ===== UI 设计智能（行业→设计系统映射 + 交付前 UX 清单）=====
+// 来源：nextlevelbuilder/ui-ux-pro-max-skill（MIT）。只蒸馏功能不装原包：
+// 原包是 Python 检索引擎 + 全量 CSV，这里从 colors/typography/ux-guidelines 三份
+// CSV 取真实数据行，改写成平台中文执行版；材质参数仍归 html_material_design。
+const UI_DESIGN_INTELLIGENCE_MD: &str = r#"---
+name: ui_design_intelligence
+description: UI 设计智能（蒸馏改写版）：写界面前先按产品类型锁定设计系统（结构/风格/五色/字体/反模式），附交付前 UX 硬清单。用户说「配色方案」「字体搭配」「设计系统」「行业配色」「落地页设计」「UX检查」「无障碍检查」时用。
+metadata:
+  version: "1.0.0"
+---
+
+# 技能：UI 设计智能（ui_design_intelligence）
+
+你正在为 Web/移动端界面做**写码前的设计决策**。工艺与数据行蒸馏自 MIT 许可的 nextlevelbuilder/ui-ux-pro-max-skill（colors/typography/ux-guidelines 三份 CSV），非原包。
+解决的不是"怎么渲染"（材质参数归 html_material_design），而是"什么行业配什么设计"——别让模型凭感觉吐出通用紫渐变+圆角卡片。
+
+## 一、先锁设计系统，再写码
+1. 判产品类型（下表）→ 一次锁定：页面结构模式 + 风格 + 五色（主/次/CTA/背景/正文）+ 字体对 + 反模式。
+2. 多页项目把设计系统落 `design-system/MASTER.md`，逐页只写覆盖（页名.md），**不另起炉灶**；同项目所有页共用一套令牌（Design Token 全局抽离）。
+3. 三个旋钮默认值：密度=舒适（工具型可紧凑）、动效=克制（每屏 1–2 个关键动效）、变化=层级内变化（换底色/描边/间距，不换风格）。
+4. 用户已点名风格/配色 → 用户优先，下表只补反模式与清单。
+
+## 二、行业→设计映射（真实数据行蒸馏，hex 可直接用）
+| 产品 | 主色 | CTA/强调 | 背景 | 字体对方向 | 注意/反模式 |
+|---|---|---|---|---|---|
+| SaaS 通用 | #2563EB | #EA580C | #F8FAFC | 几何标题+人文正文 | 信任蓝+橙 CTA 对比 |
+| 效率工具 | #0D9488 | #EA580C | #F0FDFA | 单族字重对比 | 青绿专注+行动橙 |
+| 分析大屏 | #1E40AF | #D97706 | #F8FAFC | 单族（Inter 向） | 蓝数据+琥珀高亮 |
+| 金融大屏(暗) | #0F172A | #22C55E | #020617 | 单族+等宽数字 | 暗底+绿涨红跌 |
+| 银行/传统金融 | #0F172A | #A16207 | #F8FAFC | 衬线标题+无衬线正文 | **忌 AI 紫粉渐变**，藏青+金 |
+| 电商 | #059669 | #EA580C | #ECFDF5 | 现代无衬线 | 成功绿+紧迫橙 |
+| 奢侈品/高端 | #1C1917 | #A16207 | #FAFAF9 | 优雅衬线+干净正文 | 高级黑+金，忌花哨 |
+| 美容/SPA | #EC4899 | #8B5CF6 | #FDF2F8 | 衬线标题+细正文 | 柔粉+薰衣草紫 |
+| 教育/儿童 | #4F46E5 | #EA580C | #EEF2FF | 圆体标题+圆体正文 | 活泼靛+能量橙；托育改柔粉+安全绿 |
+| 医疗/健康 | #0891B2 | #059669 | #ECFEFF | 有机衬线+优雅无衬线 | 平静青+健康绿 |
+| 餐饮 | #DC2626 | #A16207 | #FEF2F2 | 展示体标题+正文 | 食欲红+暖金 |
+| 游戏(暗) | #7C3AED | #F43F5E | #0F0F23 | 展示体+无衬线 | 霓虹紫+玫瑰行动 |
+| 作品集/个人 | #18181B | #2563EB | #FAFAFA | 单族 | 黑白+蓝点缀 |
+| 开发者工具 | #18181B | #2563EB | #FAFAFA | 等宽标题+无衬线正文 | 代码感，等宽只给代码 |
+| 文档/知识库 | #475569 | #2563EB | #F8FAFC | 单族 | 中性灰+链接蓝，长文 65–75ch |
+| 旅游 | #0EA5E9 | #EA580C | #F0F9FF | 几何现代 | 天空蓝+冒险橙 |
+| 健身(暗) | #F97316 | #22C55E | #1F2937 | 粗展示体 | 能量橙+成功绿 |
+
+## 三、字体纪律（平台轻量底线）
+1. **系统字体栈优先**：`-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`；安装包不为字体增重。
+2. web 字体仅用户点名或消费级落地页才上：`<link>` + `display=swap`，不下载进包；标题/正文要有对比（衬线标题+无衬线正文=高端；单族字重对比=工具；圆体=儿童）。
+3. 等宽字体只给代码/数字，不给全文。
+
+## 四、交付前 UX 硬清单（高严重度在前，逐条过）
+- 对比度：正文≥4.5:1；颜色不是唯一指示。
+- 焦点：所有可交互控件（含模态内）有可见 focus ring；禁 outline-none 无替代。
+- 触控：iOS 44pt / Android 48dp / Web 24px+WCAG 例外；相邻目标间距≥8px；主交互不独依赖 hover。
+- 反馈：异步有骨架屏/spinner；按钮异步期间 disabled 防重复提交；失败就近报错；成功有确认。
+- 破坏性操作先确认（与平台安全网关同口径）。
+- 动效：尊重 prefers-reduced-motion；动画用 transform/opacity，不动 width/height/top/left；每屏 1–2 个关键动效，无限动画只给 loading。
+- 布局：z-index 走刻度 10/20/30/50，禁 9999；媒体用 aspect-ratio 预留空间防内容跳动；移动端用 dvh 不用 100vh；固定导航补 padding-top；正文限宽 65–75ch。
+- 响应式：375/768/1024/1440 四断点无横向滚动；图标用 SVG 不用 emoji。
+
+## 五、通用反模式
+- 默认 AI 紫粉渐变（金融/银行/医疗尤忌）；同屏混用多种材质；万物皆动；把 150–300ms 当万能定律（用统一 motion token）；低对比"高级灰"。
+
+## 全局规则（最高优先级）
+- 先出设计系统（结构+风格+五色+字体+反模式）再写码；材质参数查 html_material_design，本技能不重复造材质。
+- 数据行是起点不是教条：用户品牌色/点名风格优先。
+- 保持代码简洁，一次性输出完整可运行代码块；清单不过不交付。
+"#;
+
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
 const BUILTIN_SKILL_VERSION: u32 = 21;
@@ -2568,6 +2637,16 @@ pub fn ensure_default_skills() {
         .unwrap_or(true);
     if sd_stale {
         let _ = std::fs::write(&sd_path, sd_body);
+    }
+
+    // UI 设计智能同样单独版本化：只比对本文件正文，改动时静默覆盖。
+    let ui_path = dir.join("ui_design_intelligence.md");
+    let ui_body = format!("{}{}", builtin_marker(), UI_DESIGN_INTELLIGENCE_MD);
+    let ui_stale = std::fs::read_to_string(&ui_path)
+        .map(|existing| existing != ui_body)
+        .unwrap_or(true);
+    if ui_stale {
+        let _ = std::fs::write(&ui_path, ui_body);
     }
 }
 
@@ -4316,6 +4395,18 @@ mod tests {
         assert!(GAMEDEV_ROUTER_MD.contains("一次一个功能"));
         assert!(GAMEDEV_ROUTER_MD.contains("新做游戏先走流程"));
         assert!(GAMEDEV_ROUTER_MD.chars().count() <= 14_000);
+        // V9.4 UI 设计智能：注册进内置清单，行业映射/字体纪律/UX 清单齐全，不超注入上限
+        assert!(BUILTIN_SKILLS.contains(&"ui_design_intelligence"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.starts_with("---\nname: ui_design_intelligence\n"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("## 全局规则（最高优先级）"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("先锁设计系统"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("#2563EB"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("忌 AI 紫粉渐变"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("系统字体栈优先"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("4.5:1"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("prefers-reduced-motion"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.contains("MIT"));
+        assert!(UI_DESIGN_INTELLIGENCE_MD.chars().count() <= 10_000);
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
@@ -4363,6 +4454,9 @@ mod tests {
         // Seedance 导演工艺：独立版本化写入，正文与常量逐字一致（带内置标记）
         let sd = std::fs::read_to_string(dir.join("seedance_director.md")).unwrap();
         assert_eq!(sd, format!("{}{}", builtin_marker(), SEEDANCE_DIRECTOR_MD));
+        // UI 设计智能：独立版本化写入，正文与常量逐字一致
+        let ui = std::fs::read_to_string(dir.join("ui_design_intelligence.md")).unwrap();
+        assert_eq!(ui, format!("{}{}", builtin_marker(), UI_DESIGN_INTELLIGENCE_MD));
         // 升级后的内置技能必须带当前版本标记 + 视觉质量层（儿童模式 UI 漂亮的根基）
         let gui = std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap();
         assert!(
