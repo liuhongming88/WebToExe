@@ -331,11 +331,12 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     },
 
     /** 从真实意图草稿建立串行任务图。图错误必须显式失败，不能静默揉回单步。 */
-    async startStructuredRun(tasks: IntentTaskDraft[], sourceText: string): Promise<boolean> {
+    async startStructuredRun(tasks: IntentTaskDraft[], sourceText: string, domain?: string): Promise<boolean> {
       try {
         const employees = useEmployeeStore();
         if (!employees.loaded) await employees.loadEmployees();
-        const assignments = planStructuredTaskAssignments(tasks, sourceText, employees.all);
+        // 【意图洞察员进链】副脑 domain 传入分派：产物步按领域选执行员工（game→游戏岗等）。
+        const assignments = planStructuredTaskAssignments(tasks, sourceText, employees.all, domain);
         // 执行前检查完整任务图：后续步骤无人有权承接时，不先执行上游制造部分交付。
         const preflightError = Object.values(assignments).find((assignment) => assignment.blockedReason)?.blockedReason;
         if (preflightError) {
@@ -828,12 +829,41 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         // 中枢大脑以模型为准：resolveIntent 已用副脑 / 免费池 / 网页 AI 判出 intentAction，
         // 用它回写 this.intent，让「👑 意图判定」日志与后续闸门都跟模型一致（正则只兜底）。
         // 否则平台「比模型傻」——正则高置信硬挡模型，正是张冠李戴的病根。
+        // 【主脑 100% 权威】用户意图必须由模型理解：只要真实模型（副脑/免费池/网页 AI）
+        // 给出有效动作，就无条件回写，不再卡 70 分置信门槛——模型说了算，正则只当断网兜底。
         const modelIntent = intentActionToUserIntent(requirement.intentAction?.action);
-        if (modelIntent && (requirement.intentAction?.confidence ?? 0) >= 70) {
+        const realModelHit = requirement.intentActionSource === "brain"
+          || requirement.intentActionSource === "free-pool"
+          || requirement.intentActionSource === "web-ai";
+        if (modelIntent && realModelHit) {
           if (this.intent !== modelIntent) {
             this.intent = modelIntent;
-            log.push("ORCHESTRATOR", `👑 意图判定（模型副脑）：${INTENT_LABEL[this.intent]}`, "info");
+            log.push(
+              "ORCHESTRATOR",
+              `👑 意图判定（模型副脑，主脑权威）：${INTENT_LABEL[this.intent]}`,
+              "info",
+            );
           }
+        } else if (modelIntent && (requirement.intentAction?.confidence ?? 0) >= 70) {
+          // 非真实模型（local 关键词降级）但高置信：作为弱权威兜底仍可回写，但标注来源
+          if (this.intent !== modelIntent) {
+            this.intent = modelIntent;
+            log.push("ORCHESTRATOR", `👑 意图判定（本地降级兜底）：${INTENT_LABEL[this.intent]}`, "info");
+          }
+        }
+        // 【意图洞察员进链】主脑理解（副脑完整语义）显式交接给下游：domain 决定执行员工池、
+        // target 决定产物名、features/constraints 注入执行提示词——不再是「只判动作」。
+        if (requirement.intentAction?.domain || requirement.intentAction?.target) {
+          const ir = requirement.intentAction;
+          log.push(
+            "ORCHESTRATOR",
+            `🧠 意图洞察员交付：动作=${ir.action}｜域=${ir.domain || "未定"}｜产物=${
+              ir.target || "未定"
+            }${ir.features?.length ? `｜功能=${ir.features.join("、")}` : ""}${
+              ir.constraints?.length ? `｜约束=${ir.constraints.join("、")}` : ""
+            }${ir.goal ? `｜目标=${ir.goal}` : ""}`,
+            "info",
+          );
         }
         const drafts = requirement.intentTasks ?? [];
         if (drafts.length >= 2) {
@@ -842,7 +872,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
             `👑 已接收 ${drafts.length} 个真实结构化步骤：串行执行、紧凑交棒、逐步独立验收`,
             "info",
           );
-          const pending = this.startStructuredRun(drafts, effectiveText);
+          const pending = this.startStructuredRun(drafts, effectiveText, requirement.intentAction?.domain);
           if (wait) return await pending;
           void pending;
           this.running = false;

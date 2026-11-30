@@ -323,6 +323,42 @@ describe("结构化任务员工分派", () => {
     expect(assignments.report.allowedTools).toEqual([]);
     expect(assignments.report.blockedReason).toContain("不改派");
   });
+
+  it("意图洞察员进链：domain=game 且游戏执行岗在场 → 产物步派给 game_executor", () => {
+    const withGame = [
+      ...employees,
+      { id: "game_executor", name: "游戏执行员工", kind: "agent", aliases: ["游戏执行"], outputs: ["sources", "artifact"], permissions: { writeFiles: true, execute: true } },
+    ];
+    const gameTasks = [
+      { id: "analysis", title: "理解游戏需求", goal: "形成需求 IR", action: "analyze" },
+      { id: "game", title: "实现游戏", goal: "写可玩的迷宫", action: "create", dependsOn: ["analysis"], outputs: ["src/index.html"] },
+    ];
+    const assignments = planStructuredTaskAssignments(gameTasks, "做个3D迷宫游戏", withGame, "game");
+    expect(assignments.game).toMatchObject({ owner: "game_executor", ownerLocked: false });
+    expect(assignments.game.allowedTools).toContain("write_text");
+  });
+
+  it("意图洞察员进链：domain=data 且大屏岗在场 → 产物步派给 dashboard_executor", () => {
+    const withDash = [
+      ...employees,
+      { id: "dashboard_executor", name: "大屏执行员工", kind: "agent", aliases: ["大屏执行"], outputs: ["sources", "artifact"], permissions: { writeFiles: true, execute: true } },
+    ];
+    const dashTasks = [
+      { id: "dash", title: "生成大屏", goal: "写数据大屏 HTML", action: "create", outputs: ["src/index.html"] },
+    ];
+    const assignments = planStructuredTaskAssignments(dashTasks, "做个数据大屏看板", withDash, "data");
+    expect(assignments.dash).toMatchObject({ owner: "dashboard_executor", ownerLocked: false });
+  });
+
+  it("意图洞察员进链：domain 对应执行岗不在场 → 回退 executor_agent 且不阻塞", () => {
+    // 员工清单里没有 game_executor / dashboard_executor：领域岗缺位时自动回退项目经理。
+    const gameTasks = [
+      { id: "game", title: "实现游戏", goal: "写可玩的迷宫", action: "create", outputs: ["src/index.html"] },
+    ];
+    const assignments = planStructuredTaskAssignments(gameTasks, "做个3D迷宫游戏", employees, "game");
+    expect(assignments.game).toMatchObject({ owner: "executor_agent", ownerLocked: false });
+    expect(assignments.game.blockedReason).toBeUndefined();
+  });
 });
 
 describe("useEmployeeStore.runEmployeeCommand（P2 路由入口）", () => {

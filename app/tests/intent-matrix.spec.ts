@@ -204,9 +204,15 @@ describe("@员工岗位化：指谁 = 谁干自己那一摊（不是换个称呼
     expect(missing.map((a) => a.id)).toEqual([]);
   });
 
-  it("只有总控与项目经理交回完整流水线，其余部门自办", () => {
+  it("总控与执行岗（项目经理 + 领域执行岗）交回完整流水线，其余部门自办", () => {
     const dispatchIds = agents.filter((a) => !stationHandlesOwn(a.id)).map((a) => a.id).sort();
-    expect(dispatchIds).toEqual(["executor_agent", "orchestrator_agent"]);
+    // 领域执行岗（game_executor / dashboard_executor）按副脑 domain 分派到岗后走同一流水线
+    expect(dispatchIds).toEqual([
+      "dashboard_executor",
+      "executor_agent",
+      "game_executor",
+      "orchestrator_agent",
+    ]);
   });
 
   it("每个自办岗位的职责不与别的岗位重复（不得都是一个字面话）", () => {

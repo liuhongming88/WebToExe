@@ -318,8 +318,12 @@ function preferredAnalysisOwner(draft: IntentTaskDraft): string {
 /** 能力 + 输出契约 + 工具权限三重校验；显式负责人不满足时绝不改派。 */
 function supportsStructuredDraft(emp: EmployeeMeta, draft: IntentTaskDraft, analysis: boolean): boolean {
   if (emp.kind !== "agent") return false;
-  if (emp.id === "executor_agent") return emp.permissions?.writeFiles === true;
-  if (!analysis || emp.id !== preferredAnalysisOwner(draft)) return false;
+  // 执行岗（writeFiles=true：executor_agent / game_executor / dashboard_executor 等）可承接
+  // 任何产物步；显式 @执行 分派时连分析步也放行（用户锁定执行岗，不允许静默改派）。
+  if (!analysis || emp.permissions?.writeFiles === true) {
+    return emp.permissions?.writeFiles === true;
+  }
+  if (emp.id !== preferredAnalysisOwner(draft)) return false;
   const requiredOutputs: Record<string, string[]> = {
     reviewer_agent: ["review_verdict", "root_cause"],
     requirement_analyst: ["requirement_spec"],
@@ -331,15 +335,35 @@ function supportsStructuredDraft(emp: EmployeeMeta, draft: IntentTaskDraft, anal
 /**
  * 把真实意图草稿分派给员工。自动分派可在同能力候选人中选择；显式 @员工 锁定全部步骤，
  * 任一步越权都会在执行前阻塞整张运行，避免先做一半再换人。
+ *
+ * 【意图洞察员进链 · 2026-11-30】`domain`（副脑理解的功能域）用于产物步选执行员工：
+ * game→game_executor（游戏岗）、data→dashboard_executor（大屏岗）、tool→executor_agent（默认）。
+ * 意图理解（主脑 100%）现在真正决定「派给谁干」，不再是所有产物步一律 execuitor_agent。
  */
 export function planStructuredTaskAssignments(
   tasks: readonly IntentTaskDraft[],
   sourceText: string,
   employees: readonly EmployeeMeta[],
+  domain?: string,
 ): Record<string, TaskStepAssignment> {
   const mention = matchMention(sourceText);
   const explicit = mention.token ? resolveMention(mention.token, employees) : null;
   const assignments: Record<string, TaskStepAssignment> = {};
+
+  // 领域执行岗映射：副脑 domain → 优先执行员工 id（不存在则回退 executor_agent）
+  const DOMAIN_EXECUTOR: Record<string, string> = {
+    game: "game_executor",
+    data: "dashboard_executor",
+    tool: "executor_agent",
+    network: "executor_agent",
+    vision: "executor_agent",
+    audio: "executor_agent",
+  };
+  const execForDomain = (d?: string): string => {
+    const want = (d ?? "").trim().toLowerCase();
+    const id = DOMAIN_EXECUTOR[want] ?? "executor_agent";
+    return id;
+  };
 
   if (mention.token) {
     const unsupported = tasks.find((draft) => {
@@ -365,8 +389,14 @@ export function planStructuredTaskAssignments(
 
   for (const [index, draft] of tasks.entries()) {
     const analysis = isAnalysisDraft(draft);
-    const preferred = analysis ? preferredAnalysisOwner(draft) : "executor_agent";
-    const candidates = analysis ? [preferred, "executor_agent"] : ["executor_agent"];
+    // 【意图洞察员进链】产物步按副脑 domain 选执行员工（game→游戏岗、data→大屏岗）；
+    // 领域岗不存在/不满足校验则回退 executor_agent（supportsStructuredDraft 会兜住）。
+    const preferred = analysis
+      ? preferredAnalysisOwner(draft)
+      : execForDomain(domain ?? "");
+    const candidates = analysis
+      ? [preferred, "executor_agent"]
+      : [preferred, "executor_agent"];
     const owner = candidates
       .map((id) => employees.find((emp) => emp.id === id))
       .find((emp): emp is EmployeeMeta => Boolean(emp && supportsStructuredDraft(emp, draft, analysis)));
@@ -468,6 +498,8 @@ export const STATION_DUTY: Record<string, string> = {
   skill_agent: "配技能：列已装技能并挑最合适的那把",
   dep_fetch: "查环境：工具链与依赖现状（缺什么一目了然）",
   executor_agent: "开工：走完整写作 / 编译流水线",
+  game_executor: "开工（游戏域）：按副脑 domain=game 分派到岗，走完整写作 / 编译流水线",
+  dashboard_executor: "开工（大屏域）：按副脑 domain=data 分派到岗，走完整写作 / 编译流水线",
   reviewer_agent: "审代码：对给定代码或报错做静态审查",
   guardian_agent: "报风控：熔断 / 卡死 / 重复报错现状",
   healer_agent: "查自举：环境体检 + 可修项清单（不自动改盘）",
@@ -477,10 +509,11 @@ export const STATION_DUTY: Record<string, string> = {
   mode_scout_agent: "看情境：当前模式 / 通道口径 / 这份需求该走哪条路",
 };
 
-/** 该员工是否自己办岗位动作（false = 交回总控流水线，只有总控/执行两个） */
+/** 该员工是否自己办岗位动作（false = 交回总控流水线，只有总控/执行岗交回） */
 export function stationHandlesOwn(id: string): boolean {
   if (!STATION_DUTY[id]) return false;
-  return id !== "orchestrator_agent" && id !== "executor_agent";
+  // 执行岗（项目经理 + 领域执行岗）与总控交回完整流水线，其余部门自办
+  return id !== "orchestrator_agent" && id !== "executor_agent" && id !== "game_executor" && id !== "dashboard_executor";
 }
 
 /**
