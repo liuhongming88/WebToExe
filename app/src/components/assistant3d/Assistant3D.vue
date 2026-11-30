@@ -121,12 +121,12 @@ watch(
   position: relative;
   width: 100%;
   min-height: 160px;
-  border-radius: 16px;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 90% at 50% 0%, rgba(56, 130, 246, 0.16), transparent 60%),
-    linear-gradient(180deg, rgba(14, 20, 32, 0.9), rgba(8, 11, 18, 0.96));
-  border: 1px solid rgba(120, 170, 255, 0.16);
+  /* 悬浮在界面右下角：无卡片背景（透明，直接叠在界面/网页之上），
+     仅保留 3D 舞台 + 状态徽标；如需恢复卡片背景改回渐变+边框即可 */
+  overflow: visible;
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 .a3d-stage {
   position: absolute;
