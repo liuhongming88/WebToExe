@@ -9,7 +9,6 @@ import { useLogStore } from "../../stores/log";
 import { useRunStateStore } from "../../stores/runState";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import EvolvePanel from "./EvolvePanel.vue";
-import SysDiagPanel from "./SysDiagPanel.vue";
 
 const route = useRoute();
 const layout = useLayoutStore();
@@ -310,8 +309,6 @@ async function applyBootstrapUpdate() {
         </div>
       </div>
     </details>
-
-    <SysDiagPanel />
 
     <EvolvePanel />
 

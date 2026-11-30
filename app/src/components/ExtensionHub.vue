@@ -51,6 +51,7 @@ import CruiseConsole from "./hub/CruiseConsole.vue";
 import RoundtableLog from "./hub/RoundtableLog.vue";
 import McpHubPanel from "./hub/McpHubPanel.vue";
 import ConnectorPanel from "./hub/ConnectorPanel.vue";
+import ProcManagerPanel from "./hub/ProcManagerPanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -1006,7 +1007,7 @@ async function editPrivateNode(channelId: string) {
 // - 「发现技能 + 天梯热榜」合并为一个【技能天梯热榜】：热榜置顶 + 发现技能 + 已安装 + 添加本地同页折叠；
 //   旧 id "rank" / "installed" / "addlocal" 别名直达，不破坏既有入口。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "toolbox";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   team: "office",
@@ -1059,6 +1060,8 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group:
 
   // ④ 提示词放最右
   { id: "prompts", label: "提示词", icon: "sparkle", group: "工具", tip: "prompts.chat 搜索 · 一键存为技能" },
+  // ⑤ 工具箱：系统自查 / 进程管理（L7 自我管理——AI 调 MCP 或长任务卡死时清僵尸进程）
+  { id: "toolbox", label: "工具箱", icon: "wrench", group: "工具", tip: "进程管理（枚举 / 按名终止，走安全审批）：清理卡死的 MCP 或长任务进程，不必重启平台" },
 ];
 
 /** 左侧分组导航：按 tabs 原顺序归组（协作 / 能力 / 资源 / 工具），组内顺序 = 页签顺序，一个都不丢 */
@@ -1786,6 +1789,12 @@ watch(
           <div v-show="activeTab === 'connectors'" class="ext-section">
             <div class="ext-section-title">连接器 · GitHub / 对象存储</div>
             <ConnectorPanel />
+          </div>
+
+          <!-- ---- Tab · 工具箱（V9.1：进程管理 · L7 自我管理）---- -->
+          <div v-show="activeTab === 'toolbox'" class="ext-section">
+            <div class="ext-section-title">工具箱 · 进程管理</div>
+            <ProcManagerPanel />
           </div>
 
           <!-- ---- 折叠区 · ✨ 添加本地技能（并入「技能天梯热榜」Tab，默认收起） ---- -->

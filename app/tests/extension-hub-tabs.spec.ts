@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(8); // 已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室
+    expect(labels.length).toBe(9); // 已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室，工具箱 V9.1 新增
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -62,6 +62,7 @@ describe("扩展中心顶部 Tab", () => {
       "Token 福利",
       "手机遥控",
       "提示词",
+      "工具箱",
     ]);
     wrapper.unmount();
   });
@@ -98,7 +99,7 @@ describe("扩展中心顶部 Tab", () => {
     const nav = wrapper.find(".ext-tabs");
     expect(nav.exists()).toBe(true);
     // 切换后能把激活页签滚入可视区（scrollIntoView 被调用）
-    expect(wrapper.findAll(".ext-tab").length).toBe(8); // 与 tabs 数组一致
+    expect(wrapper.findAll(".ext-tab").length).toBe(9); // 与 tabs 数组一致
     wrapper.unmount();
   });
 });

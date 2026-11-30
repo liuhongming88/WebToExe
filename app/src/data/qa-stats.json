@@ -1,82 +1,82 @@
 {
-  "generatedAt": "2026-11-30 17:56",
-  "rustTests": 1155,
+  "generatedAt": "2026-11-30 20:25",
+  "rustTests": 1165,
   "rustIgnored": 32,
-  "frontendTests": 2511,
+  "frontendTests": 2524,
   "specFiles": 226,
   "ipcCommands": 360,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 201080,
-  "frontendLines": 99178,
-  "rustLines": 101902,
-  "builtinSkills": 33,
-  "builtinSkillVersion": 20,
+  "codeLines": 202475,
+  "frontendLines": 99852,
+  "rustLines": 102623,
+  "builtinSkills": 35,
+  "builtinSkillVersion": 21,
   "gamedevSkills": 80,
-  "agents": 13,
+  "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 897,
-  "commitsLast7d": 255,
-  "commitsToday": 28,
+  "gitCommits": 911,
+  "commitsLast7d": 269,
+  "commitsToday": 42,
   "recentCommits": [
     {
-      "hash": "d5dc84f",
+      "hash": "b3389aa",
       "date": "2026-11-30",
-      "subject": "feat(revision): 写盘并发保护 CAS——过期读取不再覆盖别人新改动 + .wte 写入台账"
+      "subject": "feat(sysdiag): 系统排查轻量入口——进程列表/终止 + 注册表只读查看（ps/reg 打通）"
     },
     {
-      "hash": "f4926f3",
+      "hash": "f27658f",
       "date": "2026-11-30",
-      "subject": "feat(skill): 内置 ponytail_lazy 最小改动纪律（33 个内置技能）+ 主脑常驻三闸 + 补 BrainConfig 测试缺字段"
+      "subject": "fix(integrate): 打通三处按钮/功能断线——扩展包导入·回到第N轮·环境基线"
     },
     {
-      "hash": "8538212",
+      "hash": "37ef20a",
       "date": "2026-11-30",
-      "subject": "fix(brain): 统一按 BrainConfig 判 API 链路——开发者模式不再误落免费池"
+      "subject": "feat(skill): 内置 ui_design_intelligence（ui-ux-pro-max-skill MIT 蒸馏：17 行业真实配色映射+字体"
     },
     {
-      "hash": "14348f3",
+      "hash": "4ce9f8c",
       "date": "2026-11-30",
-      "subject": "refactor(brain): 移除与 pickBrainActionHint 重复的模型链裁决助手"
+      "subject": "feat(intent): 任务级语义透传 + 置信度校准（②④⑤）"
     },
     {
-      "hash": "edb7a35",
+      "hash": "6fcd143",
       "date": "2026-11-30",
-      "subject": "fix(openmotion): 内置技能正文改为免注册形态 + 单独版本化覆盖"
+      "subject": "feat(intent): 执行侧语义接住——RequirementSpec 补 features/constraints/target"
     },
     {
-      "hash": "edf0a1b",
+      "hash": "b591b24",
       "date": "2026-11-30",
-      "subject": "feat(openmotion): 免注册接入形态（只挂技能包+模板库）+ GitHub 镜像回退 + 高级区两列等宽"
+      "subject": "feat(gamedev): 路由器并入 CCGS 生产流程纪律蒸馏版（提问→brief→首建→对账→交棒/成长loop/流程预算/收尾，MIT 只取流程不引 "
     },
     {
-      "hash": "d0ca073",
+      "hash": "586177f",
       "date": "2026-11-30",
-      "subject": "fix(brain): 中枢意图裁决补漏——local 关键词不得当语义权威 + 模型链动作按优先级收敛"
+      "subject": "feat(intent): 主脑100%理解意图 + 意图洞察员进链 + 领域执行员工池"
     },
     {
-      "hash": "0a7c755",
+      "hash": "1716fd8",
       "date": "2026-11-30",
-      "subject": "feat(engine): OpenMotion 一键接入（自动 clone/装依赖/构建/启动/挂载）+ 面板版式统一"
+      "subject": "fix(gateway): 探测超时不再缩短长冷却（6h硬冷宫不被30s覆盖）"
     },
     {
-      "hash": "1320bc5",
+      "hash": "02e0ab9",
       "date": "2026-11-30",
-      "subject": "feat(brain): MCP 工具清单常驻注入 + openmotion_video 内置技能（32 个）"
+      "subject": "feat(skill): 内置 seedance_director 视频提示词导演工艺（seedance-2.0 Skill OS MIT 蒸馏改写版，只取功能"
     },
     {
-      "hash": "8941fe7",
+      "hash": "6572d9d",
       "date": "2026-11-30",
-      "subject": "feat(engine): OpenMotion 作为外部引擎接入——stdio<->HTTP MCP 桥 + 状态机/启动/挂载"
+      "subject": "fix(gateway): 5xx 不再冷却整台主机——单模型 503 不连累同源轻量模型"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-17",
-      "n": 9
+      "n": 3
     },
     {
       "date": "11-18",
@@ -128,14 +128,14 @@
     },
     {
       "date": "11-30",
-      "n": 28
+      "n": 42
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-11-30",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 304 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 318 次提交",
       "untagged": true
     },
     {
@@ -181,7 +181,7 @@
   ],
   "rustFiles": 137,
   "stores": 95,
-  "components": 86,
+  "components": 87,
   "apiModules": 18,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（137 个文件，#[test]/#[tokio::test] 计数）",
