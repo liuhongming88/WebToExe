@@ -50,17 +50,6 @@ function animateCount() {
   };
   raf = requestAnimationFrame(tick);
 }
-watch(
-  () => props.visible,
-  (v) => {
-    if (v) {
-      progress.value = 0;
-      animateCount();
-      void loadRuntime();
-    }
-  },
-  { immediate: true },
-);
 onBeforeUnmount(() => cancelAnimationFrame(raf));
 
 /* ---------------- 实时时钟 ---------------- */
@@ -206,6 +195,19 @@ async function loadRuntime() {
     embeddingModel.value = "";
   }
 }
+// watch 必须放在 embeddingModel 声明之后：immediate 在 setup 期同步触发，
+// 放在声明前会 TDZ ReferenceError，首渲染整面板崩溃（体检 #1）。
+watch(
+  () => props.visible,
+  (v) => {
+    if (v) {
+      progress.value = 0;
+      animateCount();
+      void loadRuntime();
+    }
+  },
+  { immediate: true },
+);
 const memKinds: { k: string; label: string; color: string }[] = [
   { k: "issue", label: "失败", color: "#f472b6" },
   { k: "fix", label: "修复", color: "#34f5c5" },
