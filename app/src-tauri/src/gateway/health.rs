@@ -501,7 +501,13 @@ impl ProviderHealthPool {
             s.last_error = Some(err.to_string());
             s.last_update = Some(now);
             s.update_latency(latency_ms);
-            s.degraded_until = Some(now + DEGRADE_RATE_LIMIT);
+            // 只做「不缩短」更新：若该节点已在 30 分钟/6 小时档冷却中，
+            // 一次探测超时不能把长冷宫改成 30 秒（否则死节点又被拉回常规轮询）。
+            let target = now + DEGRADE_RATE_LIMIT;
+            let keep = s.degraded_until.map(|t| t > target).unwrap_or(false);
+            if !keep {
+                s.degraded_until = Some(target);
+            }
         }
         self.persist_cooldowns();
     }
@@ -795,6 +801,20 @@ mod tests {
         assert!(
             left >= COOLDOWN_LONG - Duration::from_secs(5),
             "主机级冷却应至少 30 分钟，实际 {left:?}"
+        );
+    }
+
+    #[test]
+    fn probe_timeout_never_shortens_hard_block() {
+        // 半开探测超时只能「不缩短」：否则 6 小时硬冷宫会被一次超时改成 30 秒，死节点重回轮询
+        let pool = ProviderHealthPool::new();
+        pool.note_hard_block("hb", 80, "Free usage limit reached");
+        let before = pool.degraded_left("hb");
+        pool.note_probe_timeout("hb", 90, "预算切片内未出首字（探测）");
+        let after = pool.degraded_left("hb");
+        assert!(
+            after >= before - Duration::from_secs(2),
+            "探测超时不应缩短冷却：before={before:?} after={after:?}"
         );
     }
 
