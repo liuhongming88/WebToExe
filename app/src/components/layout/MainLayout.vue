@@ -1980,8 +1980,10 @@ onBeforeUnmount(() => {
   border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--bg-base);
   overflow: hidden; position: relative;
 }
-/* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
-.center-web { flex: 1; min-height: 0; min-width: 0; display: flex; }
+/* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里）。
+   同时允许横向滚动（overflow-x: auto）：AI 内容（代码块/宽表格）超出右缘时可滚动，
+   而不是被 .center (overflow: hidden) 硬裁掉而表现为「跑出右边被右侧栏截断」。 */
+.center-web { flex: 1; min-height: 0; min-width: 0; display: flex; overflow-x: auto; overflow-y: hidden; }
 /* V6.0 主脑面板：任务日志流 + 需求输入栏，中栏底部固定条（不悬浮覆盖网页——
    原生 Webview 是 HWND，z-index 管不住会盖住气泡；改 flex 布局让网页占上、面板占下）。 */
 .brain-zone {
