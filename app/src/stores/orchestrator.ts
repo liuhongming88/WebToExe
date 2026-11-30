@@ -262,6 +262,23 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           rs.setPaused(false);
           this.runTaskId = rs.current.taskId;
         }
+        // 【断线修复 · run_state_checksums】保存检查点前采集项目源码基线（仅当尚未采集）。
+        // 此前 recordEnv() 定义了却无人调用，resumeTask 的环境漂移检测因 envChecksums 恒空
+        // 永远不触发——恢复断点续跑时无法感知源码已被改动。这里补上唯一接线点。
+        if (rs.current && !Object.keys(rs.current.envChecksums ?? {}).length) {
+          const proot = useProjectStore().root;
+          if (proot) {
+            try {
+              const bundle = await api.readProjectSources(proot);
+              await rs.recordEnv(
+                proot,
+                bundle.files.map((f) => f.path),
+              );
+            } catch {
+              /* 基线采集失败不阻断检查点保存（增强能力，静默降级） */
+            }
+          }
+        }
         await rs.save();
       } catch {
         // 检查点属于增强能力：失败不影响本轮真实任务

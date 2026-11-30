@@ -4,12 +4,13 @@ import { useAgentStore } from "../../stores/agent";
 import { useBuildStore, type BuildStage } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
 import { useRuntimeStore } from "../../stores/runtime";
-import { api } from "../../api/invoke";
+import { api, errMsg } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import { useBootstrapStore } from "../../stores/bootstrap";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useSkillsStore } from "../../stores/skills";
 import { useAgentNameStore, DEFAULT_AGENT_NAME } from "../../stores/agentName";
+import { useProjectStore } from "../../stores/project";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -20,6 +21,7 @@ const bootstrap = useBootstrapStore();
 const devmode = useDevmodeStore();
 const skills = useSkillsStore();
 const agentName = useAgentNameStore();
+const project = useProjectStore();
 const list = ref<HTMLElement | null>(null);
 
 /** 🐛 捕获最近报错并交给副大脑修复（仅开发者自举模式可用） */
@@ -44,6 +46,41 @@ async function reinjectBridge() {
 }
 /** 用户是否停在日志底部：往上翻看历史时不强制抢回底部 */
 const stick = ref(true);
+
+/** 【断线修复 · list_snapshots/rollback_snapshot】「回到第 N 轮」：快照轮次列表 + 回滚。
+ * 此前 rollbackTo() 完整实现却无任何 UI 入口（半成品），这里是唯一接线点。 */
+const snapOpen = ref(false);
+const snapLoading = ref(false);
+const snapList = ref<Array<{ round: number; tsMs: number; files: string[] }>>([]);
+
+async function loadSnapshots() {
+  if (!project.root) {
+    log.push("SNAP", "请先打开项目目录，再查看可回滚的快照轮次", "warn");
+    return;
+  }
+  snapLoading.value = true;
+  try {
+    snapList.value = await api.listSnapshots(project.root);
+  } catch (e) {
+    log.push("SNAP", `读取快照轮次失败：${errMsg(e)}`, "err");
+  } finally {
+    snapLoading.value = false;
+  }
+}
+
+async function toggleSnapshots() {
+  snapOpen.value = !snapOpen.value;
+  if (snapOpen.value && !snapList.value.length) await loadSnapshots();
+}
+
+async function doRollback(round: number) {
+  const ok = await agent.rollbackTo(round);
+  if (ok) {
+    snapOpen.value = false;
+    snapList.value = [];
+    toast.push(`已回到第 ${round} 轮并重新构建。`);
+  }
+}
 
 /** 日志标签显示名（内部大写标签 → 界面展示名） */
 const TAG_LABELS: Record<string, string> = {
@@ -154,6 +191,29 @@ watch(
         <button class="reinject-btn" @click="reinjectBridge" title="强制重新注入网页桥接脚本（RPA 失效时一键救场）">
           🔄 刷新桥接
         </button>
+        <button
+          class="reinject-btn snap-toggle"
+          :disabled="snapLoading"
+          @click="toggleSnapshots"
+          title="列出 write_code 落盘前的自动快照轮次，可一键回滚到任意一轮（编译失败自救）"
+        >
+          🕘 {{ snapOpen ? "收起轮次" : "回到第 N 轮" }}
+        </button>
+      </div>
+    </div>
+    <!-- 【断线修复】快照轮次下拉：每轮一个「回滚」，调 agent.rollbackTo(round) -->
+    <div v-if="snapOpen" class="snap-drop">
+      <div v-if="snapLoading" class="snap-empty">读取快照轮次中…</div>
+      <div v-else-if="!snapList.length" class="snap-empty">
+        还没有可回滚的快照轮次（write_code 写入前会自动快照；编译失败后这里会出现「回到第 N 轮」）
+      </div>
+      <div v-else class="snap-rows">
+        <div v-for="s in [...snapList].reverse()" :key="s.round" class="snap-row">
+          <span class="snap-info">第 {{ s.round }} 轮 · {{ s.files.length }} 个文件</span>
+          <button class="snap-btn" :disabled="agent.phase === 'compiling'" @click="doRollback(s.round)">
+            回滚
+          </button>
+        </div>
       </div>
     </div>
     <div ref="list" class="log" @scroll.passive="onLogScroll">
@@ -187,6 +247,29 @@ watch(
   border-bottom: 1px solid var(--border-color);
 }
 .head-title { font-size: var(--fs-12); font-weight: 600; color: var(--text-muted); }
+/* 【断线修复】回到第 N 轮：快照轮次下拉 */
+.snap-toggle { white-space: nowrap; }
+.snap-drop {
+  flex-shrink: 0; max-height: 40%; overflow-y: auto;
+  margin: 0 10px; padding: 8px 10px;
+  border: 1px solid var(--border-color); border-top: none;
+  background: var(--bg-panel, var(--bg-main));
+  font-size: 12px;
+}
+.snap-empty { color: var(--text-muted); padding: 4px 2px; }
+.snap-rows { display: flex; flex-direction: column; gap: 4px; }
+.snap-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 8px; border-radius: 4px; background: var(--bg-hover, rgba(128,128,128,0.08));
+}
+.snap-info { color: var(--text-main); }
+.snap-btn {
+  flex-shrink: 0; padding: 2px 10px; border-radius: 4px;
+  border: 1px solid var(--border-color); background: transparent;
+  color: var(--accent); cursor: pointer; font-size: 12px;
+}
+.snap-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.snap-btn:hover:not(:disabled) { background: var(--accent); color: #fff; }
 .log {
   flex: 1; overflow-y: auto; padding: 10px 12px;
   font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; line-height: 1.6;

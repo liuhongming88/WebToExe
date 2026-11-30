@@ -435,6 +435,39 @@ async function saveEmbedding() {
   }
 }
 
+/** 【断线修复 · pick_brain_pack】从副脑扩展包导入：选本地 .json → 返回
+ *  {baseUrl, model, apiKey, timeoutMs?}，填入 BrainConfig 顶层字段并保存。
+ * 此前该命令后端+API 封装齐全却无任何 UI 消费方（死端），这里是唯一接线点。 */
+async function importBrainPack() {
+  if (saving.value) return;
+  const pack = await api.pickBrainPack();
+  if (!pack) {
+    msg.value = "已取消：未选择扩展包";
+    return;
+  }
+  if (!pack.baseUrl?.trim() || !pack.model?.trim()) {
+    msg.value = `扩展包无效：${errMsg(new Error("缺 baseUrl/model"))}`;
+    return;
+  }
+  saving.value = true;
+  try {
+    const next: BrainConfig = {
+      ...cfg,
+      baseUrl: pack.baseUrl.trim(),
+      model: pack.model.trim(),
+      apiKey: (pack.apiKey ?? "").trim(),
+      ...(pack.timeoutMs ? { timeoutMs: pack.timeoutMs } : {}),
+    };
+    const saved = await api.saveBrainConfig(next);
+    Object.assign(cfg, saved);
+    msg.value = `✅ 已从扩展包导入：${saved.model}（${saved.baseUrl}）`;
+  } catch (e) {
+    msg.value = `导入失败：${errMsg(e)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
 async function toggleMode() {
   if (saving.value) return;
   if (mode.value === "free") {
@@ -644,6 +677,12 @@ defineExpose({ toggleMode, goWelfare });
     <!-- API 直连：自动择优/手动单选 + 大厂预置（只填 Key）+ 自定义 API（可增删/测试） -->
     <template v-else>
       <div class="mg-api">
+        <div class="mg-import">
+          <button class="mg-link" :disabled="saving" @click="importBrainPack()">
+            📦 从扩展包导入
+          </button>
+          <small>选择副脑扩展包 JSON，自动填入连接地址 / 模型 / Key（原手动编辑被覆盖）</small>
+        </div>
         <!-- 选择方式：自动择优（按任务选最快最优模型）/ 手动单选 -->
         <div class="mg-select-mode">
           <label class="mg-mode" :class="{ on: autoSelect }">
