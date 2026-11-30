@@ -1,27 +1,32 @@
 {
-  "generatedAt": "2026-11-30 16:00",
+  "generatedAt": "2026-11-30 17:41",
   "rustTests": 1146,
   "rustIgnored": 32,
-  "frontendTests": 2495,
-  "specFiles": 225,
+  "frontendTests": 2502,
+  "specFiles": 226,
   "ipcCommands": 359,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 200163,
-  "frontendLines": 98895,
-  "rustLines": 101268,
-  "builtinSkills": 32,
+  "codeLines": 200394,
+  "frontendLines": 99032,
+  "rustLines": 101362,
+  "builtinSkills": 33,
   "builtinSkillVersion": 20,
   "gamedevSkills": 80,
   "agents": 13,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 894,
-  "commitsLast7d": 252,
-  "commitsToday": 25,
+  "gitCommits": 895,
+  "commitsLast7d": 253,
+  "commitsToday": 26,
   "recentCommits": [
+    {
+      "hash": "8538212",
+      "date": "2026-11-30",
+      "subject": "fix(brain): 统一按 BrainConfig 判 API 链路——开发者模式不再误落免费池"
+    },
     {
       "hash": "14348f3",
       "date": "2026-11-30",
@@ -66,17 +71,12 @@
       "hash": "425e3f0",
       "date": "2026-11-30",
       "subject": "feat(brain): 中枢大脑意图消歧强化——识别分析词、否定/切换不再误判、交付动词不降级纯分析"
-    },
-    {
-      "hash": "9d06f17",
-      "date": "2026-11-30",
-      "subject": "fix(intent): 剥除输入框附加的「本次操作目标」区块，杜绝张冠李戴误编译旧项目"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-17",
-      "n": 12
+      "n": 9
     },
     {
       "date": "11-18",
@@ -128,14 +128,14 @@
     },
     {
       "date": "11-30",
-      "n": 25
+      "n": 26
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-11-30",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 301 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 302 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 18,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（136 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（225 个 spec）",
+    "frontend": "vitest list --json（226 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

@@ -3727,8 +3727,23 @@ async fn build_brain_system_prompt(
     if !digest.is_empty() {
         system.push_str(&digest);
     }
+    // V9.4 最小改动纪律（常驻三闸）：这三条是"少写代码"最容易踩的坑，
+    // 不依赖用户是否手选 ponytail_lazy 技能，一律常驻；技能正文提供完整梯子与话术。
+    system.push_str(MINIMAL_DIFF_GATES);
     (system, known)
 }
+
+/// 常驻三闸：改前划范围 / never-cut 白名单 / 交付末尾披露。
+/// 刻意压缩到十行内——每轮都背，长了就是在给主脑加噪声。
+const MINIMAL_DIFF_GATES: &str = r#"
+
+### 最小改动纪律（常驻三闸 · 全文见技能 ponytail_lazy）
+1. **改前划范围**：动任何代码之前，先列出这次必须触达的地方——调用方（grep 全部入口）、用例/夹具、类型与命令注册（如 lib.rs、types.ts、导出符号）、被改坏的用户数据面。范围外的功能不做，只在回复里一行说明。根因只修一次，修在共享层。
+2. **取第一个够用的方案**：要不要存在 → 仓库已有 → 标准库/系统原生 → 已装依赖 → 能一行 → 才写最小实现。不造没人要的抽象/配置项/"以后可能用"的代码；删优先于加；已知局限写 `shortcut: <限制>, <何时升级>`。
+3. **Never cut**（削减名单永远不含这些）：信任边界校验（路径/SQL/token/上传文件/外部输入）、防数据丢失的错误处理与回滚、安全、无障碍、用户明确要求的项、平台既有硬约束（安装包极简、不代启动应用、发版等用户通知）。
+4. **不许交付没检查的偷懒**：带分支/循环/解析/钱/安全的新逻辑，必须留一个小测试或 assert 自检；能编译的先编译（cargo check / vue-tsc），有命令的跑一次真实冒烟（真进程、真端口、真文件），不接受"看着像对"。
+5. **交付末尾两行**：① 跳过了什么（范围外没做的功能/选项）；② 没查什么 + 风险（没验证的路径、没覆盖的场景、用户必须知道的后果）。
+"#;
 
 /// 检测主脑回复中按需引用的技能（`[技能:xxx]` 标记），只返回在 `known` 里出现的。
 fn extract_skill_refs(text: &str, known: &[String]) -> Vec<String> {
@@ -10180,6 +10195,7 @@ int add(int a, int b){ return a + b; }
             active_provider_id: String::new(),
             manual_api_mode: false,
             free_pool_shuffle: false,
+            embedding_model: String::new(),
         };
         let text = match chat(
             &cfg,

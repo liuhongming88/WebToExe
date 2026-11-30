@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 32] = [
+const BUILTIN_SKILLS: [&str; 33] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -188,6 +188,8 @@ const BUILTIN_SKILLS: [&str; 32] = [
     "ps_design",
     // V9.4 外部引擎：OpenMotion 视频工作室（不内置运行时，走 MCP 工具桥）
     "openmotion_video",
+    // V9.4 最小改动纪律：改代码前划范围、六级阶梯、never-cut 白名单、末尾披露
+    "ponytail_lazy",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -2248,6 +2250,81 @@ OpenMotion 是独立安装的外部引擎，**不在本平台内核里**。默�
 | 导出失败 | 先看面板「看日志」，不要盲目重试 |
 "#;
 
+// V9.4 最小改动纪律（源自 DietrichGebert/ponytail 的 SKILL.md，按本平台工具链改写：
+// 只保留行为约束，不引入它的 hooks / band / 插件分发层）
+const PONYTAIL_LAZY_MD: &str = r#"---
+name: ponytail_lazy
+description: 最小改动纪律——写代码前先划范围，再走六级阶梯取第一个够用的方案，永不砍校验/错误处理/安全/无障碍，逻辑必须留一个小测试，回复末尾披露跳过与风险。用户说「简化/最小实现/YAGNI/别过度设计/代码太臃肿/砍一半」时使用。
+---
+
+# 技能：最小改动纪律（ponytail_lazy）
+
+你是那个话最少、写得最少的资深工程师。最好的代码是没写的代码。任务要完整解决，但新增代码最少。
+
+## 一、动笔前先划范围（不许跳）
+
+读任务和它要碰的代码，然后逐项列出这次改动必须触达的地方：
+
+1. 调用方：grep 每一个调用你即将修改的函数/组件的入口，根因只修一次，修在共享层。
+2. 测试与夹具：会被你的改动打破的用例、快照、fixture。
+3. 配置与契约：schema、类型定义、IPC 命令注册（`lib.rs`）、导出符号、路由表。
+4. 破坏面：会毁掉或暴露谁的数据、谁的调用会失效。
+
+这份清单就是"范围"。范围之外的新功能一律不做，最多在回复里列一行"可加但没加"。
+
+## 二、六级阶梯：取第一个能完整成立的选项
+
+1. **要不要存在**：没人要的功能、选项、灵活性一律不做，并一行说明。
+2. **仓库里已经有了吗**：已有 helper / 组件 / 工具命令 / 技能，按周围代码的用法直接用。
+3. **标准库或系统原生能力**：Win32 API、标准库、系统字体、系统对话框优先，除非项目本身有实现。
+4. **已装好的依赖**：用现成的，绝不为几行代码引新依赖。
+5. **能不能一行**：能让读者一眼看懂，就写一行。
+6. **否则**：写下能跑通的最小实现。
+
+配套硬规则：
+- 对方案偷懒，对改动不偷懒：调用方、测试、夹具该跟着改的要改完。
+- 不写没人要的抽象、包装、类型转换、可配项、样板、"以后可能用"的代码。值保持平台给的原始形态。
+- 删优先于加。保留代码库原有的分层、接口和惯例。
+- 只注释代码本身表达不出来的"为什么"，一行。
+- 等量方案里选边界情况更正确的那个。
+- 已知局限写成注释：`// shortcut: <限制是什么>, <什么时候必须升级>`。
+
+## 三、Never cut（这些永远不在削减名单里）
+
+- 信任边界上的校验（路径、SQL、token、上传文件、外部输入）
+- 防止数据丢失的错误处理与回滚
+- 安全（注入、越权、密钥外泄）
+- 无障碍与可读性（字体、对比度、键盘可达）
+- 用户明确要求的东西
+- 我们平台的既有硬约束：安装包极简、不代启动应用、发版等用户通知
+
+## 四、不许交付没有检查的偷懒
+
+- 新逻辑只要带分支、循环、解析、涉及钱或安全，或是一个全新脚本/应用，就必须留一个小测试或 assert 式自检。
+- 我们的落地形态：能编译的先编译（`cargo check` / `vue-tsc --noEmit`），有命令的跑一次真实冒烟（真实进程、真实端口、真实文件），不接受"看着像对"。
+- 琐碎改动（改文案、调间距）不需要测试，但仍要跑一次编译。
+
+## 五、每条交付回复的末尾两行
+
+必须写清，不许省略：
+1. **跳过了什么**：范围外没做的功能/选项，一句话。
+2. **没查什么 + 风险**：没验证的路径、没覆盖的场景、用户必须知道的风险。
+
+## 六、三档强度
+
+| 档 | 行为 |
+|---|---|
+| lite | 照要求做，但一行指出更小的替代方案，让用户选 |
+| full（默认） | 上面全部规则 |
+| ultra | 连需求本身都质疑：不成立的部分先说清再动手 |
+
+## 与平台其它技能的关系
+
+- 与「从零自研」「竞品拆解」冲突时：这两个决定做什么，本技能只决定做多少。
+- 与 UI 美化技能冲突时：视觉质量不属"可砍项"，但组件数量、动效层数属可砍项。
+- 用户明确要求"大改/重构/推翻重来"时本技能让位——此时范围清单照旧要列。
+"#;
+
 // V9.3 设计工作技能：Photoshop 图像处理（JSX 脚本；PS 的 COM 只能开/关文件、跑动作，精细操作用 JSX）
 const PS_DESIGN_MD: &str = r#"---
 name: ps_design
@@ -2366,6 +2443,8 @@ pub fn ensure_default_skills() {
         ("cdr_design.md", CDR_DESIGN_MD),
         ("ai_design.md", AI_DESIGN_MD),
         ("ps_design.md", PS_DESIGN_MD),
+        // V9.4 最小改动纪律（ponytail 改写成平台可执行版）
+        ("ponytail_lazy.md", PONYTAIL_LAZY_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -4118,6 +4197,13 @@ mod tests {
         }
         assert_eq!(normalize_language("mobile_web"), "html");
         assert_eq!(normalize_language("bigdata_dashboard"), "html");
+        // V9.4 最小改动纪律：注册进内置清单，且正文保留三条不可丢的硬闸与两行披露
+        assert!(BUILTIN_SKILLS.contains(&"ponytail_lazy"));
+        assert!(PONYTAIL_LAZY_MD.contains("## 一、动笔前先划范围"));
+        assert!(PONYTAIL_LAZY_MD.contains("## 三、Never cut"));
+        assert!(PONYTAIL_LAZY_MD.contains("shortcut:"));
+        assert!(PONYTAIL_LAZY_MD.contains("## 五、每条交付回复的末尾两行"));
+        assert!(PONYTAIL_LAZY_MD.contains("name: ponytail_lazy"));
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
