@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29 21:55",
+  "generatedAt": "2026-11-30 08:59",
   "rustTests": 1146,
   "rustIgnored": 32,
   "frontendTests": 2450,
@@ -8,9 +8,9 @@
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 197603,
-  "frontendLines": 97635,
-  "rustLines": 99968,
+  "codeLines": 198382,
+  "frontendLines": 98039,
+  "rustLines": 100343,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（135 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（223 个 spec）",
