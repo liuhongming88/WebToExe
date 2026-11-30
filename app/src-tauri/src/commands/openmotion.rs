@@ -100,6 +100,16 @@ fn looks_like_root(p: &Path) -> bool {
         && (p.join("skills").is_dir() || p.join("src").join("entrypoints").join("api.ts").is_file())
 }
 
+/// 供其它模块（视频生成终端）复用：拿当前识别到的外部引擎根。
+pub(crate) fn resolve_root_public() -> Option<PathBuf> {
+    let (root, valid) = resolve_root();
+    if valid {
+        Some(root)
+    } else {
+        None
+    }
+}
+
 fn resolve_root() -> (PathBuf, bool) {
     let cfg = read_config();
     if !cfg.root.trim().is_empty() {
@@ -196,7 +206,7 @@ pub struct RenderDeps {
 }
 
 /// 在 PATH 里找可执行文件（Windows 带 .exe），并支持环境变量显式指定。
-fn which_bin(name: &str, env_keys: &[&str]) -> Option<PathBuf> {
+pub(crate) fn which_bin(name: &str, env_keys: &[&str]) -> Option<PathBuf> {
     for key in env_keys {
         if let Ok(v) = std::env::var(key) {
             let p = PathBuf::from(v.trim());
@@ -218,7 +228,7 @@ fn which_bin(name: &str, env_keys: &[&str]) -> Option<PathBuf> {
 }
 
 /// 找渲染用的 Chrome：环境变量 → 常规安装位置 → Playwright 缓存（本机实测可用的那条路）。
-fn find_chrome() -> Option<PathBuf> {
+pub(crate) fn find_chrome() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("HYPERFRAMES_BROWSER_PATH") {
         let p = PathBuf::from(v.trim());
         if p.is_file() {
@@ -827,3 +837,4 @@ mod tests {
         assert!(full.ready);
     }
 }
+

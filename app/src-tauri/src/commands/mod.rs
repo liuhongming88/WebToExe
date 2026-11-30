@@ -53,5 +53,6 @@ pub mod ui_tree;
 #[cfg(windows)]
 pub mod ui_tree_win;
 pub mod welfare;
+pub mod video;
 pub mod web_acquire;
 pub mod write_guard;

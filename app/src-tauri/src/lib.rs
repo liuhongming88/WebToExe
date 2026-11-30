@@ -562,6 +562,10 @@ pub fn run() {
             commands::mcp_hub::mcp_hub_custom_remove,
             // OpenMotion 外部引擎（stdio⇄HTTP 桥 + 状态/启动/挂载）
             commands::openmotion::openmotion_status,
+            // 视频生成终端（V9.2 独立板块）：依赖真探测 + 出片前两道门 + 外部 CLI 渲染
+            commands::video::video_status,
+            commands::video::video_quality_gate,
+            commands::video::video_render,
             commands::openmotion::openmotion_install,
             commands::openmotion::openmotion_set_root,
             commands::openmotion::openmotion_start,
