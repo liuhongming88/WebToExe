@@ -1246,12 +1246,17 @@ let splashRO: ResizeObserver | null = null;
 
 function measureSplashBottom() {
   const center = centerEl.value;
-  // 以「输入框本体（.composer）」为准，而不是外层 .composer-wrap：
-  // wrap 上方还挂着「↻ 继续上次任务」气泡 / 生成中提示，量 wrap 会把这段也算进去，
-  // 视频底边就停在气泡上方 → 用户看到的「视频和对话框没紧挨着」。视频直接贴到输入框上沿。
+  // 以「中栏底部工具条」为准量留白。按当前可见模式选基准元素：
+  //   开发者模式 → .composer（终端输入框）
+  //   专业模式   → .brain-console（主脑指令控制台气泡）
+  // 旧实现只找 .composer，专业模式（无 .composer）量不到 → splashBottom=0 →
+  // 开机视频铺满中栏、把底部主脑控制台盖住（用户反馈「视频把工具栏遮住」的根因）。
+  // 优先量实际可见的那个：先找 .composer，没有再找 .brain-console（专业模式）；
+  // 都不在（儿童模式无底部工具条）则按 0 铺满。
   const wrap =
     center?.querySelector<HTMLElement>(".composer") ??
     center?.querySelector<HTMLElement>(".composer-wrap") ??
+    center?.querySelector<HTMLElement>(".brain-console") ??
     null;
   if (!center || !wrap) {
     splashBottom.value = 0;
@@ -1259,6 +1264,8 @@ function measureSplashBottom() {
   }
   const cRect = center.getBoundingClientRect();
   const wRect = wrap.getBoundingClientRect();
+  // 主脑控制台是悬浮气泡（贴底），其「顶边到栏顶」距离即留白基准；
+  // 若气泡隐藏（brain-hidden）则 wRect.height≈0 或顶边在中栏顶部 → 留白按 0 处理
   const inset = Math.round(cRect.bottom - wRect.top);
   // 防御：量出负数或超过中栏六成高（布局还没稳定）时按铺满处理，宁可不留白也不把画面压没
   splashBottom.value = inset > 0 && inset < cRect.height * 0.6 ? inset : 0;
@@ -1272,11 +1279,14 @@ function watchComposerBand() {
   splashRO?.disconnect();
   splashRO = new ResizeObserver(() => measureSplashBottom());
   splashRO.observe(center);
-  // 输入框本体 + 外层（提示气泡增减会改 wrap 高度）都订阅：任何一处变化都重新量贴边位置
+  // 中栏底部工具条 + 外层（提示气泡增减会改 wrap 高度）都订阅：任何一处变化都重新量贴边位置
+  // 含专业模式的 .brain-console（主脑控制台气泡，高度/显隐变化都跟上）
   const composer = center.querySelector<HTMLElement>(".composer");
   const wrap = center.querySelector<HTMLElement>(".composer-wrap");
+  const console = center.querySelector<HTMLElement>(".brain-console");
   if (composer) splashRO.observe(composer);
   if (wrap) splashRO.observe(wrap);
+  if (console) splashRO.observe(console);
 }
 
 onMounted(() => {

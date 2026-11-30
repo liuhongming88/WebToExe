@@ -179,9 +179,11 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   right: 0;
-  /* 视频铺满整个中栏：对话框改为浮在视频之上（z-index 更高），
-     不再用 bottomInset 在底部留缺口——那正是「视频和对话框断开」的来源。 */
-  bottom: 0;
+  /* 底部留出中栏工具条（主脑控制台 / 对话框）的高度，不被黑底盖住：
+     --splash-dialog-h 由 MainLayout 实测「中栏底边 → 工具条顶边」传入；
+     黑底到此为止，工具条从缺口自然露出、保持可交互。0 = 铺满（儿童模式无工具条）。
+     视频画面同步不再上移补偿（见 .window-video），100% 即正确的可视区。 */
+  bottom: var(--splash-dialog-h, 0px);
   z-index: 3000;
   background: #000;
   display: flex;
@@ -281,11 +283,11 @@ onUnmounted(() => {
 .window-video {
   display: block;
   width: 100%;
-  /* 高度满屏 + 整体上移一个对话框高度：
-     高度补足 dialog-h 再上移 dialog-h，画面中心正好落在「对话框以上」可视区的中心，
-     底边仍然抵满中栏底部（被对话框盖住），不再出现视频与对话框之间的断缝。 */
-  height: calc(100% + var(--splash-dialog-h, 0px));
-  transform: translateY(calc(-1 * var(--splash-dialog-h, 0px)));
+  /* 黑底已留出底部工具条（splash-screen bottom: dialog-h），本层 100% 即正确可视区
+     （中栏顶 → 工具条顶）。视频铺满该可视区，等比裁切填充不留黑边。
+     旧实现「+dialog-h 再上移 dialog-h」是为黑底铺满时把画面中心挪到对话框以上；
+     现在黑底本身不含工具条，100% 即可，不再需要补偿上移。 */
+  height: 100%;
   object-fit: cover;
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
