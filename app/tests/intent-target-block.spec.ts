@@ -82,3 +82,40 @@ describe("真实构建指令仍正常命中", () => {
     expect(classifyIntent("现在打包发布上线").action).toBe("build");
   });
 });
+
+describe("中枢大脑智能化：分析意图与否定/切换消歧", () => {
+  it("『理解这个项目』判为 analyze（不再是不认识的分析词）", () => {
+    expect(classifyIntent("理解这个项目").action).toBe("analyze");
+    expect(classifyUserIntent("理解这个项目")).toBe("ANALYZE");
+  });
+
+  it("『总结一下项目结构』判为 analyze", () => {
+    expect(classifyIntent("总结一下这个项目的结构").action).toBe("analyze");
+  });
+
+  it("『理解+生成大屏』仍是 CREATE（带交付动词绝不降级成纯分析）", () => {
+    // 关键：分析意图 + 交付动词并存时，必须进生成链路，不能只留一段分析文字
+    expect(classifyUserIntent("理解这个项目，总结后，生成一个数据大屏看板")).toBe("CREATE");
+    expect(classifyIntent("理解这个项目，总结后，生成一个数据大屏看板").action).toBe("create");
+  });
+
+  it("多种否定的『改』都不会被当成正向切换", () => {
+    // 「不要/不需要/不用/无需 + 改」：否定保护必须生效，不得把句尾「构建项目」误判 BUILD
+    for (const s of [
+      "不要改动左侧「新建项目」里的当前构建项目",
+      "不需要改动当前构建项目",
+      "不用改动当前构建项目",
+      "无需改动当前构建项目",
+    ]) {
+      expect(classifyIntent(s).action).not.toBe("build");
+    }
+  });
+
+  it("否定后带正向切换仍按新目标走（不要做A，改成B）", () => {
+    // 切换词「改成」命中 → 否定保护不拦截（不被判成纯否定 chat），
+    // 且绝不因「计算器」残留被误判成 BUILD（张冠李戴同类事故）。
+    const r = classifyIntent("不要做计算器了，改成俄罗斯方块");
+    expect(r.action).not.toBe("chat");
+    expect(r.action).not.toBe("build");
+  });
+});

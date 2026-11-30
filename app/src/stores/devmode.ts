@@ -2055,7 +2055,11 @@ export const useDevmodeStore = defineStore("devmode", {
         await this.chatOnly(body, failureBlock ?? undefined);
         return true;
       }
-      if (targetedAnalysis || intent === "ANALYZE") {
+      // 纯分析 vs 先分析再生成：
+      // ① 附加目标且只要求分析（无交付动词）→ 只读工具闭环；
+      // ② intent=ANALYZE 但用户带了交付动词（生成/写/做…）→ 绝不能走纯分析，
+      //    必须进生成链路（否则「分析项目并生成大屏」只留一段文字、产物为空）。
+      if (targetedAnalysis || (intent === "ANALYZE" && !wantsDeliverable)) {
         return this.analyzeWithTools(req, failureBlock ?? undefined);
       }
       if (intent === "BUILD") {

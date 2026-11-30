@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-11-30 13:49",
+  "generatedAt": "2026-11-30 14:44",
   "rustTests": 1146,
   "rustIgnored": 32,
-  "frontendTests": 2467,
-  "specFiles": 224,
+  "frontendTests": 2480,
+  "specFiles": 225,
   "ipcCommands": 351,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 198911,
-  "frontendLines": 98472,
+  "codeLines": 199025,
+  "frontendLines": 98586,
   "rustLines": 100439,
   "builtinSkills": 31,
   "builtinSkillVersion": 20,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 883,
-  "commitsLast7d": 241,
-  "commitsToday": 14,
+  "gitCommits": 885,
+  "commitsLast7d": 243,
+  "commitsToday": 16,
   "recentCommits": [
+    {
+      "hash": "9d06f17",
+      "date": "2026-11-30",
+      "subject": "fix(intent): 剥除输入框附加的「本次操作目标」区块，杜绝张冠李戴误编译旧项目"
+    },
+    {
+      "hash": "43219f1",
+      "date": "2026-11-30",
+      "subject": "fix(matrix): 版本时间线补当前未打 tag 版本，过滤非版本 tag"
+    },
     {
       "hash": "271371f",
       "date": "2026-11-30",
@@ -61,22 +71,12 @@
       "hash": "40780e4",
       "date": "2026-11-30",
       "subject": "feat(memory): API向量召回三级降级(向量→BM25重排→兜底)"
-    },
-    {
-      "hash": "b2fe13a",
-      "date": "2026-11-30",
-      "subject": "feat(memory): 兜底语义召回堵零关键词漏召回"
-    },
-    {
-      "hash": "56c36e0",
-      "date": "2026-11-30",
-      "subject": "feat: 记忆召回语义化升级(BM25+免费模型池语义重排)"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-17",
-      "n": 14
+      "n": 13
     },
     {
       "date": "11-18",
@@ -128,14 +128,14 @@
     },
     {
       "date": "11-30",
-      "n": 14
+      "n": 16
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-11-30",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 290 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 292 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 18,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（135 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（224 个 spec）",
+    "frontend": "vitest list --json（225 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
