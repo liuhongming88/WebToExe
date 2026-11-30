@@ -239,6 +239,10 @@ pub struct BrainConfig {
     /// 随机打散均匀使用，避免少数高分模型被集中打到 429。仅对本机内置网关 + auto/fast 生效。
     #[serde(default)]
     pub free_pool_shuffle: bool,
+    /// 语义召回用的向量嵌入模型名（走 api_fallback 的 baseUrl + Key，端点换成 /embeddings）。
+    /// 留空 = 未启用向量召回，记忆门禁降级回 BM25 + 语义重排 + 兜底。
+    #[serde(default)]
+    pub embedding_model: String,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -266,6 +270,7 @@ impl Default for BrainConfig {
             manual_api_mode: false,
             api_kind: default_api_kind(),
             free_pool_shuffle: false,
+            embedding_model: String::new(),
         }
     }
 }
@@ -3214,6 +3219,7 @@ pub async fn generate_code(
         active_provider_id: String::new(),
         manual_api_mode: false,
         free_pool_shuffle: false,
+        embedding_model: String::new(),
     };
     let text = match chat(&api_cfg, system, req, 8000).await {
         Ok(t) => t,
@@ -3333,6 +3339,7 @@ pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
         active_provider_id: String::new(),
         manual_api_mode: false,
         free_pool_shuffle: false,
+        embedding_model: String::new(),
     };
     let user = format!(
         "以下是网页抓取的碎片代码（可能截断/未闭合/含多余 markdown 标记）：\n\n{}",
@@ -5511,6 +5518,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
                 active_provider_id: String::new(),
                 manual_api_mode: false,
                 free_pool_shuffle: false,
+                embedding_model: String::new(),
             },
         ));
     }
@@ -7831,6 +7839,86 @@ pub async fn chat_with_tools(
         model,
         note,
     })
+}
+
+/// 语义召回：把一组文本批量嵌入成向量（复用 API 兜底通道的 baseUrl + Key，端点换成 /embeddings）。
+///
+/// 未配置嵌入模型 / 网络失败 / 响应异常一律返回 Err（调用方降级回 BM25，绝不影响主流程）。
+/// 只支持 OpenAI 兼容 `/embeddings`；Anthropic 通道无该端点，直接判不支持。
+pub async fn embed_texts(texts: Vec<String>) -> Result<Vec<Vec<f32>>, AppError> {
+    let cfg = load_config();
+    let fb = &cfg.api_fallback;
+    let model = cfg.embedding_model.trim().to_string();
+    if model.is_empty() {
+        return Err(AppError::new("EMBED_UNCONFIGURED", "未配置嵌入模型")
+            .with_detail("在设置里填「嵌入模型名」后才会启用向量召回"));
+    }
+    let base = crate::gateway::rewrite_local_url(&normalize_fallback_addr(&fb.base_url));
+    if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(AppError::new(
+            "BRAIN_CONFIG_INVALID",
+            "API 兜底地址必须以 http:// 或 https:// 开头",
+        ));
+    }
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 嵌入只认 OpenAI 兼容 /embeddings；Anthropic 原生通道没有 embedding 端点
+    if crate::anthropic::is_anthropic(&fb.api_kind) {
+        return Err(AppError::new("EMBED_UNSUPPORTED", "当前通道协议不支持向量嵌入")
+            .with_detail("Anthropic 通道无 /embeddings 端点，请改用 OpenAI 兼容通道"));
+    }
+    let endpoint = format!("{base}/embeddings");
+    let host = host_of(&endpoint);
+    let direct = is_direct_host(&host);
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_millis(fb.timeout_ms.clamp(5_000, 60_000)));
+    if direct {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", "向量嵌入客户端初始化失败").with_detail(e.to_string())
+    })?;
+    let key = effective_gateway_key(&fb.base_url, &fb.api_key);
+    let body = serde_json::json!({ "model": model, "input": texts });
+    let mut req = client.post(&endpoint).header("Content-Type", "application/json");
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    diag(&format!(
+        "[brain] POST {endpoint} (embed) host={host} direct={direct} n={}",
+        body["input"].as_array().map(|a| a.len()).unwrap_or(0)
+    ));
+    let resp = req.body(body.to_string()).send().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", format!("向量嵌入请求失败（{endpoint}）"))
+            .with_detail(e.to_string())
+    })?;
+    let status = resp.status();
+    let raw = resp.text().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", "向量嵌入响应读取失败").with_detail(e.to_string())
+    })?;
+    if !status.is_success() {
+        return Err(AppError::new(
+            "BRAIN_HTTP_ERROR",
+            http_error_message(status.as_u16(), &raw, &endpoint),
+        )
+        .with_detail(clip_chars(&raw, 300)));
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        AppError::new("BRAIN_BAD_RESPONSE", "向量嵌入返回的不是兼容 OpenAI 的 JSON")
+            .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
+    })?;
+    let data = value["data"]
+        .as_array()
+        .ok_or_else(|| AppError::new("BRAIN_BAD_RESPONSE", "向量嵌入响应缺少 data 数组"))?;
+    let mut out: Vec<Vec<f32>> = Vec::with_capacity(data.len());
+    for item in data {
+        let emb = item["embedding"].as_array().ok_or_else(|| {
+            AppError::new("BRAIN_BAD_RESPONSE", "向量嵌入响应缺少 embedding 字段")
+        })?;
+        out.push(emb.iter().map(|v| v.as_f64().map(|f| f as f32).unwrap_or(0.0)).collect());
+    }
+    Ok(out)
 }
 
 /// 从一个「还没闭合」的 JSON 里，把某个字符串参数已到达的部分解出来。

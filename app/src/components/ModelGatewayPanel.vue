@@ -129,6 +129,7 @@ const cfg = reactive<BrainConfig>({
   manualApiMode: false,
   apiKind: "openai",
   freePoolShuffle: false,
+  embeddingModel: "",
 });
 
 /** 一个 API 通道（可多个，与预置平台并列） */
@@ -410,6 +411,25 @@ async function saveShuffleOnly() {
     Object.assign(cfg, saved);
   } catch (e) {
     msg.value = `随机池开关保存失败：${errMsg(e)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** 语义召回嵌入模型：只落盘 embeddingModel，不触发模式切换 / 不覆盖其他字段 */
+async function saveEmbedding() {
+  saving.value = true;
+  try {
+    const saved = await api.saveBrainConfig({
+      ...cfg,
+      embeddingModel: (cfg.embeddingModel ?? "").trim(),
+    });
+    Object.assign(cfg, saved);
+    msg.value = cfg.embeddingModel?.trim()
+      ? "✅ 嵌入模型已保存，记忆召回启用向量检索"
+      : "✅ 已关闭向量召回（退回关键词 + 语义重排）";
+  } catch (e) {
+    msg.value = `嵌入配置保存失败：${errMsg(e)}`;
   } finally {
     saving.value = false;
   }
@@ -817,6 +837,26 @@ defineExpose({ toggleMode, goWelfare });
         保存后立即生效；大厂预置只填 Key，自定义通道可填任意兼容地址。关掉开关回到本地网关。
       </p>
     </template>
+
+    <!-- 语义召回 · 向量嵌入：复用当前 API 通道的地址与 Key，只填嵌入模型名 -->
+    <div class="mg-embed">
+      <div class="mg-card">
+        <div class="mg-card-head">
+          <span class="mg-card-title">语义召回 · 向量嵌入</span>
+        </div>
+        <p class="mg-tip">
+          记忆门禁「换说法」召回靠它：复用当前 API 通道的地址与 Key，只需填一个 OpenAI 兼容的嵌入模型名（如
+          <code>text-embedding-3-small</code> / <code>bge-m3</code>）。留空 = 关闭向量召回，退回关键词 + 语义重排。
+        </p>
+        <div class="mg-field">
+          <label>嵌入模型名</label>
+          <input v-model.trim="cfg.embeddingModel" spellcheck="false" placeholder="留空关闭向量召回" />
+        </div>
+        <div class="mg-actions">
+          <button class="mg-btn primary" :disabled="saving" @click="saveEmbedding">保存嵌入配置</button>
+        </div>
+      </div>
+    </div>
 
     <p v-if="loading" class="mg-tip">正在读取当前配置…</p>
   </div>

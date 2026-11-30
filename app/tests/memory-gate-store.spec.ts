@@ -8,6 +8,11 @@ const LOAD = vi.hoisted(() => vi.fn(async () => ({ env: [], prefs: [], fixes: []
 const CHAT_WITH_TOOLS = vi.hoisted(() =>
   vi.fn(async () => ({ ok: true, content: "[]", tool_calls: [], model: "" })),
 );
+const EMBED_TEXTS = vi.hoisted(() =>
+  vi.fn(async () => {
+    throw new Error("未配置嵌入模型");
+  }),
+);
 
 vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -21,6 +26,7 @@ vi.mock("../src/api/invoke", () => ({
     memoryRemoveEnv: vi.fn(),
     memoryClear: vi.fn(),
     chatWithTools: CHAT_WITH_TOOLS,
+    embedTexts: EMBED_TEXTS,
   },
 }));
 
@@ -32,6 +38,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   REMEMBER_FIX.mockClear();
   CHAT_WITH_TOOLS.mockClear();
+  EMBED_TEXTS.mockClear();
 });
 
 describe("记忆门禁 · store 接线", () => {
@@ -142,5 +149,39 @@ describe("记忆门禁 · 语义重排（gateSemantic）", () => {
     m.appendEvent("issue", "游戏存档系统崩溃", { project: "D:/proj" });
     const gate = await m.gateSemantic("做一个贪吃蛇", { project: "D:/proj" });
     expect(gate.matched).toBe(false);
+  });
+});
+
+describe("记忆门禁 · 向量召回（gateSemantic 第 0 步）", () => {
+  it("向量召回命中时直接返回，不再走 BM25 / LLM", async () => {
+    EMBED_TEXTS.mockResolvedValueOnce([
+      [1, 0, 0], // query 向量
+      [1, 0, 0], // 候选事件向量（与 query 相同 → cos=1）
+    ]);
+    const m = useMemoryStore();
+    m.appendEvent("issue", "游戏存档系统崩溃", { project: "D:/proj", outcome: "failed" });
+    // query 与事件完全无关键词重叠（BM25 必零命中），但向量召回能靠语义捞回
+    const gate = await m.gateSemantic("做一个贪吃蛇", { project: "D:/proj" });
+    expect(gate.matched).toBe(true);
+    expect(gate.warning).toContain("[失败]");
+    expect(CHAT_WITH_TOOLS).not.toHaveBeenCalled();
+  });
+
+  it("向量不可用（未配置）时降级走 BM25 + 兜底链路", async () => {
+    EMBED_TEXTS.mockRejectedValueOnce(new Error("未配置嵌入模型"));
+    CHAT_WITH_TOOLS.mockResolvedValueOnce({ ok: true, content: "[0]", tool_calls: [], model: "" });
+    const m = useMemoryStore();
+    m.appendEvent("issue", "游戏存档系统崩溃", { project: "D:/proj", outcome: "failed" });
+    const gate = await m.gateSemantic("做一个贪吃蛇", { project: "D:/proj" });
+    expect(gate.matched).toBe(true); // 兜底召回捞回
+    expect(CHAT_WITH_TOOLS).toHaveBeenCalledTimes(1);
+  });
+
+  it("向量返回与输入条数不符时降级（不误报）", async () => {
+    EMBED_TEXTS.mockResolvedValueOnce([[1, 0]]); // 少一个候选向量
+    const m = useMemoryStore();
+    m.appendEvent("issue", "游戏存档系统崩溃", { project: "D:/proj", outcome: "failed" });
+    const gate = await m.gateSemantic("做一个贪吃蛇", { project: "D:/proj" });
+    expect(gate.matched).toBe(false); // 响应异常 → 降级 → BM25 零命中 + 兜底判空
   });
 });

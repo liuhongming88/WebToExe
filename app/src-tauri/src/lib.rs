@@ -480,6 +480,7 @@ pub fn run() {
             commands::brain::refine_code,
             commands::brain::chat_with_tools,
             commands::brain::dev_chat_with_tools,
+            commands::brain::embed_texts,
             commands::brain::dev_generate_code,
             commands::fetch_url::fetch_raw_text,
             commands::fetch_url::fetch_url_text,

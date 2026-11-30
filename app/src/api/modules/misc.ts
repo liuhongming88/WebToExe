@@ -222,6 +222,9 @@ export const miscApi = {
       maxTokens: maxTokens ?? null,
       role: role ?? null,
     }),
+  /** 语义召回：批量嵌入文本成向量（复用 API 兜底通道，端点 /embeddings）。
+   *  未配置嵌入模型 / 网络失败时后端抛错，前端降级回 BM25，绝不阻断主流程。 */
+  embedTexts: (texts: string[]) => invoke<number[][]>("embed_texts", { texts }),
 /** P1 工具循环 · 开发者模式：走「开发者网关」配置（顶层 baseUrl/model/apiKey），
    *  不受 API 兜底开关限制；DevTerminal 需求经 toolRegistry 调 write_file / compile。 */
   devChatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number, model?: string) =>

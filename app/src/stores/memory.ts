@@ -60,6 +60,10 @@ const RERANK_MIN_SCORE = 0.3;
 const RERANK_MAX_TOKENS = 256;
 // 兜底语义召回：BM25 零命中时把最近 N 条交给 LLM 判断（控制 Token 成本）
 const FALLBACK_POOL = 20;
+// 向量召回（gateSemantic 第 0 步，优先）：候选池上限 / 余弦相似度阈值 / 返回条数
+const VECTOR_POOL = 100;
+const VECTOR_MIN_SIM = 0.5;
+const VECTOR_TOP_K = 3;
 
 /**
  * 项目路径 → 短稳定 hash（djb2 / base36）。
@@ -72,8 +76,8 @@ export function projectKeyOf(root: string): string {
   return h.toString(36);
 }
 
-/** 兜底召回候选：最近 N 条，排除被取代的，按项目隔离（与 memoryGate 的 inScope 同口径） */
-function fallbackPool(events: readonly MemoryEvent[], project?: string): MemoryEvent[] {
+/** 范围内候选：排除被取代的，按项目隔离（与 memoryGate 的 inScope 同口径）。向量召回 / 兜底召回共用。 */
+function scopeEvents(events: readonly MemoryEvent[], project?: string): MemoryEvent[] {
   const superseded = new Set(
     events.map((e) => e.supersedes).filter((id): id is string => typeof id === "string" && !!id),
   );
@@ -84,8 +88,58 @@ function fallbackPool(events: readonly MemoryEvent[], project?: string): MemoryE
     .filter((e) => {
       const ep = norm(e.project);
       return !p ? !ep : !ep || ep === p;
-    })
-    .slice(0, FALLBACK_POOL);
+    });
+}
+
+/** 兜底召回候选：最近 N 条（BM25 零命中时交给 LLM 判语义） */
+function fallbackPool(events: readonly MemoryEvent[], project?: string): MemoryEvent[] {
+  return scopeEvents(events, project).slice(0, FALLBACK_POOL);
+}
+
+/** 余弦相似度；空向量 / 零模长返回 0（绝不 NaN） */
+function cosine(a: number[], b: number[]): number {
+  const n = Math.min(a.length, b.length);
+  if (!n) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < n; i++) {
+    dot += a[i]! * b[i]!;
+    na += a[i]! * a[i]!;
+    nb += b[i]! * b[i]!;
+  }
+  const den = Math.sqrt(na) * Math.sqrt(nb);
+  return den > 0 ? dot / den : 0;
+}
+
+/**
+ * 向量召回：query 与候选事件的余弦相似度 top-k。
+ * 返回 null = 不可用（未配置嵌入模型 / 网络失败 / 响应异常），调用方降级回 BM25 链路。
+ */
+async function vectorRecall(
+  events: readonly MemoryEvent[],
+  query: string,
+  project?: string,
+): Promise<RankedEvent[] | null> {
+  const scope = scopeEvents(events, project);
+  if (!scope.length) return [];
+  const pool = scope.slice(0, VECTOR_POOL);
+  const texts = [query, ...pool.map((e) => e.text)];
+  let vecs: number[][];
+  try {
+    vecs = await api.embedTexts(texts);
+  } catch {
+    return null; // 未配置 / 失败 → 降级，绝不阻断
+  }
+  if (!Array.isArray(vecs) || vecs.length !== texts.length) return null; // 响应异常
+  const q = vecs[0]!;
+  const scored: RankedEvent[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const sim = cosine(q, vecs[i + 1] ?? []);
+    if (sim < VECTOR_MIN_SIM) continue;
+    scored.push({ event: pool[i]!, score: sim, overlap: 0 });
+  }
+  return scored.sort((a, b) => b.score - a.score).slice(0, VECTOR_TOP_K);
 }
 
 export const useMemoryStore = defineStore("memory", {
@@ -267,11 +321,15 @@ export const useMemoryStore = defineStore("memory", {
     },
 
     /**
-     * 语义增强版门禁：BM25 粗筛 + 免费模型池语义重排。
-     * 解决纯 BM25 在「近义词 / 换说法」场景下的漏召回；候选少或 LLM 不可用时降级回纯 BM25。
-     * 只告警不阻断：任何异常都吞掉，返回 BM25 基座结果，绝不拖慢任务开始。
+     * 语义增强版门禁：向量召回（优先）→ BM25 粗筛 + 免费模型池语义重排 → 兜底语义召回。
+     * 三级降级：向量嵌入未配置 / 失败时自动回落 BM25 链路，任何异常都吞掉，绝不拖慢任务开始。
      */
     async gateSemantic(taskText: string, opts: RankOptions = {}): Promise<MemoryGateResult> {
+      // 0. 向量召回（优先）：有嵌入模型配置时，query 与候选事件算余弦相似度取 top-k。
+      //    命中直接返回；零命中 / 不可用继续走 BM25 链路（宁可多查不误杀）。
+      const vectorHits = await vectorRecall(this.events, taskText, opts.project);
+      if (vectorHits && vectorHits.length) return buildGateResult(vectorHits);
+
       // 1. BM25 粗筛：放宽候选池，捞出「可能相关」的候选
       const base = checkMemoryGate(this.events, taskText, {
         ...opts,

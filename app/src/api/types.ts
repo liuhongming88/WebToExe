@@ -141,6 +141,8 @@ export interface BrainConfig {
   apiKind?: "openai" | "anthropic";
   /** 调试开关「随机池」：开启后免费网关 auto 调度把 28 个免费模型随机打散，避免集中 429 */
   freePoolShuffle?: boolean;
+  /** 语义召回用的向量嵌入模型名（走 apiFallback 的 baseUrl+apiKey，端点 /embeddings）；留空=未启用向量召回 */
+  embeddingModel?: string;
 }
 
 /** 审查员回传结果：usedBrain=false 时前端降级为普通重试 */

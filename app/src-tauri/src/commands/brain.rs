@@ -244,6 +244,13 @@ pub async fn chat_with_tools(
     .await
 }
 
+/// 语义召回：把一组文本批量嵌入成向量（复用 API 兜底通道的 baseUrl + Key，端点 /embeddings）。
+/// 未配置嵌入模型 / 网络失败 / 响应异常一律返回 Err，前端降级回 BM25，绝不影响主流程。
+#[tauri::command]
+pub async fn embed_texts(texts: Vec<String>) -> Result<Vec<Vec<f32>>, AppError> {
+    brain::embed_texts(texts).await
+}
+
 /// P1 工具循环 · 开发者模式：带 OpenAI function calling 的对话，走「开发者网关」配置
 /// （顶层 baseUrl / model / apiKey，来源与 dev_generate_code 一致），不受 API 兜底开关限制。
 /// messages / tools 由前端 Agent Loop 维护，后端只做透传，不执行任何工具。
