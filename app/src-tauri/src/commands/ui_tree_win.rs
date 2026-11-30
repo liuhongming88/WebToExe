@@ -27,9 +27,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 struct ComGuard(bool);
 impl ComGuard {
     fn new() -> Self {
-        // HRESULT(pub i32)。RPC_E_CHANGED_MODE = 0x80010106 表示线程已是 MTA，仍可继续用。
+        // HRESULT(pub i32)。RPC_E_CHANGED_MODE = 0x80010106 表示线程已是 MTA：
+        // 本次 CoInitializeEx **没有增加引用计数**，可继续用 COM，但 Drop 时绝不能
+        // CoUninitialize——否则卸掉的是别人持有的初始化（体检#3）。
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        ComGuard(hr.is_ok() || hr.0 == 0x8001_0106u32 as i32)
+        ComGuard(hr.is_ok())
     }
 }
 impl Drop for ComGuard {
