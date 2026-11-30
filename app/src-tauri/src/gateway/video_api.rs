@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use crate::commands::video::{
     evaluate, probe_deps, QualityGateInput, QualityGateResult, RenderRequest, RenderResult,
-    VideoDeps,
+    VideoDeps, VideoHandoff,
 };
 
 /// 视频接口默认端口（与网关 8787 隔离，避免两套鉴权搅在一起）。
@@ -210,12 +210,72 @@ async fn render(State(state): State<ApiState>, headers: HeaderMap, body: String)
     Json(json!({ "ok": true, "result": result })).into_response()
 }
 
+/// 外部客户端「生成视频」的入参：只带路径，不搬 JSON 正文（分镜文件本体留在工程目录）
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpenRequest {
+    pub scene_plan: String,
+    pub project: String,
+    pub title: String,
+}
+
+async fn open(State(state): State<ApiState>, headers: HeaderMap, body: String) -> Response {
+    if let Err(r) = check_auth(&state, &headers) {
+        return r;
+    }
+    let req: OpenRequest = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "code": "BAD_BODY", "error": format!("入参解析失败：{e}") })),
+            )
+                .into_response()
+        }
+    };
+    // 分镜文件必须真的存在：不然后面平台打开一个空板块，用户只会以为按钮坏了
+    let plan = PathBuf::from(req.scene_plan.trim());
+    if plan.as_os_str().is_empty() || !plan.is_file() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "code": "SCENE_PLAN_MISSING",
+                "error": format!("分镜文件不存在：{}", plan.display())
+            })),
+        )
+            .into_response();
+    }
+    let handoff = VideoHandoff {
+        scene_plan: plan.display().to_string(),
+        project: req.project.clone(),
+        title: req.title.clone(),
+    };
+    match crate::commands::video::write_handoff(&handoff) {
+        Ok(p) => Json(json!({
+            "ok": true,
+            "obtained": "handoff",
+            "handoffFile": p.display().to_string(),
+            "scenePlan": handoff.scene_plan,
+            "project": handoff.project,
+            "title": handoff.title
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "code": "HANDOFF_WRITE_FAILED", "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/video/status", get(status))
         .route("/video/quality-gate", post(quality_gate))
         .route("/video/render", post(render))
+        .route("/video/open", post(open))
         .with_state(state)
 }
 
@@ -327,5 +387,59 @@ mod tests {
         assert!(status.contains("\"deps\""), "状态接口没回依赖：{status}");
         assert!(status.contains("FFmpeg") || status.contains("hyperframes"), "依赖字段缺失：{status}");
         assert!(denied.contains("401"), "错误 token 应该被拒：{denied}");
+    }
+
+    fn http_post(port: u16, path: &str, token: &str, body: &str) -> String {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("连不上视频接口");
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).expect("写请求失败");
+        let mut buf = String::new();
+        let _ = s.read_to_string(&mut buf);
+        buf
+    }
+
+    /// 按钮链路的核心：外部客户端推分镜 → 落交接单 → 平台前端取走。
+    #[tokio::test]
+    async fn open_accepts_existing_scene_plan_and_rejects_missing() {
+        let info = match start().await {
+            Ok(i) => i,
+            Err(_) => return,
+        };
+        // 造一个真的 scene_plan 文件，证明校验的是文件存在而不是字符串长度
+        let plan = std::env::temp_dir().join("wte_video_open_test.json");
+        std::fs::write(&plan, r#"{"scenes":[{"kind":"video","motion":true,"say":"旁白"}]}"#)
+            .expect("写临时分镜失败");
+        let plan_str = plan.display().to_string().replace('\\', "\\\\");
+        let plan_missing = std::env::temp_dir().join("wte_no_such_plan_9fe3.json");
+        let missing_str = plan_missing.display().to_string().replace('\\', "\\\\");
+
+        let port = info.port;
+        let token = info.token.clone();
+        let ok_body = format!(
+            r#"{{"scenePlan":"{plan_str}","project":"测试书","title":"第 1 章"}}"#
+        );
+        let bad_body = format!(r#"{{"scenePlan":"{missing_str}"}}"#);
+        let (good, bad) = tokio::task::spawn_blocking(move || {
+            (
+                http_post(port, "/video/open", &token, &ok_body),
+                http_post(port, "/video/open", &token, &bad_body),
+            )
+        })
+        .await
+        .expect("请求线程崩了");
+
+        assert!(good.contains("\"ok\":true"), "有效分镜应被接收：{good}");
+        assert!(good.contains("handoff"), "应回交接单信息：{good}");
+        assert!(bad.contains("SCENE_PLAN_MISSING"), "不存在的分镜必须被拒：{bad}");
+
+        // 交接单真落了盘，并且取一次就消失
+        let taken = crate::commands::video::take_handoff().expect("open 之后应该有交接单");
+        assert_eq!(taken.project, "测试书");
+        assert!(crate::commands::video::take_handoff().is_none(), "不能被重复消费");
+        let _ = std::fs::remove_file(&plan);
     }
 }

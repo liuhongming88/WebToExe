@@ -566,6 +566,7 @@ pub fn run() {
             commands::video::video_status,
             commands::video::video_quality_gate,
             commands::video::video_render,
+            commands::video::video_take_handoff,
             commands::openmotion::openmotion_install,
             commands::openmotion::openmotion_set_root,
             commands::openmotion::openmotion_start,

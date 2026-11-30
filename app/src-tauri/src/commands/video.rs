@@ -633,6 +633,57 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
     }
 }
 
+// ---------------------------------------------------------------------------
+// 交接（handoff）：外部客户端（文影工坊）点「生成视频」→ 平台跳到视频板块
+// ---------------------------------------------------------------------------
+
+/// 一份交接单：外部客户端把分镜推过来，平台前端取走后跳到视频生成板块。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoHandoff {
+    /// 分镜 JSON 的绝对路径（scene_plan.json）
+    pub scene_plan: String,
+    /// 来源工程名 / 书名，只用于界面抬头
+    pub project: String,
+    /// 标题（如"第 12 章 · 街头夜谈"）
+    pub title: String,
+}
+
+/// 交接单落盘位置：`%APPDATA%\WebToExeLhm\video_handoff.json`
+fn handoff_path() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|a| PathBuf::from(a).join("WebToExeLhm").join("video_handoff.json"))
+}
+
+/// 写交接单（供 HTTP `/video/open` 调用）。写失败返回中文原因，不静默。
+pub fn write_handoff(h: &VideoHandoff) -> Result<PathBuf, String> {
+    let p = handoff_path().ok_or_else(|| "找不到 APPDATA，无法写交接单".to_string())?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    }
+    let raw = serde_json::to_string_pretty(h).map_err(|e| format!("序列化交接单失败：{e}"))?;
+    // 先写临时文件再改名：避免前端恰好读到写了一半的 JSON
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, raw).map_err(|e| format!("写交接单失败：{e}"))?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("交接单落位失败：{e}"))?;
+    Ok(p)
+}
+
+/// 取走交接单（读完即删，保证不会重复跳转）。
+pub fn take_handoff() -> Option<VideoHandoff> {
+    let p = handoff_path()?;
+    let raw = std::fs::read_to_string(&p).ok()?;
+    let _ = std::fs::remove_file(&p);
+    serde_json::from_str(&raw).ok()
+}
+
+/// video_take_handoff() —— 前端启动/轮询时取一次；没有就返回 null。
+#[tauri::command]
+pub async fn video_take_handoff() -> Result<Option<VideoHandoff>, AppError> {
+    Ok(take_handoff())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,5 +794,23 @@ mod tests {
     fn empty_scene_plan_fails() {
         let r = evaluate(&QualityGateInput::default());
         assert!(!r.passed);
+    }
+
+    /// 交接单：写得进、读得回、只消费一次（否则前端会反复跳板块）。
+    #[test]
+    fn handoff_round_trip_and_consumed_once() {
+        if handoff_path().is_none() {
+            return;
+        }
+        let h = VideoHandoff {
+            scene_plan: r"C:\tmp\scene_plan.json".into(),
+            project: "测试书".into(),
+            title: "第 1 章".into(),
+        };
+        write_handoff(&h).expect("写交接单不该失败");
+        let got = take_handoff().expect("刚写的交接单应该读得回来");
+        assert_eq!(got.scene_plan, h.scene_plan);
+        assert_eq!(got.project, h.project);
+        assert!(take_handoff().is_none(), "取过一次就该消失，否则会重复跳板块");
     }
 }
