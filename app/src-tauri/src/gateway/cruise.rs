@@ -651,6 +651,9 @@ pub async fn run_radar_scan(log: &CruiseLog, stats: &StatsLedger) -> RadarScanRe
         }
     }
 
+    // V9.4 FreeLLMAPI 蒸馏：免费 Key 供应商注册表（需 Key 仅记录）+ 本机免 Key 探活入池
+    scan_freekey_registry(&client, log, &mut store, &existing, &mut new_found, &mut new_verified).await;
+
     store.version = 1;
     save_discovered_store(&store);
     if new_found > 0 {
@@ -678,6 +681,104 @@ pub struct RadarScanReport {
     pub repos_scanned: u64,
     pub new_found: u64,
     pub new_verified: u64,
+}
+
+// ---------------------------------------------------------------------------
+// 6.5 免费 Key 供应商注册表（FreeLLMAPI 蒸馏：只融数据，不跑第二网关）
+// ---------------------------------------------------------------------------
+
+/// 蒸馏自 MIT 许可的 tashfeenahmed/freellmapi 供应商目录（87 家免费层）+ pdf2zh 官方服务表。
+/// 平台不运行它的 Node 网关，只吸收「哪些供应商有免费层、去哪领 Key」这份注册表。
+///
+/// 两条铁律：
+/// 1. **需 Key 供应商仅记录、绝不自动入池**（verified=false）：用户自领免费 Key 入保险箱后
+///    才参与调度；平台不代领、不编造 Key。
+/// 2. **Pollinations 陷阱**：它的 /v1/models 无 Key 也回 200，但 chat/completions 回 401
+///    （上游 issue #608 实测）。只探 models 就入池就是假阳性——故需 Key 供应商一律不探活、
+///    不入池；只有真正免 Key 的本机 Ollama 走探活入池。
+struct RegistryProvider {
+    name: &'static str,
+    chat: &'static str,
+    models: &'static str,
+    signup: &'static str,
+    keyless: bool,
+    note: &'static str,
+}
+
+const FREEKEY_REGISTRY: &[RegistryProvider] = &[
+    RegistryProvider { name: "Groq", chat: "https://api.groq.com/openai/v1/chat/completions", models: "https://api.groq.com/openai/v1/models", signup: "https://console.groq.com/keys", keyless: false, note: "免费层·推理极快" },
+    RegistryProvider { name: "Google AI Studio", chat: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", models: "https://generativelanguage.googleapis.com/v1beta/openai/models", signup: "https://aistudio.google.com/apikey", keyless: false, note: "Gemini 免费层" },
+    RegistryProvider { name: "Cerebras", chat: "https://api.cerebras.ai/v1/chat/completions", models: "https://api.cerebras.ai/v1/models", signup: "https://cloud.cerebras.ai", keyless: false, note: "免费层·晶圆级推理" },
+    RegistryProvider { name: "NVIDIA NIM", chat: "https://integrate.api.nvidia.com/v1/chat/completions", models: "https://integrate.api.nvidia.com/v1/models", signup: "https://build.nvidia.com", keyless: false, note: "免费层" },
+    RegistryProvider { name: "Mistral", chat: "https://api.mistral.ai/v1/chat/completions", models: "https://api.mistral.ai/v1/models", signup: "https://console.mistral.ai", keyless: false, note: "免费层" },
+    RegistryProvider { name: "OpenRouter", chat: "https://openrouter.ai/api/v1/chat/completions", models: "https://openrouter.ai/api/v1/models", signup: "https://openrouter.ai/keys", keyless: false, note: ":free 后缀模型免费" },
+    RegistryProvider { name: "智谱 GLM", chat: "https://open.bigmodel.cn/api/paas/v4/chat/completions", models: "https://open.bigmodel.cn/api/paas/v4/models", signup: "https://open.bigmodel.cn", keyless: false, note: "glm-4-flash 免费" },
+    RegistryProvider { name: "SiliconFlow", chat: "https://api.siliconflow.cn/v1/chat/completions", models: "https://api.siliconflow.cn/v1/models", signup: "https://cloud.siliconflow.cn", keyless: false, note: "部分模型免费" },
+    RegistryProvider { name: "ModelScope", chat: "https://api-inference.modelscope.cn/v1/chat/completions", models: "https://api-inference.modelscope.cn/v1/models", signup: "https://modelscope.cn/my/myaccesstoken", keyless: false, note: "免费推理额度" },
+    RegistryProvider { name: "DeepSeek", chat: "https://api.deepseek.com/v1/chat/completions", models: "https://api.deepseek.com/v1/models", signup: "https://platform.deepseek.com", keyless: false, note: "注册送额度" },
+    RegistryProvider { name: "Pollinations", chat: "https://gen.pollinations.ai/v1/chat/completions", models: "https://gen.pollinations.ai/v1/models", signup: "https://pollinations.ai", keyless: false, note: "陷阱：models 无Key也200、chat 401→必须领Key" },
+    RegistryProvider { name: "Ollama 本地", chat: "http://127.0.0.1:11434/v1/chat/completions", models: "http://127.0.0.1:11434/v1/models", signup: "", keyless: true, note: "本机离线·免Key" },
+];
+
+/// 注册表登记：去重后逐条落发现池。需 Key 的 verified=false 仅记录（前端显示「需领Key」），
+/// 免 Key 的（本机 Ollama）探活通过才入池。失败静默降级，绝不 panic。
+async fn scan_freekey_registry(
+    client: &reqwest::Client,
+    log: &CruiseLog,
+    store: &mut DiscoveredStore,
+    existing: &[String],
+    new_found: &mut u64,
+    new_verified: &mut u64,
+) {
+    let mut added: u64 = 0;
+    for p in FREEKEY_REGISTRY {
+        let fp = endpoint_fingerprint(p.chat);
+        if existing.iter().any(|e| e == &fp)
+            || store.discovered.iter().any(|e| endpoint_fingerprint(&e.endpoint) == fp)
+        {
+            continue;
+        }
+        let mut verified = false;
+        let mut probed: Option<String> = None;
+        if p.keyless {
+            probed = probe_models(client, p.models, None).await;
+            verified = probed.is_some();
+        }
+        let id = format!("disc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let name = if p.keyless {
+            format!("{}·注册表免Key", p.name)
+        } else {
+            format!("{}·免费层需领Key", p.name)
+        };
+        let msg = if p.keyless {
+            match &probed {
+                Some(m) => format!("注册表免Key探活通过 {} model={m}", p.name),
+                None => format!("注册表免Key探活未过 {}（本机服务未起？）仅记录", p.name),
+            }
+        } else {
+            format!("免费Key候选 {}：{} 领Key后入保险箱；{}", p.name, p.signup, p.note)
+        };
+        log.push(if verified { "verified" } else { "found" }, &id, msg);
+        store.discovered.push(DiscoveredEntry {
+            id,
+            name,
+            endpoint: p.chat.to_string(),
+            models_url: p.models.to_string(),
+            source: "freekey-registry".into(),
+            api_key_ref: None,
+            found_at: crate::gateway::quota::today_key(),
+            verified,
+            repo: if p.signup.is_empty() { "local".into() } else { p.signup.to_string() },
+        });
+        added += 1;
+        *new_found += 1;
+        if verified {
+            *new_verified += 1;
+        }
+    }
+    if added > 0 {
+        log.push("found", "", format!("免费Key注册表（FreeLLMAPI 蒸馏）：新登记 {added} 个候选"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,5 +1213,28 @@ mod tests {
             endpoint_fingerprint("HTTPS://X.COM/v1/"),
             endpoint_fingerprint("https://x.com/v1?a=1")
         );
+    }
+    #[test]
+    fn freekey_registry_wellformed_and_keyless_guarded() {
+        assert!(FREEKEY_REGISTRY.len() >= 10);
+        for p in FREEKEY_REGISTRY {
+            assert!(p.chat.starts_with("http"), "{} chat 地址非法", p.name);
+            assert!(p.chat.ends_with("/chat/completions"), "{} chat 地址缺尾", p.name);
+            assert!(p.models.ends_with("/models"), "{} models 地址缺尾", p.name);
+        }
+        // 只有本机 Ollama 真正免Key；需Key供应商（含 Pollinations 陷阱）一律不得标 keyless，
+        // 否则 models-200/chat-401 假阳性会混进免费池。
+        let keyless: Vec<&str> = FREEKEY_REGISTRY.iter().filter(|p| p.keyless).map(|p| p.name).collect();
+        assert_eq!(keyless, vec!["Ollama 本地"]);
+        let poll = FREEKEY_REGISTRY.iter().find(|p| p.name == "Pollinations").unwrap();
+        assert!(!poll.keyless);
+        assert!(poll.note.contains("401"));
+    }
+    #[test]
+    fn freekey_registry_dedup_by_fingerprint() {
+        let p = &FREEKEY_REGISTRY[0];
+        let fp = endpoint_fingerprint(p.chat);
+        assert_eq!(fp, endpoint_fingerprint(&format!("{}/", p.chat)));
+        assert_eq!(fp, endpoint_fingerprint(&format!("{}?x=1", p.chat)));
     }
 }

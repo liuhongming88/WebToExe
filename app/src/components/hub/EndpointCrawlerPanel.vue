@@ -62,11 +62,11 @@ onMounted(() => {
 
     <ul v-if="rows.length" class="epc-list">
       <li v-for="e in rows" :key="e.id" class="epc-row">
-        <span class="epc-dot" :class="e.verified ? 'on' : 'off'" :title="e.verified ? '探活通过，已入池' : '探活未过，仅记录'" />
+        <span class="epc-dot" :class="e.verified ? 'on' : 'off'" :title="e.verified ? '探活通过，已入池' : e.source === 'freekey-registry' ? '免费层候选：领 Key 入保险箱后才入池' : '探活未过，仅记录'" />
         <div class="epc-body">
           <div class="epc-name">
             {{ e.name || e.id }}
-            <span class="epc-badge" :class="e.verified ? 'ok' : 'wait'">{{ e.verified ? "已入池" : "待探活" }}</span>
+            <span class="epc-badge" :class="e.verified ? 'ok' : 'wait'">{{ e.verified ? "已入池" : e.source === "freekey-registry" ? "需领Key" : "待探活" }}</span>
             <span class="epc-badge" :class="e.hasKey ? 'key' : 'free'">{{ e.hasKey ? "带 Key · 保险箱" : "免 Key" }}</span>
           </div>
           <div class="epc-url" :title="e.endpoint">{{ e.endpoint }}</div>
