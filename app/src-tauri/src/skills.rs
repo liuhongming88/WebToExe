@@ -2210,35 +2210,42 @@ description: 用外部引擎 OpenMotion 做视频——参考片逆向重制、M
 
 # 技能：OpenMotion 视频工作室（外部引擎）
 
-OpenMotion 是独立安装的外部引擎，**不在本平台内核里**。平台通过 MCP Hub 把它的工具暴露为 `openmotion_*`，主脑用 `mcp_tool` 调用。别试图在平台里重造它的渲染链路。
+OpenMotion 是独立安装的外部引擎，**不在本平台内核里**。默认接入形态：平台把它的 9 个官方技能包（`<root>/skills`）只读挂进技能库，配 `<root>/library` 模板库与 hyperframes 渲染 CLI。**不需要账号、不需要注册、不需要起服务。**
 
-## 前置检查（缺一步就停，不要硬编）
-1. 引擎状态：MCP Hub 面板「外部引擎 · OpenMotion」四步全部点亮（源码 / 依赖 / 服务 / 挂载）。缺哪步就告诉用户点哪一步，不要假装能跑。
-2. 工具可见：system prompt 的「外部工具（MCP Hub · 真实声明）」段里能看到 `openmotion_*`。看不到就说明没扫描，先让用户点「扫描工具」。
+## 前置检查
+1. MCP Hub 面板「外部引擎 · OpenMotion」至少前两步点亮：**源码 / 技能包**。缺就说明用户还没点「一键接入（免注册）」，直接说清楚，别硬编。
+2. 加载官方技能：`openmotion`、`openmotion-director`、`openmotion-production`、`openmotion-recreate`、`openmotion-template-to-video`、`openmotion-video-to-template`、`openmotion-design`、`openmotion-media`、`openmotion-game`。做视频主用 `openmotion-production` + `openmotion-director`，复刻片用 `openmotion-recreate`。
+3. 只有用户明确要用 MCP 工具（`openmotion_*`）时才需要自托管 `:4173` 服务——它要 Postgres + Redis，属可选项；服务没起就如实说「引擎服务未启用」，不要假装调用。
 
 ## 核心原则
-- **视频即代码**：项目是 HTML/CSS/JS + 媒体，可编辑、可版本化。改的是工程源码，不是生成一段不可控视频。
-- **Motion.md 是契约**：镜头顺序、时长、转场、可替换素材都写在这份 Markdown 里。先有 Motion.md，再谈渲染。
-- **BYOA/BYOK 归用户**：模型 key 由用户在 OpenMotion 侧配置，平台不代管、不代填。
+- **视频即代码**：项目是 HTML/CSS/JS + 媒体，可编辑、可版本化。改的是工程源码，不是一段不可控的黑箱视频。
+- **Motion.md 是契约**：镜头顺序、时长、转场、可替换素材写在 Markdown 里。先有 Motion.md，再谈渲染。
+- **模板库是素材起点**：`<root>/library/templates` 下每个模板是完整可跑工程，复制后改，别从零画。
+- **BYOA/BYOK 归用户**：模型 key 由用户在引擎侧配置，平台不代管、不代填。
 
 ## 标准四步
-1. 拆参考片：`openmotion_recreate` 或模板工具 → 产出 Motion.md（镜头 / 时长 / 转场 / 声音线索 / 可替换项）。
-2. 重建立场：按用户品牌 kit 与文案重写 HTML 场景，缺失素材再走媒体生成工具。
-3. 比对剪辑：同一时间点在原片与重制版之间对齐节奏，改时长与转场，不要靠感觉。
-4. 导出与留源：导出 MP4 **并保留 HTML 源码与媒体**；导出前确认版本快照就是审过的那一版。
+1. 选模板或拆参考片 → 产出/复用 Motion.md（镜头 / 时长 / 转场 / 声音 / 可替换项）。
+2. 重建立场：按品牌 kit 与文案改 HTML 场景，缺素材再走平台媒体工具。
+3. 比对剪辑：同一时间点在原版与改版之间对齐节奏，靠时间轴不靠感觉。
+4. 导出与留源：导出 MP4 **并保留 HTML 源码与媒体**；交付前确认版本就是审过的那版。
+
+## 可用命令（本地 CLI，不需服务）
+- 项目结构校验：`node <root>/scripts/lint-project.mjs <root> <项目目录>`（结构错误必须在渲染前修掉）。
+- 渲染/导出命令以 `<root>/skills/openmotion-production` 里的说明为准，**不要臆造命令参数**。
+- 模板清单：直接读 `<root>/library/templates` 目录，或读 `catalog` 索引文件。
 
 ## 硬约束
-- 工具名与参数必须来自真实 tools/list 声明；查不到就先用 `mcp_hub_tools` 扫描，禁止臆造。
-- 引擎服务没起（端口 4173 不通）时，任何 `openmotion_*` 调用都会失败——失败要如实报「引擎未启动」，不许编造结果。
+- 工具名与参数必须来自真实声明（技能文档或 tools/list）；查不到就先说缺口，禁止编造。
 - 用户的品牌素材、key、工程文件不进平台仓库；数据目录由 `MOTION_DATA_DIR` 指向平台 app data。
-- 交付时给：成片绝对路径 + 可编辑工程路径 + 用了哪个 Motion.md。
+- 交付时给：成片绝对路径 + 可编辑工程路径 + 用的哪个 Motion.md。
 
 ## 失败处理
 | 现象 | 动作 |
 |---|---|
-| 工具报 upstream 未返回 | 检查 `:4173` 是否在监听，必要时重启引擎 |
-| 工具名不存在 | 重新扫描 tools/list，按真实清单换名 |
-| 导出失败 | 先看引擎日志（面板「看日志」），不要重复盲目重试 |
+| 技能包没出现在技能库 | 让用户点「一键接入」，或在面板高级区指定已有源码目录 |
+| lint 报结构错误 | 按报错改工程，再渲染；别跳过 lint 直接导出 |
+| `openmotion_*` 工具不存在 | 说明自托管服务未启用（需 Postgres + Redis），改用技能包 + 本地 CLI 路径 |
+| 导出失败 | 先看面板「看日志」，不要盲目重试 |
 "#;
 
 // V9.3 设计工作技能：Photoshop 图像处理（JSX 脚本；PS 的 COM 只能开/关文件、跑动作，精细操作用 JSX）
@@ -2359,8 +2366,6 @@ pub fn ensure_default_skills() {
         ("cdr_design.md", CDR_DESIGN_MD),
         ("ai_design.md", AI_DESIGN_MD),
         ("ps_design.md", PS_DESIGN_MD),
-        // V9.4 外部引擎：OpenMotion 视频工作室
-        ("openmotion_video.md", OPENMOTION_VIDEO_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -2382,6 +2387,17 @@ pub fn ensure_default_skills() {
             let _ = std::fs::copy(&path, dir.join(format!("{file}.user-bak-{ts}.md")));
         }
         let _ = std::fs::write(&path, format!("{}{}", builtin_marker(), body));
+    }
+
+    // V9.4 外部引擎技能单独版本化：接入形态从「起服务 + 挂载」改为「技能包直用」，
+    // 只比对这一个文件的正文，改动时静默覆盖，不牵动 BUILTIN_SKILL_VERSION 全量重写。
+    let om_path = dir.join("openmotion_video.md");
+    let om_body = format!("{}{}", builtin_marker(), OPENMOTION_VIDEO_MD);
+    let om_stale = std::fs::read_to_string(&om_path)
+        .map(|existing| existing != om_body)
+        .unwrap_or(true);
+    if om_stale {
+        let _ = std::fs::write(&om_path, om_body);
     }
 }
 
