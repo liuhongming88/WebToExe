@@ -292,9 +292,19 @@ function structuredStepRequest(context: TaskExecutionContext): string {
         `下游输入：${handoff.downstreamInputs.slice(0, 16).join("；") || "无"}`,
       ].join("\n")).join("\n\n")
     : "无直接前置交棒";
+  // 【意图洞察员语义】任务级语义（副脑理解）透传给每个执行步骤：功能点/约束/产物名/功能域。
+  // 步骤不能只看到「总目标+本步标题」，否则「做 3D 迷宫要通关动画」到执行员工就丢了。
+  const semLines = [
+    run.features?.length ? `功能点（大脑已理解，必须实现）：${run.features.join("、")}` : "",
+    run.constraints?.length ? `约束（大脑已理解，必须遵守）：${run.constraints.join("、")}` : "",
+    run.target && !/[\\/]/.test(run.target) ? `产物名（大脑已理解，按此命名）：${run.target}` : "",
+    run.domain ? `功能域（大脑已理解）：${run.domain}` : "",
+  ].filter(Boolean);
+  const semBlock = semLines.length ? `【大脑已理解的用户意图（任务级，必须遵守）】\n${semLines.join("\n")}` : "";
   return [
     `【总目标】${run.goal}`,
     `【原始需求与操作目标】${run.sourceText}`,
+    semBlock,
     `【当前步骤】${step.id} · ${step.title}`,
     `【本步目标】${step.goal}`,
     step.action ? `【动作】${step.action}` : "",

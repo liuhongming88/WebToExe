@@ -331,7 +331,14 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     },
 
     /** 从真实意图草稿建立串行任务图。图错误必须显式失败，不能静默揉回单步。 */
-    async startStructuredRun(tasks: IntentTaskDraft[], sourceText: string, domain?: string): Promise<boolean> {
+    async startStructuredRun(
+      tasks: IntentTaskDraft[],
+      sourceText: string,
+      domain?: string,
+      target?: string,
+      features?: string[],
+      constraints?: string[],
+    ): Promise<boolean> {
       try {
         const employees = useEmployeeStore();
         if (!employees.loaded) await employees.loadEmployees();
@@ -352,6 +359,11 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           mode: "serial",
           tasks,
           assignments,
+          // 【意图洞察员语义】任务级语义存入 run，执行员工从 run 读到副脑理解的功能点/约束/产物名
+          domain,
+          target,
+          features,
+          constraints,
         });
         useLogStore().push(
           "ORCHESTRATOR",
@@ -872,7 +884,14 @@ export const useOrchestratorStore = defineStore("orchestrator", {
             `👑 已接收 ${drafts.length} 个真实结构化步骤：串行执行、紧凑交棒、逐步独立验收`,
             "info",
           );
-          const pending = this.startStructuredRun(drafts, effectiveText, requirement.intentAction?.domain);
+          const pending = this.startStructuredRun(
+            drafts,
+            effectiveText,
+            requirement.intentAction?.domain,
+            requirement.intentAction?.target,
+            requirement.intentAction?.features,
+            requirement.intentAction?.constraints,
+          );
           if (wait) return await pending;
           void pending;
           this.running = false;

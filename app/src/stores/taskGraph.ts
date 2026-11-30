@@ -216,6 +216,14 @@ export interface TaskRun {
   finishedAt: number | null;
   stopReason: TaskStopReason | null;
   version: number;
+  /** 【意图洞察员语义】副脑理解的任务级功能域（game/tool/data…），透传给每个执行步骤 */
+  domain?: string;
+  /** 副脑理解的产物名/操作目标（3D迷宫…） */
+  target?: string;
+  /** 副脑理解的任务级功能点（通关动画/计时…），透传给每个执行步骤 */
+  features?: string[];
+  /** 副脑理解的任务级约束（离线/单文件…） */
+  constraints?: string[];
 }
 
 /** 不含 from/to 或聊天正文；数组顺序与目标步骤 dependsOn 一致。 */
@@ -245,6 +253,11 @@ export interface CreateTaskRunInput {
   /** 按步骤 id 注入负责人和最小工具授权；旧调用方可继续只用 owner/allowedTools。 */
   assignments?: Readonly<Record<string, TaskStepAssignment>>;
   now?: number;
+  /** 【意图洞察员语义】副脑理解的任务级功能域/产物名/功能点/约束，透传给每个执行步骤 */
+  domain?: string;
+  target?: string;
+  features?: string[];
+  constraints?: string[];
 }
 
 export interface TaskGraphValidation {
@@ -394,6 +407,11 @@ export function createTaskRun(input: CreateTaskRunInput): TaskRun {
       finishedAt: null,
       stopReason: null,
       version: 0,
+      // 【意图洞察员语义】任务级语义透传：执行员工从 run 读到副脑理解的功能点/约束/产物名
+      domain: input.domain,
+      target: input.target,
+      features: input.features,
+      constraints: input.constraints,
     },
     now,
   );

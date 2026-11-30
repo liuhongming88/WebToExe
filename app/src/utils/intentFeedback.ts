@@ -200,3 +200,41 @@ export function buildIntentFeedbackContext(
     ...lines,
   ].join("\n");
 }
+
+/**
+ * 置信度校准（⑤ · 像语义模型一样看待「自评置信度」）：
+ * 模型自评的 confidence 不是真实准确率——平台不能拿它当校准用阈值（55/70/90 是拍脑袋）。
+ * 用「与本次需求最像的历史纠错样本」做证据加权：
+ *   - 历史同类样本曾被用户纠正过（检索到 ≥minScore 的样本）→ 说明这个需求类型平台常判错，
+ *     按命中强度降置信度（最多降 `maxPenalty`），逼出澄清/追问而不是硬开工；
+ *   - 无历史纠错 → 维持模型自评（首次见，无证据，不惩罚也不拔高）。
+ * 纯函数便于单测；只在 resolveIntent 产出 intentAction 后调用一次。
+ *
+ * @param confidence   模型/规则自评置信度 0-100
+ * @param text         本次需求（归一化后）
+ * @param samples      检索到的历史纠错样本（retrieveIntentFeedback 结果，可为空）
+ * @param minPenalty   单条样本最小降分（避免命中却几乎不降）
+ * @param maxPenalty   最多降多少分（保留模型主体地位，只做纠偏）
+ */
+export function calibrateIntentConfidence(
+  confidence: number,
+  text: string,
+  samples: IntentFeedbackSample[],
+  opts: { minScore?: number; minPenalty?: number; maxPenalty?: number } = {},
+): number {
+  const base = Number.isFinite(confidence) ? Math.max(0, Math.min(100, Math.round(confidence))) : 55;
+  if (!samples.length) return base;
+  const minScore = opts.minScore ?? 0.12;
+  const minPenalty = opts.minPenalty ?? 8;
+  const maxPenalty = opts.maxPenalty ?? 30;
+  // 命中强度（Jaccard 相似度）加权：越像历史误判，越该降
+  const hits = samples
+    .map((s) => ({ s, score: intentFeedbackSimilarity(normalizeIntentText(text), s.text) }))
+    .filter((x) => x.score >= minScore)
+    .sort((a, b) => b.score - a.score);
+  if (!hits.length) return base;
+  const top = hits[0].score;
+  // 强度映射：score 0.12→minPenalty，1.0→maxPenalty（线性）
+  const penalty = Math.round(minPenalty + (maxPenalty - minPenalty) * Math.min(1, top));
+  return Math.max(0, Math.min(100, base - penalty));
+}

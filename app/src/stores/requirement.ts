@@ -28,8 +28,9 @@ import {
   type IntentTaskDraft,
   type SlotId,
 } from "../utils/intentUnderstanding";
-import { buildIntentFeedbackContext } from "../utils/intentFeedback";
+import { buildIntentFeedbackContext, retrieveIntentFeedback, calibrateIntentConfidence } from "../utils/intentFeedback";
 import { stripTargetBlock } from "../utils/targetBlock";
+import { useLogStore } from "./log";
 import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills";
 import { useMemoryStore } from "./memory";
 import { usePreviewStore } from "./preview";
@@ -2645,6 +2646,33 @@ export const useRequirementStore = defineStore("requirement", {
         this.intentAction = classifyIntent(effective, actionHint ?? decision.brain);
         this.intentActionSource = actionHint?.source ?? null;
         this.intentSource = decision.source;
+        // 【置信度校准 ⑤】模型自评 confidence 不是真实准确率，平台不能拿 55/70/90 当校准阈值。
+        // 用与本次需求最像的历史纠错样本做证据加权：同类需求曾被用户纠正过 → 降置信度逼出
+        // 澄清/追问，而不是硬开工。只降不拔高，保留模型主体地位（不代替模型判断）。
+        if (this.intentAction && this.intentAction.confidence >= 55) {
+          const scope = useProjectStore().root ?? "";
+          const feedbackSamples = retrieveIntentFeedback(effective, { scope, limit: 3 });
+          if (feedbackSamples.length) {
+            const calibrated = calibrateIntentConfidence(
+              this.intentAction.confidence,
+              effective,
+              feedbackSamples,
+            );
+            if (calibrated < this.intentAction.confidence) {
+              const before = this.intentAction.confidence;
+              this.intentAction = {
+                ...this.intentAction,
+                confidence: calibrated,
+                needsClarify: calibrated < 70,
+              };
+              useLogStore().push(
+                "ORCHESTRATOR",
+                `⚖️ 置信度校准：命中 ${feedbackSamples.length} 条历史纠错样本，${before}→${calibrated}（逼出澄清）`,
+                "warn",
+              );
+            }
+          }
+        }
         // P0-1/P0-2：生成理解回显与缺口清单（澄清只问缺的槽位）。
         const echo = buildIntentEcho({
           text: effective,

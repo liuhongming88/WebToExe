@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildIntentFeedbackContext,
+  calibrateIntentConfidence,
   clearIntentFeedback,
   intentFeedbackSimilarity,
   loadIntentFeedback,
@@ -93,5 +94,35 @@ describe("intentFeedback / 项目隔离与注入", () => {
     recordIntentFeedback({ text: "写个计算器", right: "cpp", scope: "E:/proj/A" });
     clearIntentFeedback("E:/proj/A");
     expect(loadIntentFeedback("E:/proj/A")).toEqual([]);
+  });
+});
+
+describe("intentFeedback / 置信度校准（模型自评≠准确率，历史纠错做证据加权）", () => {
+  it("无历史纠错样本 → 维持模型自评（首次见，不惩罚不拔高）", () => {
+    expect(calibrateIntentConfidence(88, "写个贪吃蛇", [])).toBe(88);
+  });
+
+  it("命中同类历史纠错样本 → 降置信度（逼出澄清，而不是硬开工）", () => {
+    recordIntentFeedback({ text: "写个贪吃蛇小游戏", wrong: "cpp 控制台", right: "html 网页" });
+    const samples = retrieveIntentFeedback("写个贪吃蛇小游戏", { limit: 3 });
+    const calibrated = calibrateIntentConfidence(88, "写个贪吃蛇小游戏", samples);
+    expect(calibrated).toBeLessThan(88);
+  });
+
+  it("越像历史误判降得越多（高相似度 ≥ 低相似度降分）", () => {
+    recordIntentFeedback({ text: "写个贪吃蛇小游戏", wrong: "cpp", right: "html" });
+    recordIntentFeedback({ text: "做个数据可视化大屏", wrong: "cpp", right: "html" });
+    const nearSamples = retrieveIntentFeedback("写个贪吃蛇小游戏", { limit: 3 });
+    const farSamples = retrieveIntentFeedback("做个数据可视化大屏", { limit: 3 });
+    const nearDrop = 88 - calibrateIntentConfidence(88, "写个贪吃蛇小游戏", nearSamples);
+    const farDrop = 88 - calibrateIntentConfidence(88, "做个数据可视化大屏", farSamples);
+    expect(nearDrop).toBeGreaterThanOrEqual(farDrop);
+  });
+
+  it("阈值边界：命中高相似样本可把 72 压到 <70 触发澄清", () => {
+    recordIntentFeedback({ text: "做个数据大屏看板", wrong: "cpp", right: "html" });
+    const samples = retrieveIntentFeedback("做个数据大屏看板", { limit: 3 });
+    const calibrated = calibrateIntentConfidence(72, "做个数据大屏看板", samples);
+    expect(calibrated).toBeLessThan(70);
   });
 });
