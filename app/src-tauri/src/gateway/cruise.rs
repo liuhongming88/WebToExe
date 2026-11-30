@@ -55,18 +55,42 @@ const QUOTA_PHRASES: &[&str] = &[
     "欠费",
     "your credits are exhausted",
     "credit balance is too low",
+    // V9.4 免费池真实话术（上游实测）：这类"免费额度用完"不是 30 秒能自愈的突发限流，
+    // 之前只按 429 处理 → 30 秒后又去锤同一个死节点，正是"老是 429"的根因。
+    "free usage limit reached",
+    "usage limit reached",
+    "free usage limit",
+    "limit reached",
+    "daily limit",
+    "monthly limit",
+];
+
+/// 地区封锁话术：模型在本国不开放（通常回 403）。与额度同为「长时间不可用」，
+/// 区别只是原因不是欠费，处置一致：长冷却 + 退出常规轮询。
+const REGION_PHRASES: &[&str] = &[
+    "not available in your country",
+    "not available in your region",
+    "country is not supported",
+    "region is not supported",
+    "unsupported country",
 ];
 
 /// 响应体是否为额度/计费错误（200 包 error 帧的兜底检测）。
 pub fn looks_like_quota_error(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
-    QUOTA_PHRASES.iter().any(|p| low.contains(&p.to_ascii_lowercase()))
+    QUOTA_PHRASES.iter().any(|p| low.contains(p))
+}
+
+/// 响应体是否为地区封锁（不是欠费，也不是瞬时故障）。
+pub fn looks_like_region_block(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    REGION_PHRASES.iter().any(|p| low.contains(p))
 }
 
 /// 统一失败分类。`status=None` 表示连接层失败（DNS/超时/TLS）。
 pub fn classify(status: Option<u16>, body_or_msg: &str) -> FailureKind {
-    // 响应体额度错误优先级最高：哪怕状态是 200，只要 body 喊欠费就长冷却。
-    if looks_like_quota_error(body_or_msg) {
+    // 额度耗尽 / 地区封锁优先于状态码：哪怕回的是 429 或 403，只要话术命中就按长冷却处置。
+    if looks_like_quota_error(body_or_msg) || looks_like_region_block(body_or_msg) {
         return FailureKind::Cooldown { long: true };
     }
     match status {
@@ -1005,6 +1029,21 @@ mod tests {
         assert!(looks_like_quota_error("payment_required"));
         assert!(looks_like_quota_error("Your credits are exhausted"));
         assert!(!looks_like_quota_error("hello world"));
+    }
+    #[test]
+    fn free_tier_limit_and_region_block_are_long_cooldown() {
+        // 上游真实话术（.dsh/our-free-model/availability.json 实测）：免费额度用完
+        let body = "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); \
+                    subscribe to OpenCode Go to keep going: https://opencode.ai/go";
+        assert!(looks_like_quota_error(body), "免费额度话术必须命中额度检测");
+        assert_eq!(classify(Some(429), body), FailureKind::Cooldown { long: true });
+        assert_eq!(classify(Some(200), body), FailureKind::Cooldown { long: true });
+        // 地区封锁：回 403 也不能当成"配置错误不惩罚"，否则每次轮询都会再选它
+        let region = "This model is not available in your country";
+        assert!(looks_like_region_block(region));
+        assert_eq!(classify(Some(403), region), FailureKind::Cooldown { long: true });
+        // 真·配置错误仍不惩罚：403 但不带地区话术
+        assert_eq!(classify(Some(403), "invalid api key"), FailureKind::NoRetry);
     }
     #[test]
     fn parse_endpoints_from_readme() {

@@ -500,6 +500,24 @@ fn scan_total_tokens(tail: &mut Vec<u8>, chunk: &[u8]) -> Option<u64> {
     found
 }
 
+/// 长时不可用（免费额度耗尽的固定话术 / 地区封锁）：在失败记账之后把冷却延长到 30 分钟。
+///
+/// 为什么必须单独做：这类失败的状态码往往就是 429（地区封锁是 403），只按状态码处置得到的是
+/// 30 秒短冷却——30 秒后又把同一个已经"今天没额度"的节点选出来再撞一次 429。这就是免费池
+/// 「老是 429」的真实来源。延长后它退出常规轮询，只有在其它节点都不可用时才被半开探测一次。
+fn note_long_unavailable(
+    health: &ProviderHealthPool,
+    key: &str,
+    ms: u64,
+    msg: &str,
+    status: Option<u16>,
+) {
+    use crate::gateway::cruise::{classify, FailureKind};
+    if matches!(classify(status, msg), FailureKind::Cooldown { long: true }) {
+        health.note_quota_error(key, ms, msg);
+    }
+}
+
 /// 具体模型：POST 上游 → SSE 字节流原样透传。
 ///
 /// 四重保护（依次）：
@@ -574,6 +592,7 @@ pub async fn stream_model(
             quota_core::release(ticket.take());
             circuit.record_failure_with_status(&entry.id, e.status);
             health.note_failure(&entry.id, e.status, ms, &e.message);
+            note_long_unavailable(health, &entry.id, ms, &e.message, e.status);
             // V9.0 巡航：冷却类失败（402/429/5xx）记事件，供控制台展示
             if let crate::gateway::cruise::FailureKind::Cooldown { .. } =
                 crate::gateway::cruise::classify(e.status, &e.message)
@@ -897,6 +916,7 @@ pub async fn stream_auto_with_deadline(
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure_with_status(&entry.id, e.status);
                     health.note_failure(&entry.id, e.status, ms, &e.message);
+                    note_long_unavailable(health, &entry.id, ms, &e.message, e.status);
                     // 只有「账号级」失败才整组跳过同源主机：
                     //   429 限流 / 402 欠费 / 5xx 服务端故障 → 同主机的兄弟模型大概率同样不可用；
                     //   单模型超时 / 空响应 / 首块无正文 → 可能是重型模型慢，不能连累同源的轻量模型。

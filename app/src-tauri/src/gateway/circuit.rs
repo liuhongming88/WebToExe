@@ -31,6 +31,8 @@ pub const COOLDOWN_MAX: Duration = Duration::from_secs(60 * 60);
 pub const COOLDOWN_RATE_LIMIT_BASE: Duration = Duration::from_secs(30);
 /// 429 指数退避封顶（30min）。
 pub const COOLDOWN_RATE_LIMIT_MAX: Duration = Duration::from_secs(30 * 60);
+/// 连续失败达到硬阈值后的长冷宫（6h）：免费池里"当天没额度/地区锁"的节点不该每 30 分钟被锤一次。
+pub const COOLDOWN_HARD_BLOCK: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// 单渠道熔断状态。
 #[derive(Debug, Clone)]
@@ -148,6 +150,14 @@ impl CircuitBreaker {
             let exp = n - 1;
             base.saturating_mul(1u32 << exp.min(10) as u32).min(cap)
         };
+        // 连续失败 ≥ 6 次（指数退避早已顶到 cap）说明这个节点不是"忙一下"，而是当天没额度/被地区锁，
+        // 30 分钟一探等于一天锤 48 次。拉到 6 小时再试一次，明显降低无谓 429。
+        // shortcut: 6 小时是经验值，若遇到"节点整段时间性抖动"再改成按上次成功时间推算。
+        let cooldown = if n >= 6 {
+            cooldown.max(COOLDOWN_HARD_BLOCK)
+        } else {
+            cooldown
+        };
         st.cooldown_until = Some(now + cooldown);
         // 失败不清健康缓存（健康缓存过期自然失效，不因单次失败清空）
     }
@@ -236,10 +246,11 @@ mod tests {
     }
 
     #[test]
-    fn cooldown_caps_at_1h() {
+    fn cooldown_caps_at_1h_until_hard_block() {
         let cb = CircuitBreaker::new();
         let mut start = t(0);
-        for i in 1..=6 {
+        // 前 5 次：仍按指数退避封顶 1h
+        for i in 1..=5 {
             cb.record_failure_at("k", start);
             let cooldown = match cb.states.lock().unwrap().get("k").unwrap().cooldown_until {
                 Some(t) => t - start,
@@ -251,12 +262,13 @@ mod tests {
             );
             start += Duration::from_secs(2 * 60 * 60); // 跳过冷宫再失败
         }
-        // 最后一次失败冷宫应等于封顶 1h
+        // 第 6 次：连续失败达硬阈值 → 长冷宫 6h（免费池当天没额度的节点不该每 30 分钟被锤）
+        cb.record_failure_at("k", start);
         let cooldown = match cb.states.lock().unwrap().get("k").unwrap().cooldown_until {
-            Some(t) => t - (start - Duration::from_secs(2 * 60 * 60)),
+            Some(t) => t - start,
             None => Duration::from_secs(0),
         };
-        assert_eq!(cooldown, COOLDOWN_MAX);
+        assert_eq!(cooldown, COOLDOWN_HARD_BLOCK);
     }
 
     #[test]
