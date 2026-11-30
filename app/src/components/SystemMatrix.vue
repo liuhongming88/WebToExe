@@ -232,7 +232,7 @@ const recallChain = computed(() => [
 ]);
 
 /* ---------------- 版本时间线（git tags 自动生成） ---------------- */
-const tags = (qaStats.tags ?? []) as { tag: string; date: string; subject: string }[];
+const tags = (qaStats.tags ?? []) as { tag: string; date: string; subject: string; untagged?: boolean }[];
 
 /* ---------------- 安全四阵地（口诀） ---------------- */
 const fortresses = [
@@ -396,10 +396,10 @@ const fortresses = [
             <div class="mx-panel">
               <div class="mx-panel-title">📈 版本时间线 · git tags 自动生成</div>
               <div class="tl">
-                <div v-for="(t, i) in tags" :key="t.tag" class="tl-item" :class="{ cur: i === 0 }">
+                <div v-for="t in tags" :key="t.tag" class="tl-item" :class="{ cur: t.tag === `v${version ?? ''}`, untagged: t.untagged }">
                   <div class="tl-ver">{{ t.tag }}</div>
                   <div class="tl-body">
-                    <div class="tl-date">{{ t.date }}</div>
+                    <div class="tl-date">{{ t.date }}<span v-if="t.untagged" class="mx-chip hot" style="margin-left:8px">未打 tag</span></div>
                     <div class="tl-d">{{ t.subject }}</div>
                   </div>
                 </div>

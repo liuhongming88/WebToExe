@@ -177,15 +177,27 @@ const recentCommits = git("log", "-10", "--format=%h%x1f%ad%x1f%s", "--date=shor
     const [hash, date, subject] = l.split("\x1f");
     return { hash, date, subject: (subject ?? "").slice(0, 80) };
   });
-const tags = git("tag", "--sort=-creatordate")
+const pkgVersion = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8")).version;
+const versionTags = git("tag", "--sort=-creatordate")
   .split("\n")
-  .filter((t) => /^v?\d/.test(t))
-  .slice(0, 8)
-  .map((t) => ({
-    tag: t,
-    date: git("log", "-1", "--format=%ad", "--date=short", t).trim(),
-    subject: git("log", "-1", "--format=%s", t).trim().slice(0, 60),
-  }));
+  .filter((t) => /^v?\d/.test(t));
+const tags = versionTags.slice(0, 8).map((t) => ({
+  tag: t,
+  date: git("log", "-1", "--format=%ad", "--date=short", t).trim(),
+  subject: git("log", "-1", "--format=%s", t).trim().slice(0, 60),
+}));
+// 当前版本若尚未打 tag（9.x 全靠 package.json 升版），在顶部补一条"未打 tag"记录，时间线不与真实版本脱节
+let commitsSinceTag = 0;
+if (tags[0]?.tag !== `v${pkgVersion}`) {
+  const lastTag = tags[0]?.tag;
+  commitsSinceTag = lastTag ? Number(git("rev-list", "--count", `${lastTag}..HEAD`).trim()) || 0 : gitCommits;
+  tags.unshift({
+    tag: `v${pkgVersion}`,
+    date: git("log", "-1", "--format=%ad", "--date=short").trim(),
+    subject: `当前版本（未打 tag）· 自 ${lastTag ?? "初始"} 以来 ${commitsSinceTag} 次提交`,
+    untagged: true,
+  });
+}
 
 // —— 模块规模（文件数）——
 const rustFiles = rsFiles.length;
