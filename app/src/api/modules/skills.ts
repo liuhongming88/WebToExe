@@ -275,6 +275,8 @@ export const skillsApi = {
     invoke<void>("mcp_hub_custom_remove", { serverId }),
 /** V9.1 OpenMotion 外部引擎：状态探测（不启动进程） */
   openmotionStatus: () => invoke<OpenMotionStatus>("openmotion_status"),
+/** V9.1 OpenMotion：一键接入（缺源码自动 clone → npm ci → 构建 → 启动 → 挂载） */
+  openmotionInstall: () => invoke<OpenMotionStatus>("openmotion_install"),
 /** V9.1 OpenMotion：指定源码目录 */
   openmotionSetRoot: (root: string) => invoke<OpenMotionStatus>("openmotion_set_root", { root }),
 /** V9.1 OpenMotion：后台启动本地服务 */

@@ -11,7 +11,6 @@
 
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -403,7 +402,200 @@ pub fn openmotion_log_tail(lines: Option<usize>) -> String {
     all[start..].join("\n")
 }
 
-#[allow(dead_code)]
-fn _json_shape() -> serde_json::Value {
-    json!({ "port": PORT })
+/// 一键接入：缺源码自动 clone → 缺依赖自动 npm ci → 缺构建自动 build:studio → 启动 → 挂载。
+///
+/// 用户不需要自己克隆仓库或手填任何东西；只有失败时才返回带步骤名的结构化错误。
+#[tauri::command]
+pub async fn openmotion_install() -> Result<OpenMotionStatus, AppError> {
+    let res = tokio::task::spawn_blocking(install_blocking)
+        .await
+        .map_err(|e| AppError::new("OPENMOTION_INSTALL_PANIC", format!("安装任务异常：{e}")))?;
+    res?;
+    Ok(build_status())
+}
+
+fn log_line(line: &str) {
+    let Some(dir) = config_file().and_then(|p| p.parent().map(|d| d.to_path_buf())) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("openmotion.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {line}");
+    }
+}
+
+fn npm_exe() -> String {
+    if let Some(node) = crate::toolchain::preferred_node() {
+        if let Some(dir) = node.parent() {
+            for n in ["npm.cmd", "npm.cmd.exe", "npm"] {
+                let p = dir.join(n);
+                if p.is_file() {
+                    return p.display().to_string();
+                }
+            }
+        }
+    }
+    "npm".to_string()
+}
+
+/// 跑一步外部命令，stdout/stderr 全部进日志；失败返回「步骤名 + 尾部输出」。
+fn run_step(step: &str, exe: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<(), String> {
+    log_line(&format!("[step] {step} @ {}", cwd.display()));
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{step} 启动失败：{e}"))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let mut buf = String::new();
+                let mut sink = Vec::new();
+                if let Some(mut o) = child.stdout.take() {
+                    let _ = o.read_to_end(&mut sink);
+                }
+                buf.push_str(&String::from_utf8_lossy(&sink));
+                sink.clear();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_end(&mut sink);
+                }
+                buf.push_str(&String::from_utf8_lossy(&sink));
+                let tail: String = buf.chars().rev().take(600).collect::<String>().chars().rev().collect();
+                log_line(&format!("[step] {step} exit={} {}", st.code().unwrap_or(-1), tail.replace('\n', " | ")));
+                if st.success() {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "{step} 失败（exit {}）：{tail}",
+                    st.code().unwrap_or(-1)
+                ));
+            }
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    log_line(&format!("[step] {step} 超时"));
+                    return Err(format!("{step} 超时（{}s）", timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(900));
+            }
+            Err(e) => return Err(format!("{step} 等待进程失败：{e}")),
+        }
+    }
+}
+
+fn default_install_dir() -> PathBuf {
+    dirs::home_dir()
+        .map(|h| h.join("openmotion"))
+        .unwrap_or_else(|| PathBuf::from(r"E:\openmotion"))
+}
+
+fn install_blocking() -> Result<(), AppError> {
+    let (root, configured) = resolve_root();
+    let target = if configured || looks_like_root(&root) {
+        root
+    } else {
+        // 优先配置目录，其次家目录下的默认位置
+        let cfg = read_config();
+        if !cfg.root.trim().is_empty() {
+            PathBuf::from(cfg.root.trim())
+        } else {
+            default_install_dir()
+        }
+    };
+    log_line(&format!("[install] target={}", target.display()));
+
+    // 1) 源码
+    if !looks_like_root(&target) {
+        if target.exists() && std::fs::read_dir(&target).map(|d| d.count()).unwrap_or(0) > 0 {
+            return Err(AppError::new(
+                "OPENMOTION_DIR_NOT_EMPTY",
+                format!("目标目录已存在且非空：{}（请指定一个干净目录）", target.display()),
+            ));
+        }
+        if let Some(p) = target.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let git = crate::evolve::sandbox::git_bin();
+        let parent = target.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "openmotion".into());
+        let git_s = git.display().to_string();
+        run_step(
+            "git clone",
+            &git_s,
+            &[
+                // 禁 LFS smudge：仓库带参考片/模板媒体，不拉大文件，clone 从几百 MB 降到几十 MB
+                "-c",
+                "filter.lfs.process=",
+                "-c",
+                "filter.lfs.smudge=",
+                "-c",
+                "filter.lfs.required=false",
+                "clone",
+                "--depth",
+                "1",
+                "--single-branch",
+                "--branch",
+                "main",
+                "https://github.com/nexu-io/openmotion.git",
+                &name,
+            ],
+            &parent,
+            Duration::from_secs(600),
+        )
+        .map_err(|e| AppError::new("OPENMOTION_CLONE_FAILED", e))?;
+    }
+
+    // 2) 依赖
+    if !target.join("node_modules").is_dir() {
+        let npm = npm_exe();
+        let npm_s = npm.clone();
+        run_step(
+            "npm ci",
+            "cmd",
+            &["/C", &npm_s, "ci", "--no-audit", "--no-fund"],
+            &target,
+            Duration::from_secs(1800),
+        )
+        .map_err(|e| AppError::new("OPENMOTION_DEPS_FAILED", e))?;
+    }
+
+    // 3) Studio 构建产物（失败不阻断，服务可能按需构建）
+    if !target.join("dist").is_dir() {
+        let npm = npm_exe();
+        let npm_s = npm.clone();
+        if let Err(e) = run_step(
+            "npm run build:studio",
+            "cmd",
+            &["/C", &npm_s, "run", "build:studio"],
+            &target,
+            Duration::from_secs(1800),
+        ) {
+            log_line(&format!("[install] build:studio 未成功，继续尝试启动：{e}"));
+        }
+    }
+
+    // 4) 记录 root
+    let mut cfg = read_config();
+    cfg.root = target.display().to_string();
+    let _ = write_config(&cfg);
+
+    // 5) 启动 + 挂载
+    openmotion_start()?;
+    openmotion_mount()?;
+    log_line("[install] 完成");
+    Ok(())
 }

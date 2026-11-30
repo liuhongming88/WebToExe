@@ -560,6 +560,7 @@ pub fn run() {
             commands::mcp_hub::mcp_hub_custom_remove,
             // OpenMotion 外部引擎（stdio⇄HTTP 桥 + 状态/启动/挂载）
             commands::openmotion::openmotion_status,
+            commands::openmotion::openmotion_install,
             commands::openmotion::openmotion_set_root,
             commands::openmotion::openmotion_start,
             commands::openmotion::openmotion_stop,

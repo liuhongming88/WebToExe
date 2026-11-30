@@ -26,20 +26,16 @@
     </div>
     <div v-if="err" class="mh-err">{{ err }}</div>
 
-    <!-- V9.1 OpenMotion 外部引擎：源码 → 依赖 → 服务 → 挂载 四步状态机 -->
+    <!-- V9.1 OpenMotion 外部引擎：一个主按钮走完全流程（缺什么自动补什么） -->
     <div class="mh-sec">外部引擎 · OpenMotion 视频工作室</div>
     <div class="om">
       <div class="om-head">
-        <div>
-          <div class="mh-name">
-            OpenMotion <span class="mh-id">外部引擎 · 不内置运行时</span>
-          </div>
-          <div class="mh-endpoint" :title="om?.root || ''">
-            {{ om?.root || "未指定源码目录" }}
-          </div>
+        <div class="om-title">
+          <b>OpenMotion</b>
+          <span class="om-tag">外部引擎 · 不内置运行时</span>
         </div>
-        <span class="om-state" :class="{ ok: om?.mounted, warn: om?.serviceUp && !om?.mounted }">
-          {{ om?.mounted ? "已接入" : om?.serviceUp ? "服务在线" : "未接入" }}
+        <span class="om-state" :class="{ ok: omReady, warn: om?.serviceUp && !omReady }">
+          {{ omReady ? "已接入" : om?.serviceUp ? "服务在线" : "未接入" }}
         </span>
       </div>
       <div class="om-steps">
@@ -47,35 +43,26 @@
           <i></i><b>{{ s.k }}</b><span>{{ s.v }}</span>
         </div>
       </div>
-      <div class="om-hint">{{ om?.hint || "正在探测…" }}</div>
-      <div class="om-row">
-        <input
-          v-model="omRoot"
-          class="mh-input args"
-          placeholder="OpenMotion 源码根路径（含 package.json 与 src/entrypoints/api.ts）"
-        />
-        <button class="mh-btn" type="button" :disabled="!!omBusy" @click="setOmRoot">指定</button>
-      </div>
+      <div class="om-hint">{{ omBusy === "install" ? "正在下载并安装引擎，首次约 5-10 分钟，期间请勿关闭应用…" : om?.hint || "正在探测…" }}</div>
       <div class="om-actions">
-        <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.valid" @click="omStart">
-          {{ omBusy === "start" ? "启动中…" : "启动引擎" }}
+        <button v-if="!omReady" class="mh-btn primary om-main" type="button" :disabled="!!omBusy" @click="omInstall">
+          {{ omBusy === "install" ? "安装中…" : "一键接入" }}
         </button>
-        <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.running" @click="omStop">
-          停止
-        </button>
-        <button
-          class="mh-btn primary"
-          type="button"
-          :disabled="!!omBusy || !om?.serviceUp || om?.mounted"
-          @click="omMount"
-        >
-          {{ omBusy === "mount" ? "挂载中…" : "挂载为工具" }}
-        </button>
-        <button class="mh-btn danger" type="button" :disabled="!!omBusy || !om?.mounted" @click="omUnmount">
-          卸载
-        </button>
-        <button class="mh-btn" type="button" @click="omLog">看日志</button>
+        <button v-else class="mh-btn om-main" type="button" :disabled="!!omBusy" @click="loadOm">🔄 刷新状态</button>
+        <button class="mh-btn" type="button" :disabled="!!omBusy" @click="omLog">看日志</button>
+        <button v-if="om?.mounted" class="mh-btn danger" type="button" :disabled="!!omBusy" @click="omUnmount">卸载</button>
       </div>
+      <details class="om-adv">
+        <summary>高级：指定已有的源码目录</summary>
+        <div class="om-row">
+          <input
+            v-model="omRoot"
+            class="mh-input"
+            placeholder="含 package.json 与 src/entrypoints/api.ts 的目录"
+          />
+          <button class="mh-btn" type="button" :disabled="!!omBusy" @click="setOmRoot">指定</button>
+        </div>
+      </details>
       <pre v-if="omLogText" class="om-log">{{ omLogText }}</pre>
     </div>
 
@@ -208,6 +195,11 @@ const omSteps = computed(() => {
   ];
 });
 
+const omReady = computed(() => {
+  const s = om.value;
+  return !!(s?.valid && s?.depsInstalled && s?.serviceUp && s?.mounted);
+});
+
 async function loadOm() {
   try {
     om.value = await api.openmotionStatus();
@@ -244,6 +236,21 @@ const omStart = () => runOm("start");
 const omStop = () => runOm("stop");
 const omMount = () => runOm("mount");
 const omUnmount = () => runOm("unmount");
+
+/** 一键接入：源码/依赖/构建/启动/挂载全部由后端自动补齐，用户只点这一下。 */
+async function omInstall() {
+  omBusy.value = "install";
+  err.value = "";
+  try {
+    om.value = await api.openmotionInstall();
+    await reload();
+  } catch (e) {
+    err.value = errMsg(e);
+    await loadOm();
+  } finally {
+    omBusy.value = "";
+  }
+}
 
 async function omLog() {
   try {
@@ -401,7 +408,7 @@ onMounted(() => {
 }
 .mh-input.args { flex: 1; min-width: 260px; }
 .mh-input:focus { border-color: var(--accent); }
-.mh-out { margin-top: 8px; border: 1px solid var(--border-color); border-radius: 9px; overflow: hidden; }
+.mh-out { margin-top: 8px; border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden; }
 .mh-out-head {
   display: flex; justify-content: space-between; padding: 6px 9px; font-size: var(--fs-12);
   background: var(--bg-elevated); color: var(--text-muted);
@@ -415,12 +422,12 @@ onMounted(() => {
 .mh-sec { margin-top: 16px; font-size: 12px; font-weight: 700; color: var(--text-main); }
 .mh-empty { margin-top: 7px; font-size: var(--fs-12); color: var(--text-muted); }
 .mh-card {
-  margin-top: 8px; padding: 9px 10px; border-radius: 9px;
+  margin-top: 8px; padding: 9px 10px; border-radius: 12px;
   border: 1px solid var(--border-color); background: var(--bg-panel);
 }
 .mh-card-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
-.mh-name { font-size: var(--fs-13); font-weight: 700; }
-.mh-id { margin-left: 5px; font-size: var(--fs-12); color: var(--text-muted); font-weight: 400; }
+.mh-name { font-size: var(--fs-13); font-weight: 700; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.mh-id { margin-left: 0; font-size: var(--fs-12); color: var(--text-muted); font-weight: 400; }
 .mh-endpoint { margin-top: 2px; font-size: var(--fs-12); color: var(--text-muted); max-width: 620px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mh-card-actions { display: flex; gap: 7px; align-items: center; }
 .mh-state { font-size: var(--fs-12); color: #16a34a; }
@@ -433,7 +440,7 @@ onMounted(() => {
 }
 .mh-btn.danger { border-color: rgba(229, 72, 77, 0.5); color: #e5484d; }
 .mh-custom {
-  margin-top: 8px; padding: 10px; border-radius: 9px;
+  margin-top: 8px; padding: 10px; border-radius: 12px;
   border: 1px solid var(--border-color); background: var(--bg-panel);
   display: flex; flex-direction: column; gap: 8px;
 }
@@ -449,41 +456,49 @@ onMounted(() => {
 .mh-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .mh-preset {
   display: flex; justify-content: space-between; gap: 8px; align-items: center;
-  padding: 9px 10px; border-radius: 9px; border: 1px solid var(--border-color); background: var(--bg-panel);
+  padding: 9px 10px; border-radius: 12px; border: 1px solid var(--border-color); background: var(--bg-panel);
 }
 .mh-preset-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mh-preset-info b { font-size: 12px; }
 .mh-preset-info span { font-size: var(--fs-12); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* V9.1 OpenMotion 外部引擎 */
+/* V9.1 OpenMotion 外部引擎（与既有卡片同一套圆角/描边/字号） */
 .om {
-  margin-top: 8px; padding: 10px; border-radius: 9px;
+  margin-top: 8px; padding: 12px; border-radius: 12px;
   border: 1px solid var(--border-color); background: var(--bg-panel);
-  display: flex; flex-direction: column; gap: 8px;
+  display: flex; flex-direction: column; gap: 10px;
 }
-.om-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.om-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.om-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.om-title b { font-size: var(--fs-13); }
+.om-tag { font-size: var(--fs-12); color: var(--text-muted); }
 .om-state {
-  font-size: var(--fs-12); padding: 2px 8px; border-radius: 6px; white-space: nowrap;
-  border: 1px solid var(--border-color); color: var(--text-muted);
+  flex: 0 0 auto; font-size: var(--fs-12); padding: 3px 9px; border-radius: 8px;
+  border: 1px solid var(--border-color); color: var(--text-muted); white-space: nowrap;
 }
 .om-state.ok { color: #16a34a; border-color: rgba(22, 163, 74, 0.45); background: rgba(22, 163, 74, 0.08); }
 .om-state.warn { color: #d97706; border-color: rgba(217, 119, 6, 0.45); background: rgba(217, 119, 6, 0.08); }
-.om-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.om-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .om-step {
-  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px;
-  border: 1px solid var(--border-color); background: var(--bg-elevated);
+  display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border-color); background: transparent;
   font-size: var(--fs-12); color: var(--text-muted); min-width: 0;
 }
 .om-step i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); flex: 0 0 auto; }
 .om-step b { color: var(--text-main); font-weight: 600; flex: 0 0 auto; }
 .om-step span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.om-step.on { border-color: rgba(22, 163, 74, 0.4); }
+.om-step.on { border-color: rgba(22, 163, 74, 0.4); background: rgba(22, 163, 74, 0.06); }
 .om-step.on i { background: #16a34a; box-shadow: 0 0 6px rgba(22, 163, 74, 0.6); }
-.om-step.bad { border-color: rgba(217, 119, 6, 0.4); }
+.om-step.bad { border-color: rgba(217, 119, 6, 0.4); background: rgba(217, 119, 6, 0.06); }
 .om-step.bad i { background: #d97706; }
-.om-hint { font-size: var(--fs-12); color: var(--text-muted); line-height: 1.5; }
-.om-row { display: flex; gap: 8px; }
-.om-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.om-hint { font-size: var(--fs-12); color: var(--text-muted); line-height: 1.55; min-height: 18px; }
+.om-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.om-actions .mh-btn { min-width: 88px; }
+.om-actions .om-main { flex: 1 1 160px; }
+.om-adv { font-size: var(--fs-12); color: var(--text-muted); }
+.om-adv summary { cursor: pointer; padding: 2px 0; }
+.om-row { display: flex; gap: 8px; margin-top: 8px; }
+.om-row .mh-input { flex: 1; min-width: 0; height: 30px; }
 .om-log {
   margin: 0; padding: 8px; max-height: 180px; overflow: auto; border-radius: 8px;
   border: 1px solid var(--border-color); background: var(--bg-elevated);
