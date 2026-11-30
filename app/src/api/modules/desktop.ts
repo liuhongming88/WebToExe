@@ -28,6 +28,25 @@ export const desktopApi = {
   clearSnapshots: (root: string) => invoke<boolean>("clear_snapshots", { root }),
 /** 模块四 · 独立窗口像素探针：给一个 pid 抓一次窗口，判定空白/黑屏/白屏 */
   captureWindowPixels: (pid: number) => invoke<WindowPixels>("capture_window_pixels", { pid }),
+/** 【系统排查 · ps/reg 打通】进程列表（只读，不审批；返回 ToolHelp32 快照） */
+  psList: () =>
+    invoke<{
+      ok: boolean;
+      count: number;
+      items: Array<{ pid: number; ppid: number; name: string; threads: number; memory: number }>;
+    }>("ps_list"),
+/** 【系统排查】终止进程（走安全审批网关；PID 由 psList 提供） */
+  psKill: (pid: number) =>
+    invoke<{ ok: boolean; pid: number; name?: string | null; killed: boolean }>("ps_kill", {
+      pid,
+    }),
+/** 【系统排查】读取注册表键值（只读，不审批；path 如 "HKCU\\Software\\...\\Value"） */
+  regRead: (path: string) =>
+    invoke<{
+      ok: boolean;
+      path: string;
+      values: Array<{ name: string; type: number; value: string }>;
+    }>("reg_read", { path }),
 /** G02 桌面动作验证：动作前后截图按区域比对像素变化（rect = [x,y,w,h]） */
   verifyDesktopAction: (
     before: string,
