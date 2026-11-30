@@ -438,24 +438,6 @@ export function skillLanguageOf(skill: string): CodeLanguage | null {
   return null;
 }
 
-/**
- * 模型链获胜者（动作语义判定用）——严格优先级：
- *   主副脑(brain) > 免 Key 免费池(free-pool) > 网页 AI(web-ai) > 无（正则兜底）。
- * 铁律：主副脑一旦命中，绝不允许被免费池或网页 AI 覆盖（异步返回先后不影响优先级）；
- *       只有主模型缺失 / 超时才降级。source=local 的副脑是本地关键词（非模型），
- *       不参与优先，直接放行到免费池 / 网页 AI。
- */
-export function winnerModelChannel(
-  brain: IntentResult | null,
-  freePool: IntentResult | null,
-  webAi: IntentResult | null,
-): IntentResult | null {
-  if (brain?.source === "brain") return brain;
-  if (freePool?.source === "free-pool") return freePool;
-  if (webAi) return webAi;
-  return null;
-}
-
 /** 技能名 → 交付形态（ui_type 细分，供卡片展示） */
 export function uiTypeFromSkill(skill: string): IntentDecision["ui_type"] {
   const s = (skill || "").toLowerCase();
@@ -2322,8 +2304,6 @@ export const useRequirementStore = defineStore("requirement", {
     intentAction: null as IntentClassifyResult | null,
     /** 动作分类实际采信的模型通道（brain / free-pool / web-ai / local / null），用于留痕排障 */
     intentActionSource: null as BrainActionHint["source"] | null,
-    /** 模型链获胜者（主副脑 > 免费池 > 网页 AI）：动作语义判定的唯一模型来源。 */
-    intentBrainModel: null as IntentResult | null,
     /** 判定来源标签（context / brain / memory / local），卡片展示用 */
     intentSource: null as IntentSource | null,
     /** 🧠 意图拆解在途（主脑正在思考）：路由/兜底未返回时置真，
