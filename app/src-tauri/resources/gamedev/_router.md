@@ -16,6 +16,7 @@ displayName: 游戏开发技能路由
 3. **加载方式**：输出元动作 `{"action":"load_tool","tool_id":"<id>"}`，或正文写 `[技能:<id>]`。id 一律取下方索引里的原样字符串。
 4. **引擎 API 不凭记忆**：读到的技能里写明对应引擎版本，版本基线不同的 API（如 Godot 3.x→4.x、Unity Input System、UE5.8 增强输入）以技能正文为准；技能没覆盖到的地方，才退回官方文档。
 5. **不让技能互抢**：同一知识点若两个技能都提到（行为树 / coyote time / Unity 2D 物理 / 肉鸽地牢 / inventory），以技能正文里标 "owner" 或 "Not for" 那句为准，冲突时只信其中一个。
+6. **新做游戏先走流程**：「做个游戏」类请求先执行下方「生产流程纪律」（提问→brief→首建→对账→交棒），引擎技能路由并行跑，不跳过 brief 直接写码。
 
 ## 引擎指纹（先看项目文件，再判引擎）
 
@@ -153,6 +154,16 @@ displayName: 游戏开发技能路由
 - steam-publish — SteamPipe: depots, app_build scripts, steamcmd uploads, beta b…
 - itch-publish — butler push to channels, platform tags, HTML5 builds, --userve…
 - game-docs — One-page GDD with a feature index and short per-feature notes,…
+
+## 生产流程纪律（蒸馏自 MIT 许可的 Donchitos/Claude-Code-Game-Studios，只取流程不引其 agent/hooks；新做/成长/收尾请求自动执行）
+
+1. **一轮提问**：新做游戏只问一轮类型化问题（核心选择/手感/画风/难度/目标），每问带默认答案，用户可「你定」；模糊想法先给 2–3 个一句话方案供选。不反复追问，与平台澄清闸门同口径。
+2. **一页 brief**：落 `design/game-brief.md`，**用户原话逐字保留**，加画风/第一分钟体验/挑战/本轮功能/明确不做清单；用户点头才开工（与意图契约同口径）。
+3. **浏览器首建**：未点名引擎先出双击可玩的浏览器版——图形全绘制、无 emoji 美术、不抄现成游戏、不 trivially easy；点名引擎走上方指纹表。
+4. **对账再交棒**：探针/无头验证后，brief 逐行标 built/missing/broken；查不了的标「未评估」，绝不装查过。交棒卡列已过/仍坏/猜测，结尾写「**尚未真人试玩**」——用户试玩才是真验收。
+5. **成长 loop**：验收后一次一个功能：命名→建→验→提交（走平台检查点可回滚）；每功能后同种子重跑对比差异；用户要调参就加调参面板（每个数值一个滑杆）。
+6. **流程预算**：默认最轻档（不强制 GDD、简短文档、最小 QA 证据）；项目长大才提档；单系统（如战斗）可单独提全标，其余保持轻。
+7. **收尾**：用户说收尾/砍量时按项目目标（jam/爱好/卖钱）提砍量清单+打磨清单，不擅自砍。
 
 ## 不加载的场景（防误触发）
 

@@ -2456,7 +2456,7 @@ metadata:
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 20;
+const BUILTIN_SKILL_VERSION: u32 = 21;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -4309,6 +4309,13 @@ mod tests {
         assert!(SEEDANCE_DIRECTOR_MD.contains("2.5 认整秒时间戳"));
         assert!(SEEDANCE_DIRECTOR_MD.contains("MIT"));
         assert!(SEEDANCE_DIRECTOR_MD.chars().count() <= 10_000);
+        // V9.4 游戏生产流程纪律（CCGS 蒸馏）：并进路由器随游戏任务自动执行，且不超路由预算
+        assert!(GAMEDEV_ROUTER_MD.contains("## 生产流程纪律"));
+        assert!(GAMEDEV_ROUTER_MD.contains("尚未真人试玩"));
+        assert!(GAMEDEV_ROUTER_MD.contains("一页 brief"));
+        assert!(GAMEDEV_ROUTER_MD.contains("一次一个功能"));
+        assert!(GAMEDEV_ROUTER_MD.contains("新做游戏先走流程"));
+        assert!(GAMEDEV_ROUTER_MD.chars().count() <= 14_000);
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");

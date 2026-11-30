@@ -8,7 +8,7 @@
       "kind": "builtin",
       "mode": "prompt-mount",
       "priority": 85,
-      "budget": 12000,
+      "budget": 14000,
       "triggers": {
         "strong": [
           "游戏开发",
