@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-11-30 15:24",
+  "generatedAt": "2026-11-30 16:00",
   "rustTests": 1146,
   "rustIgnored": 32,
-  "frontendTests": 2490,
+  "frontendTests": 2495,
   "specFiles": 225,
-  "ipcCommands": 358,
+  "ipcCommands": 359,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 199797,
-  "frontendLines": 98813,
-  "rustLines": 100984,
+  "codeLines": 200163,
+  "frontendLines": 98895,
+  "rustLines": 101268,
   "builtinSkills": 32,
   "builtinSkillVersion": 20,
   "gamedevSkills": 80,
@@ -18,10 +18,40 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 888,
-  "commitsLast7d": 246,
-  "commitsToday": 19,
+  "gitCommits": 894,
+  "commitsLast7d": 252,
+  "commitsToday": 25,
   "recentCommits": [
+    {
+      "hash": "14348f3",
+      "date": "2026-11-30",
+      "subject": "refactor(brain): 移除与 pickBrainActionHint 重复的模型链裁决助手"
+    },
+    {
+      "hash": "edb7a35",
+      "date": "2026-11-30",
+      "subject": "fix(openmotion): 内置技能正文改为免注册形态 + 单独版本化覆盖"
+    },
+    {
+      "hash": "edf0a1b",
+      "date": "2026-11-30",
+      "subject": "feat(openmotion): 免注册接入形态（只挂技能包+模板库）+ GitHub 镜像回退 + 高级区两列等宽"
+    },
+    {
+      "hash": "d0ca073",
+      "date": "2026-11-30",
+      "subject": "fix(brain): 中枢意图裁决补漏——local 关键词不得当语义权威 + 模型链动作按优先级收敛"
+    },
+    {
+      "hash": "0a7c755",
+      "date": "2026-11-30",
+      "subject": "feat(engine): OpenMotion 一键接入（自动 clone/装依赖/构建/启动/挂载）+ 面板版式统一"
+    },
+    {
+      "hash": "1320bc5",
+      "date": "2026-11-30",
+      "subject": "feat(brain): MCP 工具清单常驻注入 + openmotion_video 内置技能（32 个）"
+    },
     {
       "hash": "8941fe7",
       "date": "2026-11-30",
@@ -41,36 +71,6 @@
       "hash": "9d06f17",
       "date": "2026-11-30",
       "subject": "fix(intent): 剥除输入框附加的「本次操作目标」区块，杜绝张冠李戴误编译旧项目"
-    },
-    {
-      "hash": "43219f1",
-      "date": "2026-11-30",
-      "subject": "fix(matrix): 版本时间线补当前未打 tag 版本，过滤非版本 tag"
-    },
-    {
-      "hash": "271371f",
-      "date": "2026-11-30",
-      "subject": "feat(matrix): 数据大屏重做——数字滚动/环形仪表/提交脉搏/记忆实时面板，数据零手填"
-    },
-    {
-      "hash": "75aef6d",
-      "date": "2026-11-30",
-      "subject": "feat(qa-stats): 统计脚本扩展技能/智能体/专家/Git活跃度/tags自动采集"
-    },
-    {
-      "hash": "7c89726",
-      "date": "2026-11-30",
-      "subject": "test(splash): 更新开机视频契约测试至黑底留工具栏缺口实现"
-    },
-    {
-      "hash": "76ddd67",
-      "date": "2026-11-30",
-      "subject": "style(web): 回退 center-web overflow 改动，恢复网页AI交互可用性"
-    },
-    {
-      "hash": "60e8075",
-      "date": "2026-11-30",
-      "subject": "fix(web): AI 内容容器允许横向滚动，超出右缘不再被右侧栏硬截断"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "11-30",
-      "n": 19
+      "n": 25
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-11-30",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 295 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 301 次提交",
       "untagged": true
     },
     {

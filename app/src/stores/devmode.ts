@@ -75,7 +75,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, REASON_MARK } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK } from "./devmodePure";
 
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
@@ -457,6 +457,12 @@ export const useDevmodeStore = defineStore("devmode", {
       apiKey: "",
     },
     /**
+     * 是否真正走 API 通道（engine=api 且当前通道带 key）。
+     * 统一按 BrainConfig 判 API 链路：全局设置配了 key → 开发者 chip 显示 💰 API 而不是 🐑 免费池。
+     * onFreePool 派生自它，取代「只看 gateway.baseUrl」的旧口径（自动模式下顶层为空会误判免费池）。
+     */
+    apiEnabled: false,
+    /**
      * 悬浮岛发起、终端消费一次的指令信号（工具已收进底部悬浮岛，跨组件只能走 store）：
      * 每次 +1 表示「请打开一次 ＋ 菜单（本次操作目标 / 清空终端…）」。
      */
@@ -471,8 +477,12 @@ export const useDevmodeStore = defineStore("devmode", {
     stopWatchdog: 0 as unknown as ReturnType<typeof setTimeout>,
   }),
   getters: {
-    /** 当前线路是不是内置免费池（终端工具栏那枚 chip 用它显示 🐑 / 💰） */
-    onFreePool: (s): boolean => isFreePoolBase(s.gateway.baseUrl),
+    /**
+     * 当前线路是不是内置免费池（终端工具栏那枚 chip 用它显示 🐑 / 💰）。
+     * 统一按 BrainConfig：apiEnabled 由 loadGateway 从全局配置解析，取代旧口径
+     * isFreePoolBase(gateway.baseUrl)——自动模式下顶层 baseUrl 为空会误判成免费池。
+     */
+    onFreePool: (s): boolean => !s.apiEnabled,
   },
   actions: {
     /** 悬浮岛「本次操作目标」入口：发一次信号，终端收到就把 ＋ 菜单弹开 */
@@ -871,7 +881,10 @@ export const useDevmodeStore = defineStore("devmode", {
     async loadGateway() {
       try {
         const c = await api.getBrainConfig();
-        this.gateway = { baseUrl: c.baseUrl ?? "", model: c.model ?? "", apiKey: c.apiKey ?? "" };
+        // 统一按 BrainConfig 解析当前激活通道：全局 API 直连/自动 → 读真实通道（不再误判免费池）
+        const r = resolveBrainGateway(c);
+        this.gateway = { baseUrl: r.baseUrl, model: r.model, apiKey: r.apiKey };
+        this.apiEnabled = r.apiEnabled;
       } catch (e) {
         this.log("err", `读取网关配置失败：${errMsg(e)}`);
       }
@@ -910,6 +923,8 @@ export const useDevmodeStore = defineStore("devmode", {
         };
         await api.saveBrainConfig(next);
         this.gateway = { baseUrl, model, apiKey };
+        // 保存即定线路：带 key 且非免费池 → API；免费池基址/无 key → 免费池
+        this.apiEnabled = !isFreePoolBase(baseUrl) && !!apiKey;
         // 记住「我的 API」这一套：切回免费池再切回来时不用重填
         if (!isFreePoolBase(baseUrl)) {
           try {
@@ -932,6 +947,7 @@ export const useDevmodeStore = defineStore("devmode", {
     async setRoute(free: boolean): Promise<boolean> {
       if (free) {
         this.gateway = { baseUrl: FREE_POOL_BASE, model: "auto", apiKey: "" };
+        this.apiEnabled = false;
         const ok = await this.saveGateway();
         if (ok) this.log("ok", "已切到内置免费池（免 Key）");
         return ok;
@@ -943,12 +959,36 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch {
         saved = null;
       }
-      if (!saved?.baseUrl) return false;
+      // 没有自存网关：若全局设置已配 API，直接采纳（统一按 BrainConfig，不再要求重填）
+      if (!saved?.baseUrl) {
+        try {
+          const c = await api.getBrainConfig();
+          const r = resolveBrainGateway(c);
+          if (r.apiEnabled) {
+            this.gateway = { baseUrl: r.baseUrl, model: r.model, apiKey: r.apiKey };
+            this.apiEnabled = true;
+            try {
+              localStorage.setItem(
+                LS_CUSTOM_GATEWAY,
+                JSON.stringify({ baseUrl: r.baseUrl, model: r.model, apiKey: r.apiKey }),
+              );
+            } catch {
+              /* 隐私模式 / 存储禁用：只在本次会话内有效 */
+            }
+            this.log("ok", "已切到我的 API（沿用全局设置通道）");
+            return true;
+          }
+        } catch {
+          /* 读配置失败：走下方 return false，由界面提示去设置填 Base/Key */
+        }
+        return false;
+      }
       this.gateway = {
         baseUrl: String(saved.baseUrl),
         model: String(saved.model ?? ""),
         apiKey: String(saved.apiKey ?? ""),
       };
+      this.apiEnabled = true;
       const ok = await this.saveGateway();
       if (ok) this.log("ok", "已切到我的 API");
       return ok;

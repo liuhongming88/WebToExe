@@ -673,3 +673,100 @@ export function isFreePoolBase(base: string): boolean {
   if (!b) return true;
   return /^https?:\/\/(127\.0\.0\.1|localhost):87\d\d/.test(b);
 }
+
+/** 一个 Provider 是否指向内置免费池（free-pool 标记 / 空地址 / 本机 8787 网关） */
+export function isFreePoolProvider(p: { baseUrl?: string; model?: string; apiKey?: string }): boolean {
+  const m = (p.model ?? "").trim();
+  if (m === "free-pool" || m === "free-pool/auto") return true;
+  return isFreePoolBase(p.baseUrl ?? "");
+}
+
+/** resolveBrainGateway 需要的最小 BrainConfig 形状（避免把完整 api 类型拖进纯函数） */
+export interface BrainGatewayCfg {
+  engine?: "rpa" | "api";
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  activeProviderId?: string;
+  providers?: Array<{ id: string; baseUrl?: string; model?: string; apiKey?: string }>;
+}
+
+/** resolveBrainGateway 的解析结果 */
+export interface BrainGatewayResolved {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  /** 是否真正走 API 通道（engine=api 且当前在用通道带 key）——用户口径：配了 key 就不走免费池 */
+  apiEnabled: boolean;
+}
+
+/**
+ * 从全局 BrainConfig 解析「当前实际激活的网关通道」——统一按 BrainConfig 判 API 链路。
+ *
+ * 为什么需要：开发者终端 loadGateway 只读顶层 baseUrl/model/apiKey，而全局设置开启
+ * 「API 直连 / 自动择优」时顶层是 ""/"auto"/""，isFreePoolBase("")===true → 开发者 chip
+ * 误显示「免费池」，askSwitchToApi 回退启发式也按免费池处理——尽管 Rust 实际路由已走 API。
+ * 这就是「开发者模式怎么还在走免费池」的显示/启发式病根。
+ *
+ * 规则（与 Rust auto_route_cfg / active_provider_index 对齐）：
+ *   - activeProviderId 命中具体 Provider → 原样用它（Rust 也是这么发；无 key/免费池标记就是免费池）；
+ *   - activeProviderId == "auto" → 取第一条已填 key 的 Provider 作代表通道（Rust 运行时按健康度
+ *     动态选最优，这里只取代表用于显示）；无 key 通道 → 内置免费池；
+ *   - activeProviderId 未命中任何 Provider → 回退顶层字段（开发者手动直连）。
+ * apiEnabled = engine==="api" 且当前在用通道带 key。
+ */
+export function resolveBrainGateway(
+  cfg: BrainGatewayCfg | null | undefined,
+): BrainGatewayResolved {
+  if (!cfg) {
+    return { baseUrl: FREE_POOL_BASE, model: "auto", apiKey: "", apiEnabled: false };
+  }
+  const providers = cfg.providers ?? [];
+  const active = (cfg.activeProviderId ?? "").trim();
+  const keyed = providers.filter((p) => (p.apiKey ?? "").trim().length > 0);
+  // ① activeProviderId 命中具体 Provider：Rust 原样用它（哪怕无 key / 免费池标记）
+  const activeProvider = providers.find((p) => p.id === active);
+  if (activeProvider) {
+    const free = isFreePoolProvider(activeProvider);
+    const key = (activeProvider.apiKey ?? "").trim();
+    return {
+      baseUrl: free ? FREE_POOL_BASE : (activeProvider.baseUrl ?? "").trim() || FREE_POOL_BASE,
+      model: (activeProvider.model ?? "").trim() || "auto",
+      apiKey: key,
+      apiEnabled: !free && !!key,
+    };
+  }
+  // ② activeProviderId == "auto"：取第一条已填 key 的 Provider 作代表；无则免费池
+  if (active === "auto") {
+    if (keyed.length) {
+      return {
+        baseUrl: (keyed[0].baseUrl ?? "").trim() || FREE_POOL_BASE,
+        model: (keyed[0].model ?? "").trim() || "auto",
+        apiKey: (keyed[0].apiKey ?? "").trim(),
+        apiEnabled: true,
+      };
+    }
+    return { baseUrl: FREE_POOL_BASE, model: "auto", apiKey: "", apiEnabled: false };
+  }
+  // ③ active 未命中具体 Provider（含空）：顶层字段优先（旧式单通道直连），
+  //    其次第一条带 key 的通道，否则内置免费池。
+  const topKey = (cfg.apiKey ?? "").trim();
+  const topBase = (cfg.baseUrl ?? "").trim();
+  if (cfg.engine === "api" && (topKey || (topBase && !isFreePoolBase(topBase)))) {
+    return {
+      baseUrl: topBase || FREE_POOL_BASE,
+      model: (cfg.model ?? "").trim() || "auto",
+      apiKey: topKey,
+      apiEnabled: !!topKey,
+    };
+  }
+  if (keyed.length) {
+    return {
+      baseUrl: (keyed[0].baseUrl ?? "").trim() || FREE_POOL_BASE,
+      model: (keyed[0].model ?? "").trim() || "auto",
+      apiKey: (keyed[0].apiKey ?? "").trim(),
+      apiEnabled: true,
+    };
+  }
+  return { baseUrl: FREE_POOL_BASE, model: "auto", apiKey: "", apiEnabled: false };
+}
