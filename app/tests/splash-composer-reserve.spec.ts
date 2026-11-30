@@ -11,20 +11,23 @@ const LAYOUT = "../src/components/layout/MainLayout.vue";
 const DEVTERMINAL = "../src/components/dev/DevTerminal.vue";
 
 describe("🎬 开机视频 · 满屏 + 对话框置顶", () => {
-  it("启动层铺满中栏；对话框高度只用于上移视频，不再在底部留缺口", () => {
+  it("启动层铺满中栏；底部由对话框高度留工具栏缺口（不再铺满遮工具栏）", () => {
     const src = read(SPLASH);
     expect(src).not.toContain("inset: 0;");
     expect(src).toContain("bottomInset");
     expect(src).toContain("--splash-dialog-h");
-    // 旧契约：底边由 bottomInset 截断 → 已废弃
+    // 新契约：底部由 --splash-dialog-h 留出（工具栏区域不被黑底覆盖）
+    expect(src).toMatch(/\.splash-screen \{[\s\S]*?bottom: var\(--splash-dialog-h, 0px\);/);
+    // 旧契约（黑底 bottom:0 + 视频上移）已废弃：黑底铺满会盖住底部工具栏
+    expect(src).not.toMatch(/\.splash-screen \{[\s\S]*?bottom: 0;/);
     expect(src).not.toContain("bottom: `${Math.max(0, bottomInset)}px`");
-    expect(src).toMatch(/\.splash-screen \{[\s\S]*?bottom: 0;/);
   });
 
-  it("视频高度补足一个对话框高度并整体上移，画面中心落在可视区中心", () => {
+  it("视频高度满屏（黑底已留工具栏缺口后，100% 即可视区，无需上移）", () => {
     const src = read(SPLASH);
-    expect(src).toContain("height: calc(100% + var(--splash-dialog-h, 0px))");
-    expect(src).toContain("translateY(calc(-1 * var(--splash-dialog-h, 0px)))");
+    expect(src).toContain("height: 100%;");
+    expect(src).not.toContain("height: calc(100% + var(--splash-dialog-h, 0px))");
+    expect(src).not.toContain("translateY(calc(-1 * var(--splash-dialog-h, 0px)))");
   });
 
   it("对话框与工具坞浮在启动视频之上（z-index 高于 3000）", () => {
