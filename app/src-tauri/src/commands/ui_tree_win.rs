@@ -372,7 +372,8 @@ pub fn act_ref(
     let _com = ComGuard::new();
     let uia = automation()?;
     let el = find_element_by_name(&uia, hwnd, name, automation_id, name_ord)?;
-    let before = window_fingerprint(hwnd).ok();
+    // 体检#7：不等待就不做动作前指纹——省掉一次 FindAll≤3000 的全树遍历。
+    let before = if wait_ms > 0 { window_fingerprint(hwnd).ok() } else { None };
     unsafe {
         match action {
             "invoke" => {
