@@ -39,6 +39,8 @@ pub struct OpenMotionStatus {
     pub mounted: bool,
     pub server_id: String,
     pub mcp_url: String,
+    /// 本地渲染三件套（ffmpeg / ffprobe / Chrome）探测结果：缺一个就出不了 MP4
+    pub render_deps: RenderDeps,
     pub hint: String,
 }
 
@@ -177,6 +179,120 @@ fn mounted_server_id() -> String {
     String::new()
 }
 
+/// 本地渲染依赖（ffmpeg / ffprobe / Chrome）。
+///
+/// 为什么单独探测：2026-11-30 实测——`node_modules` 齐备、`npm ci` 跑过之后，
+/// `hyperframes render` 仍然会连失败两次：先报 `FFmpeg ... was not found`，
+/// 再报 `Encoding failed`（ffmpeg 不在 PATH），Chrome 缺失时则一帧都截不出来。
+/// 「npm ci 完成」不等于「能出片」，面板上那颗「渲染 · CLI 就绪」是假绿灯。
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderDeps {
+    pub ffmpeg: String,
+    pub ffprobe: String,
+    pub chrome: String,
+    /// 三者齐备才算「真的能出片」
+    pub ready: bool,
+}
+
+/// 在 PATH 里找可执行文件（Windows 带 .exe），并支持环境变量显式指定。
+fn which_bin(name: &str, env_keys: &[&str]) -> Option<PathBuf> {
+    for key in env_keys {
+        if let Ok(v) = std::env::var(key) {
+            let p = PathBuf::from(v.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let path_var = std::env::var("PATH").ok()?;
+    for dir in path_var.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+        for cand in [name.to_string(), format!("{name}.exe")] {
+            let p = PathBuf::from(dir).join(&cand);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// 找渲染用的 Chrome：环境变量 → 常规安装位置 → Playwright 缓存（本机实测可用的那条路）。
+fn find_chrome() -> Option<PathBuf> {
+    if let Ok(v) = std::env::var("HYPERFRAMES_BROWSER_PATH") {
+        let p = PathBuf::from(v.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut cands: Vec<PathBuf> = Vec::new();
+    for base in [
+        std::env::var("PROGRAMFILES").ok(),
+        std::env::var("PROGRAMFILES(X86)").ok(),
+        std::env::var("LOCALAPPDATA").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let b = PathBuf::from(base);
+        cands.push(b.join("Google").join("Chrome").join("Application").join("chrome.exe"));
+        cands.push(b.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
+    }
+    for p in &cands {
+        if p.is_file() {
+            return Some(p.clone());
+        }
+    }
+    // Playwright 缓存：chromium-<ver>/chrome-win64/chrome.exe，或 headless shell
+    if let Some(local) = dirs::data_local_dir() {
+        let root = local.join("ms-playwright");
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            let mut hits: Vec<PathBuf> = rd
+                .flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if !n.starts_with("chromium") {
+                        return None;
+                    }
+                    let base = e.path();
+                    [
+                        base.join("chrome-win64").join("chrome.exe"),
+                        base.join("chrome-headless-shell-win64").join("chrome-headless-shell.exe"),
+                    ]
+                    .into_iter()
+                    .find(|p| p.is_file())
+                })
+                .collect();
+            hits.sort();
+            if let Some(p) = hits.pop() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn build_render_deps() -> RenderDeps {
+    let ffmpeg = which_bin("ffmpeg", &["FFMPEG_PATH"]);
+    let ffprobe = which_bin("ffprobe", &["FFPROBE_PATH"]);
+    let chrome = find_chrome();
+    RenderDeps {
+        ffmpeg: ffmpeg
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        ffprobe: ffprobe
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        chrome: chrome
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        ready: ffmpeg.is_some() && ffprobe.is_some() && chrome.is_some(),
+    }
+}
+
 fn build_status() -> OpenMotionStatus {
     let (root, configured) = resolve_root();
     let valid = looks_like_root(&root);
@@ -189,18 +305,35 @@ fn build_status() -> OpenMotionStatus {
     let running = cfg.pid > 0 && service_up;
     let server_id = mounted_server_id();
     let mounted = !server_id.is_empty();
+    // 渲染依赖：只有 npm ci 完成还不够，ffmpeg/ffprobe/Chrome 缺一个都出不了 MP4
+    let render_deps = build_render_deps();
+    let missing: Vec<&str> = [
+        (render_deps.ffmpeg.is_empty(), "FFmpeg"),
+        (render_deps.ffprobe.is_empty(), "FFprobe"),
+        (render_deps.chrome.is_empty(), "Chrome"),
+    ]
+    .into_iter()
+    .filter_map(|(miss, name)| miss.then_some(name))
+    .collect();
 
     let hint = if !valid {
         "未找到 OpenMotion 源码目录：点「一键接入」由平台自动下载（含技能包与模板库），无需账号或注册".to_string()
     } else if !node_found {
         "源码已就位，但未检测到 Node.js：请在工具链页安装托管 Node（技能包不受影响，仅本地渲染需要）".to_string()
-    } else if kit_registered {
+    } else if !kit_registered {
+        "源码已就位但技能包未注册：点「一键接入」完成注册（无需联网重下）".to_string()
+    } else if !render_deps.ready {
         format!(
-            "已接入：9 个 openmotion* 技能包已进技能库，模板库在 {}/library。自托管 4173 服务需要 Postgres+Redis，非必需",
-            root.display()
+            "技能包已接入（9 个 openmotion* 技能可用）。本地出片还缺：{}——\
+             装好并加进 PATH 即可出 MP4；只想改工程/进 Studio 不受影响。",
+            missing.join(" / ")
         )
     } else {
-        "源码已就位但技能包未注册：点「一键接入」完成注册（无需联网重下）".to_string()
+        format!(
+            "已接入：9 个 openmotion* 技能包已进技能库，模板库在 {}/library，本地渲染依赖齐备。\
+             自托管 4173 服务需要 Postgres+Redis，非必需",
+            root.display()
+        )
     };
 
     OpenMotionStatus {
@@ -217,6 +350,7 @@ fn build_status() -> OpenMotionStatus {
         mounted,
         server_id,
         mcp_url: MCP_URL.to_string(),
+        render_deps,
         hint,
     }
 }
@@ -650,4 +784,46 @@ fn install_blocking() -> Result<(), AppError> {
     }
     log_line("[install] 完成");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 环境变量显式指定的可执行路径优先（用户在面板里指到自己的 ffmpeg 时生效）。
+    #[test]
+    fn which_bin_honours_env_override() {
+        let dir = std::env::temp_dir().join(format!("wte_om_which_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let exe = dir.join("ffmpeg_test.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        // SAFETY: 单测内独占该变量名，Windows 下 set_var 无并发读写风险
+        unsafe { std::env::set_var("WTE_TEST_OM_BIN", &exe) };
+        assert_eq!(
+            which_bin("ffmpeg_test", &["WTE_TEST_OM_BIN"]).as_deref(),
+            Some(exe.as_path())
+        );
+        unsafe { std::env::remove_var("WTE_TEST_OM_BIN") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 不存在的可执行文件返回 None（不会把「找不到」当成「找到空路径」）。
+    #[test]
+    fn which_bin_returns_none_for_missing() {
+        assert!(which_bin("wte_definitely_missing_bin_xyz", &["WTE_NO_SUCH_ENV"]).is_none());
+    }
+
+    /// 探测结果三件套齐全才 ready；路径为空即视为缺。
+    #[test]
+    fn render_deps_ready_needs_all_three() {
+        let none = RenderDeps::default();
+        assert!(!none.ready);
+        let full = RenderDeps {
+            ffmpeg: "a".into(),
+            ffprobe: "b".into(),
+            chrome: "c".into(),
+            ready: true,
+        };
+        assert!(full.ready);
+    }
 }

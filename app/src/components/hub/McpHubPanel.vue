@@ -195,13 +195,35 @@ const omRoot = ref("");
 const omBusy = ref("");
 const omLogText = ref("");
 
-/** 四步状态机：源码就位 → 技能包注册 → 渲染 CLI → 自托管服务（可选，不计入组网成败） */
+/** 四步状态机：源码就位 → 技能包注册 → 渲染依赖 → 自托管服务（可选，不计入组网成败） */
 const omSteps = computed(() => {
   const s = om.value;
+  // 「渲染」不能只看 npm ci：实测 node_modules 齐全但 ffmpeg/Chrome 不在时一帧都出不来
+  const deps = s?.renderDeps;
+  const ready = !!deps?.ready;
+  const missing = (deps
+    ? [
+        !deps.ffmpeg ? "FFmpeg" : "",
+        !deps.ffprobe ? "FFprobe" : "",
+        !deps.chrome ? "Chrome" : "",
+      ].filter(Boolean)
+    : []
+  ).join(" / ");
   return [
     { k: "源码", v: s?.valid ? "已识别" : "缺失", on: !!s?.valid, bad: !s?.valid },
     { k: "技能包", v: s?.kitRegistered ? "9 个技能已进库" : "待注册", on: !!s?.kitRegistered, bad: !!s?.valid && !s?.kitRegistered },
-    { k: "渲染", v: s?.depsInstalled ? "CLI 就绪" : "待 npm ci", on: !!s?.depsInstalled, bad: !!s?.kitRegistered && !s?.depsInstalled },
+    {
+      k: "渲染",
+      v: ready
+        ? "可出片"
+        : !s?.depsInstalled
+          ? "待 npm ci"
+          : missing
+            ? `缺 ${missing}`
+            : "依赖待探测",
+      on: ready,
+      bad: !!s?.kitRegistered && !ready,
+    },
     { k: "自托管", v: s?.serviceUp ? ":4173 在线" : "未启用（可选）", on: !!s?.serviceUp, bad: false },
   ];
 });

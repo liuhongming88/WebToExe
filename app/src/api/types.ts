@@ -31,6 +31,12 @@ export interface OpenMotionStatus {
   mounted: boolean;
   serverId: string;
   mcpUrl: string;
+  /**
+   * 本地渲染三件套探测（ffmpeg / ffprobe / Chrome）。
+   * `depsInstalled`（npm ci 完成）不等于能出片——实测 ffmpeg 不在 PATH 时 render 直接失败，
+   * 所以面板上的「渲染」一栏以 ready 为准。
+   */
+  renderDeps?: { ffmpeg: string; ffprobe: string; chrome: string; ready: boolean };
   hint: string;
 }
 
