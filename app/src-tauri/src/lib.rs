@@ -558,6 +558,14 @@ pub fn run() {
             commands::mcp_hub::mcp_hub_mount,
             commands::mcp_hub::mcp_hub_custom_add,
             commands::mcp_hub::mcp_hub_custom_remove,
+            // OpenMotion 外部引擎（stdio⇄HTTP 桥 + 状态/启动/挂载）
+            commands::openmotion::openmotion_status,
+            commands::openmotion::openmotion_set_root,
+            commands::openmotion::openmotion_start,
+            commands::openmotion::openmotion_stop,
+            commands::openmotion::openmotion_mount,
+            commands::openmotion::openmotion_unmount,
+            commands::openmotion::openmotion_log_tail,
             // V9.1 内置连接器：GitHub / S3 兼容对象存储（复用插件通道 + DPAPI 保险箱）
             commands::connectors::connector_presets,
             commands::connectors::connector_status,

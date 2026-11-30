@@ -26,6 +26,59 @@
     </div>
     <div v-if="err" class="mh-err">{{ err }}</div>
 
+    <!-- V9.1 OpenMotion 外部引擎：源码 → 依赖 → 服务 → 挂载 四步状态机 -->
+    <div class="mh-sec">外部引擎 · OpenMotion 视频工作室</div>
+    <div class="om">
+      <div class="om-head">
+        <div>
+          <div class="mh-name">
+            OpenMotion <span class="mh-id">外部引擎 · 不内置运行时</span>
+          </div>
+          <div class="mh-endpoint" :title="om?.root || ''">
+            {{ om?.root || "未指定源码目录" }}
+          </div>
+        </div>
+        <span class="om-state" :class="{ ok: om?.mounted, warn: om?.serviceUp && !om?.mounted }">
+          {{ om?.mounted ? "已接入" : om?.serviceUp ? "服务在线" : "未接入" }}
+        </span>
+      </div>
+      <div class="om-steps">
+        <div v-for="s in omSteps" :key="s.k" class="om-step" :class="{ on: s.on, bad: s.bad }">
+          <i></i><b>{{ s.k }}</b><span>{{ s.v }}</span>
+        </div>
+      </div>
+      <div class="om-hint">{{ om?.hint || "正在探测…" }}</div>
+      <div class="om-row">
+        <input
+          v-model="omRoot"
+          class="mh-input args"
+          placeholder="OpenMotion 源码根路径（含 package.json 与 src/entrypoints/api.ts）"
+        />
+        <button class="mh-btn" type="button" :disabled="!!omBusy" @click="setOmRoot">指定</button>
+      </div>
+      <div class="om-actions">
+        <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.valid" @click="omStart">
+          {{ omBusy === "start" ? "启动中…" : "启动引擎" }}
+        </button>
+        <button class="mh-btn" type="button" :disabled="!!omBusy || !om?.running" @click="omStop">
+          停止
+        </button>
+        <button
+          class="mh-btn primary"
+          type="button"
+          :disabled="!!omBusy || !om?.serviceUp || om?.mounted"
+          @click="omMount"
+        >
+          {{ omBusy === "mount" ? "挂载中…" : "挂载为工具" }}
+        </button>
+        <button class="mh-btn danger" type="button" :disabled="!!omBusy || !om?.mounted" @click="omUnmount">
+          卸载
+        </button>
+        <button class="mh-btn" type="button" @click="omLog">看日志</button>
+      </div>
+      <pre v-if="omLogText" class="om-log">{{ omLogText }}</pre>
+    </div>
+
     <div class="mh-sec">已挂载服务</div>
     <div v-if="!installed.length" class="mh-empty">还没有 MCP 服务。点下方预设“一键挂载”。</div>
     <div v-for="s in installed" :key="s.id" class="mh-card">
@@ -107,7 +160,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { api, errMsg, type McpToolInfo } from "../../api/invoke";
+import { api, errMsg, type McpToolInfo, type OpenMotionStatus } from "../../api/invoke";
 
 interface HubServer {
   id: string;
@@ -137,6 +190,69 @@ const argsText = ref("{}");
 const routing = ref(false);
 const routeOut = ref<{ serverName: string; ms: number; result: Record<string, unknown> } | null>(null);
 const err = ref("");
+
+// V9.1 OpenMotion 外部引擎
+const om = ref<OpenMotionStatus | null>(null);
+const omRoot = ref("");
+const omBusy = ref("");
+const omLogText = ref("");
+
+/** 四步状态机：源码就位 → 依赖齐 → 服务在线 → 工具已挂载 */
+const omSteps = computed(() => {
+  const s = om.value;
+  return [
+    { k: "源码", v: s?.valid ? "已识别" : "缺失", on: !!s?.valid, bad: !s?.valid },
+    { k: "依赖", v: s?.depsInstalled ? "node_modules 就绪" : "待 npm ci", on: !!s?.depsInstalled, bad: !!s?.valid && !s?.depsInstalled },
+    { k: "服务", v: s?.serviceUp ? `:4173 在线` : "未启动", on: !!s?.serviceUp, bad: !!s?.depsInstalled && !s?.serviceUp },
+    { k: "挂载", v: s?.mounted ? "openmotion_* 已进工具池" : "未挂载", on: !!s?.mounted, bad: !!s?.serviceUp && !s?.mounted },
+  ];
+});
+
+async function loadOm() {
+  try {
+    om.value = await api.openmotionStatus();
+    if (om.value?.root) omRoot.value = om.value.root;
+  } catch (e) {
+    err.value = errMsg(e);
+  }
+}
+
+async function runOm(action: "setRoot" | "start" | "stop" | "mount" | "unmount") {
+  omBusy.value = action === "setRoot" ? "root" : action === "mount" ? "mount" : action === "start" ? "start" : action;
+  err.value = "";
+  try {
+    if (action === "setRoot") om.value = await api.openmotionSetRoot(omRoot.value.trim());
+    if (action === "start") om.value = await api.openmotionStart();
+    if (action === "stop") om.value = await api.openmotionStop();
+    if (action === "mount") {
+      om.value = await api.openmotionMount();
+      await reload();
+    }
+    if (action === "unmount") {
+      om.value = await api.openmotionUnmount();
+      await reload();
+    }
+  } catch (e) {
+    err.value = errMsg(e);
+  } finally {
+    omBusy.value = "";
+  }
+}
+
+const setOmRoot = () => runOm("setRoot");
+const omStart = () => runOm("start");
+const omStop = () => runOm("stop");
+const omMount = () => runOm("mount");
+const omUnmount = () => runOm("unmount");
+
+async function omLog() {
+  try {
+    const t = await api.openmotionLogTail(120);
+    omLogText.value = t || "（暂无日志）";
+  } catch (e) {
+    err.value = errMsg(e);
+  }
+}
 
 const installed = computed(() => servers.value.filter((s) => s.installed));
 const presets = computed(() => servers.value.filter((s) => !s.installed));
@@ -258,7 +374,10 @@ function pretty(v: Record<string, unknown>) {
   }
 }
 
-onMounted(() => void reload());
+onMounted(() => {
+  void reload();
+  void loadOm();
+});
 </script>
 
 <style scoped>
@@ -335,4 +454,38 @@ onMounted(() => void reload());
 .mh-preset-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mh-preset-info b { font-size: 12px; }
 .mh-preset-info span { font-size: var(--fs-12); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-</style>
+
+/* V9.1 OpenMotion 外部引擎 */
+.om {
+  margin-top: 8px; padding: 10px; border-radius: 9px;
+  border: 1px solid var(--border-color); background: var(--bg-panel);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.om-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.om-state {
+  font-size: var(--fs-12); padding: 2px 8px; border-radius: 6px; white-space: nowrap;
+  border: 1px solid var(--border-color); color: var(--text-muted);
+}
+.om-state.ok { color: #16a34a; border-color: rgba(22, 163, 74, 0.45); background: rgba(22, 163, 74, 0.08); }
+.om-state.warn { color: #d97706; border-color: rgba(217, 119, 6, 0.45); background: rgba(217, 119, 6, 0.08); }
+.om-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.om-step {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--border-color); background: var(--bg-elevated);
+  font-size: var(--fs-12); color: var(--text-muted); min-width: 0;
+}
+.om-step i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); flex: 0 0 auto; }
+.om-step b { color: var(--text-main); font-weight: 600; flex: 0 0 auto; }
+.om-step span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-step.on { border-color: rgba(22, 163, 74, 0.4); }
+.om-step.on i { background: #16a34a; box-shadow: 0 0 6px rgba(22, 163, 74, 0.6); }
+.om-step.bad { border-color: rgba(217, 119, 6, 0.4); }
+.om-step.bad i { background: #d97706; }
+.om-hint { font-size: var(--fs-12); color: var(--text-muted); line-height: 1.5; }
+.om-row { display: flex; gap: 8px; }
+.om-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.om-log {
+  margin: 0; padding: 8px; max-height: 180px; overflow: auto; border-radius: 8px;
+  border: 1px solid var(--border-color); background: var(--bg-elevated);
+  font-size: var(--fs-12); line-height: 1.45; white-space: pre-wrap; word-break: break-all;
+}</style>

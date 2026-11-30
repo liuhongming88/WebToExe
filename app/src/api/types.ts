@@ -16,6 +16,23 @@ export interface McpToolInfo {
   serverName: string;
 }
 
+/** OpenMotion 外部引擎状态（openmotion.rs / OpenMotionStatus） */
+export interface OpenMotionStatus {
+  root: string;
+  configured: boolean;
+  valid: boolean;
+  nodePath: string;
+  nodeVersion: string;
+  nodeOk: boolean;
+  depsInstalled: boolean;
+  serviceUp: boolean;
+  running: boolean;
+  mounted: boolean;
+  serverId: string;
+  mcpUrl: string;
+  hint: string;
+}
+
 /** 托盘任务最近完成记录（后端 tray_idle.rs / FinishedTask） */
 export interface TrayFinishedTask {
   label: string;

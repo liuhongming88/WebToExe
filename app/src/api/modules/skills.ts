@@ -1,6 +1,6 @@
 // skills 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { CallPluginParams, CallPluginResult, ComboStep, DshMarketPage, DshPluginDetail, DshPluginLite, FetchUrlResult, GiteeSkillRepo, McpToolInfo, PluginInfo, PluginProbeInfo, PromptGetResult, PromptSearchResult, RouteResult, SkillAsset, SkillMeta, SkillRepoPage } from "../types";
+import type { CallPluginParams, CallPluginResult, ComboStep, DshMarketPage, DshPluginDetail, DshPluginLite, FetchUrlResult, GiteeSkillRepo, McpToolInfo, OpenMotionStatus, PluginInfo, PluginProbeInfo, PromptGetResult, PromptSearchResult, RouteResult, SkillAsset, SkillMeta, SkillRepoPage } from "../types";
 export const skillsApi = {
 /** 技能列表（%APPDATA%/WebToExeLhm/skills/*.md） */
   getSkills: () => invoke<SkillMeta[]>("get_skills"),
@@ -273,6 +273,20 @@ export const skillsApi = {
 /** V9.0 MCP Hub：删除自定义外部 MCP Server（含插件目录与记录） */
   mcpHubCustomRemove: (serverId: string) =>
     invoke<void>("mcp_hub_custom_remove", { serverId }),
+/** V9.1 OpenMotion 外部引擎：状态探测（不启动进程） */
+  openmotionStatus: () => invoke<OpenMotionStatus>("openmotion_status"),
+/** V9.1 OpenMotion：指定源码目录 */
+  openmotionSetRoot: (root: string) => invoke<OpenMotionStatus>("openmotion_set_root", { root }),
+/** V9.1 OpenMotion：后台启动本地服务 */
+  openmotionStart: () => invoke<OpenMotionStatus>("openmotion_start"),
+/** V9.1 OpenMotion：停止本地服务 */
+  openmotionStop: () => invoke<OpenMotionStatus>("openmotion_stop"),
+/** V9.1 OpenMotion：挂载为 MCP 工具源 */
+  openmotionMount: () => invoke<OpenMotionStatus>("openmotion_mount"),
+/** V9.1 OpenMotion：卸载工具源 */
+  openmotionUnmount: () => invoke<OpenMotionStatus>("openmotion_unmount"),
+/** V9.1 OpenMotion：引擎日志尾部 */
+  openmotionLogTail: (lines?: number) => invoke<string>("openmotion_log_tail", { lines }),
 /**
    * V8.0 能力缺口自主补全：GitHub 搜索（Star 排序）→ 顶部仓库 README → 免费 LLM 评估。
    * 评估通过返回 status=awaiting（前端黄卡【允许/拒绝】），评估不通过报错。
