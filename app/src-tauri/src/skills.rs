@@ -1375,7 +1375,23 @@ const KNOWLEDGE_WORK_MD: &str = r#"# 技能：中文 Markdown 写作与排版规
 "#;
 
 pub(crate) fn skills_dir() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(p) = TEST_SKILLS_DIR.with(|c| c.borrow().clone()) {
+        return p;
+    }
     crate::toolchain::manager::app_data_root().join("skills")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 体检#10：测试隔离技能目录（线程级，并行用例互不串扰），
+    /// 杜绝跑测试写脏用户真实技能库的产品级事故。
+    static TEST_SKILLS_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_skills_dir(p: std::path::PathBuf) {
+    TEST_SKILLS_DIR.with(|c| *c.borrow_mut() = Some(p));
 }
 
 /// 外部通用技能根目录（只读）：对齐各主流 agent 共用的 `~/.agents/skills` 约定，
@@ -4514,6 +4530,7 @@ mod tests {
 
     #[test]
     fn default_skills_written_once() {
+        isolate("iso-once");
         ensure_default_skills();
         let dir = skills_dir();
         assert!(dir.join("cpp_console.md").exists());
@@ -4614,6 +4631,13 @@ mod tests {
         dir
     }
 
+    /// 体检#10：写盘用例开头把 skills_dir 钉到本用例隔离目录（线程级 override）。
+    fn isolate(tag: &str) -> std::path::PathBuf {
+        let d = temp_dir(tag);
+        set_test_skills_dir(d.clone());
+        d
+    }
+
     /// metadata 块里的 displayName / version 必须被认出来（扩展中心卡片用它们）
     #[test]
     fn frontmatter_reads_display_name_and_version() {
@@ -4687,6 +4711,7 @@ mod tests {
 
     #[tokio::test]
     async fn install_skill_package_ok() {
+        isolate("iso-ok");
         ensure_default_skills();
         let tmp = temp_dir("ok");
         let zip_path = build_test_zip(&tmp, "test_pkg_ok", &[]);
@@ -4709,6 +4734,7 @@ mod tests {
 
     #[tokio::test]
     async fn install_skill_package_rejects_path_traversal() {
+        isolate("iso-evil");
         ensure_default_skills();
         let tmp = temp_dir("evil");
         // zip 内夹带 ../ 穿越条目：必须整体拒绝且不留残余目录
@@ -4725,6 +4751,7 @@ mod tests {
     /// 仿 Gitee 仓库 zip：所有文件套一层 my-skill-master/，须自动下钻找到技能根目录
     #[tokio::test]
     async fn install_skill_package_gitee_nested_prefix() {
+        isolate("iso-gitee-nested");
         ensure_default_skills();
         use std::io::Write;
         let tmp = temp_dir("gitee_nested");
@@ -4757,6 +4784,7 @@ mod tests {
     /// Gitee 仓库只提交 prompt.md（无 manifest.json）：按目录名合成清单并补写落盘
     #[tokio::test]
     async fn install_skill_package_prompt_only_synthesizes_manifest() {
+        isolate("iso-prompt-only");
         ensure_default_skills();
         use std::io::Write;
         let tmp = temp_dir("prompt_only");
@@ -4794,6 +4822,7 @@ mod tests {
     /// 角色智能体字段兼容：旧技能包（无 role 字段）解析为空串；新技能包字段完整透传到 SkillMeta
     #[tokio::test]
     async fn role_fields_backward_compatible() {
+        isolate("iso-role");
         ensure_default_skills();
         use std::io::Write;
         let tmp = temp_dir("role");
@@ -4885,6 +4914,7 @@ mod tests {
 
     #[tokio::test]
     async fn install_skill_package_rejects_missing_prompt() {
+        isolate("iso-noprompt");
         ensure_default_skills();
         use std::io::Write;
         let tmp = temp_dir("noprompt");
@@ -5004,6 +5034,7 @@ mod tests {
     /// 提示词一键存技能：写入 → 列表可见 → 全文可读 → 覆盖更新 → 卸载干净。
     #[tokio::test]
     async fn save_prompt_skill_roundtrip() {
+        isolate("iso-prompt-roundtrip");
         ensure_default_skills();
         let meta = save_prompt_skill(
             "code-review-test".into(),
