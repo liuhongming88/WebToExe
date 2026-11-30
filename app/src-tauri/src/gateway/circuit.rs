@@ -104,6 +104,17 @@ impl CircuitBreaker {
         self.record_failure_status_at(key, Instant::now(), status);
     }
 
+    /// 命中「长时间不可用」话术（免费额度耗尽 / 地区封锁）时的记账：
+    /// 不等连续失败爬坡，第一次就把冷宫直接拉到 6 小时（对齐 health 的 note_hard_block）。
+    pub fn record_hard_block(&self, key: &str) {
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
+        // 直接抬到硬阈值之上，后续即便再来普通失败也继续落在硬冷宫档，不会回落到 30s
+        st.consecutive_failures = st.consecutive_failures.max(6).saturating_add(1);
+        st.cooldown_until = Some(now + COOLDOWN_HARD_BLOCK);
+    }
+
     // ---- 带显式时刻的内部实现（供单测模拟时间，不暴露公开 API） ----
 
     fn allow_at(&self, key: &str, now: Instant) -> bool {
@@ -269,6 +280,24 @@ mod tests {
             None => Duration::from_secs(0),
         };
         assert_eq!(cooldown, COOLDOWN_HARD_BLOCK);
+    }
+
+    #[test]
+    fn hard_block_is_immediate_six_hours() {
+        // 免费额度耗尽 / 地区封锁：第一次命中就 6 小时，不等连续失败爬坡
+        let cb = CircuitBreaker::new();
+        cb.record_hard_block("dead");
+        let start = Instant::now();
+        assert!(!cb.allow_at("dead", start), "记完应当直接处于冷宫");
+        let left = cb.states.lock().unwrap().get("dead").unwrap().cooldown_until.unwrap() - start;
+        assert!(
+            left >= COOLDOWN_HARD_BLOCK - Duration::from_secs(2),
+            "硬冷宫应约 6 小时，实际 {left:?}"
+        );
+        // 后续普通失败仍落在硬冷宫档，不回落
+        cb.record_failure_status_at("dead", start, Some(429));
+        let left = cb.states.lock().unwrap().get("dead").unwrap().cooldown_until.unwrap() - start;
+        assert!(left >= COOLDOWN_HARD_BLOCK - Duration::from_secs(2), "不应回落到 30s 档");
     }
 
     #[test]

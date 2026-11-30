@@ -28,6 +28,18 @@ pub const DEGRADE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 pub const DEGRADE_RATE_LIMIT: Duration = Duration::from_secs(30);
 /// 402 / 响应体额度错误的长冷却：欠费不会 5 分钟自愈，冷却 30 分钟避免反复锤死节点。
 pub const COOLDOWN_LONG: Duration = Duration::from_secs(30 * 60);
+/// 免费额度耗尽 / 地区封锁的硬冷宫（6h）：当天没额度不会在半小时内自愈，
+/// 30 分钟一探等于一天锤该节点 48 次，这正是「老是 429」的量化来源。
+pub const COOLDOWN_HARD: Duration = Duration::from_secs(6 * 60 * 60);
+/// 连续失败达到 3 次 → 冷却至少 30 分钟（忙一下 vs 真坏了的分界）。
+pub const FAILS_BEFORE_LONG: u32 = 3;
+/// 连续失败达到 6 次 → 冷却抬到 6 小时硬冷宫。
+pub const FAILS_BEFORE_HARD: u32 = 6;
+/// 半开探测最小间隔：同一节点 15 分钟内只允许被主动探一次
+/// （对齐参考项目 `.dsh/our-free-model` 的 `probeIntervalMinutes: 15`）。
+pub const PROBE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// 主机级冷却 key 前缀：同一 endpoint 下所有模型共用一份冷却（账号/额度/IP 级失败）。
+const HOST_KEY_PREFIX: &str = "host:";
 /// 延迟 EMA 平滑系数（越大越跟随新采样）。
 const LATENCY_EMA_ALPHA: f64 = 0.4;
 /// 延迟惩罚上限（ms），防止极慢渠道分数无限负。
@@ -46,8 +58,12 @@ pub struct ProviderStats {
     pub success: u64,
     /// 总次数（成功 + 失败）。
     pub total: u64,
+    /// 连续失败次数（决定冷却档位：3 次起 30 分钟、6 次起 6 小时）。
+    pub consecutive_failures: u32,
     /// 降级到期时刻（None = 未降级）。
     pub degraded_until: Option<Instant>,
+    /// 最近一次半开探测时刻（15 分钟门控用）。
+    probe_at: Option<Instant>,
     /// 最近一次失败原因（人类可读，供看板展示）。
     pub last_error: Option<String>,
     /// 最近一次更新时间。
@@ -100,6 +116,27 @@ impl ProviderStats {
     }
 }
 
+/// 按连续失败次数抬高冷却档位。
+///
+/// 只有 1~2 次失败才算「忙一下」（按状态码给 30s / 5min），
+/// 3 次起一律至少 30 分钟，6 次起直接 6 小时——把「当天没额度 / 被地区锁」的节点
+/// 从常规轮询里摘出去，而不是每 30 分钟再撞一次 429。
+fn escalated_cooldown(base: Duration, fails_in_a_row: u32) -> Duration {
+    let mut cd = base;
+    if fails_in_a_row >= FAILS_BEFORE_LONG {
+        cd = cd.max(COOLDOWN_LONG);
+    }
+    if fails_in_a_row >= FAILS_BEFORE_HARD {
+        cd = cd.max(COOLDOWN_HARD);
+    }
+    cd
+}
+
+/// 主机级 key（同 endpoint 的所有模型共用）。
+fn host_key(host: &str) -> String {
+    format!("{HOST_KEY_PREFIX}{host}")
+}
+
 /// 供前端「算力健康度」页读取的渠道快照。
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthSnapshot {
@@ -120,6 +157,8 @@ pub struct HealthSnapshot {
     pub state: String,
     /// 降级剩余秒数（0 = 未降级）。
     pub degraded_secs_left: u64,
+    /// 连续失败次数（0 = 上次是成功/未请求）；≥3 走 30 分钟档、≥6 走 6 小时硬冷宫。
+    pub fails_in_a_row: u32,
     pub last_error: Option<String>,
     /// 所在渠道今日已用 Token（厂商级预算，同渠道内各模型共用）。
     pub budget_used: u64,
@@ -151,6 +190,9 @@ struct CooldownSnap {
     total: u64,
     #[serde(default)]
     latency_ms_ema: f64,
+    /// 连续失败次数：必须落盘，否则「杀进程洗冷却」会让 6 小时硬冷宫重新从 30 秒爬坡。
+    #[serde(default)]
+    consecutive_failures: u32,
 }
 
 fn unix_ms() -> u64 {
@@ -177,6 +219,15 @@ impl ProviderHealthPool {
     }
 
     /// 从落盘恢复：把 `until_ms` 换成进程内 `Instant` 剩余时长。
+    ///
+    /// 单测版本为空实现：`cargo test` 绝不能读写用户真实
+    /// `%APPDATA%\WebToExeLhm\quota\health_cooldown.json`（会被测试数据覆盖，
+    /// 也会让测试之间互相污染，出现「单独跑通过、全量跑失败」）。
+    #[cfg(test)]
+    fn load_cooldowns(&self) {}
+
+    /// 从落盘恢复：把 `until_ms` 换成进程内 `Instant` 剩余时长。
+    #[cfg(not(test))]
     fn load_cooldowns(&self) {
         let Ok(raw) = std::fs::read_to_string(cooldown_path()) else {
             return;
@@ -201,6 +252,7 @@ impl ProviderHealthPool {
             s.last_error = snap.last_error;
             s.success = snap.success;
             s.total = snap.total.max(snap.success);
+            s.consecutive_failures = snap.consecutive_failures;
             if snap.latency_ms_ema > 0.0 {
                 s.latency_ms_ema = snap.latency_ms_ema;
             }
@@ -209,6 +261,12 @@ impl ProviderHealthPool {
     }
 
     /// 把仍在冷却中的渠道刷到磁盘（成功清冷却也会重写，保证重启后不再误伤）。
+    /// 单测版本为空实现（理由同 `load_cooldowns`）。
+    #[cfg(test)]
+    fn persist_cooldowns(&self) {}
+
+    /// 把仍在冷却中的渠道刷到磁盘（成功清冷却也会重写，保证重启后不再误伤）。
+    #[cfg(not(test))]
     fn persist_cooldowns(&self) {
         let now = Instant::now();
         let now_ms = unix_ms();
@@ -230,6 +288,7 @@ impl ProviderHealthPool {
                     success: s.success,
                     total: s.total,
                     latency_ms_ema: s.latency_ms_ema,
+                    consecutive_failures: s.consecutive_failures,
                 },
             );
         }
@@ -274,6 +333,17 @@ impl ProviderHealthPool {
         self.is_available_at(key, Instant::now())
     }
 
+    /// 该渠道剩余冷却时长（未降级 = 0）。供看板与单测读取「它究竟被锁了多久」。
+    pub fn degraded_left(&self, key: &str) -> Duration {
+        let now = Instant::now();
+        let states = self.states.lock().unwrap();
+        states
+            .get(key)
+            .and_then(|s| s.degraded_until)
+            .and_then(|t| t.checked_duration_since(now))
+            .unwrap_or_default()
+    }
+
     fn is_available_at(&self, key: &str, now: Instant) -> bool {
         let states = self.states.lock().unwrap();
         !states.get(key).map(|s| s.degraded(now)).unwrap_or(false)
@@ -298,6 +368,7 @@ impl ProviderHealthPool {
             s.total = s.total.saturating_add(1);
             s.success = s.success.saturating_add(1);
             s.degraded_until = None;
+            s.consecutive_failures = 0;
             s.last_error = None;
             s.last_update = Some(now);
             s.update_latency(latency_ms);
@@ -322,17 +393,82 @@ impl ProviderHealthPool {
                 Some(c) => c >= 500 || c == 429 || c == 402 || c == 408,
                 None => true,
             };
-            let cooldown = match status {
+            let base = match status {
                 Some(402) => COOLDOWN_LONG,
                 // 429：先冷却 30 秒让位给其它免费节点（不是判死刑，也不允许反复锤同一条上游）
                 Some(429) => DEGRADE_RATE_LIMIT,
                 _ => DEGRADE_COOLDOWN,
             };
             if trigger {
-                s.degraded_until = Some(now + cooldown);
+                s.consecutive_failures = s.consecutive_failures.saturating_add(1);
+                // 连续失败越多冷却越长：避免「30 秒后又回来撞同一堵墙」的死循环。
+                let cd = escalated_cooldown(base, s.consecutive_failures);
+                s.degraded_until = Some(now + cd);
             }
         }
         self.persist_cooldowns();
+    }
+
+    /// 明确「长时间不会自愈」的失败（免费额度耗尽话术 / 地区封锁）：直接 6 小时硬冷宫。
+    ///
+    /// 与 `note_failure` 的区别：这里不等连续失败爬坡，第一次命中就摘掉该节点。
+    /// 依据：上游回的是一段固定的产品话术（"Free usage limit reached…" / "not available in
+    /// your country"），它不会在 30 秒、30 分钟内变成可用。
+    pub fn note_hard_block(&self, key: &str, latency_ms: u64, err: &str) {
+        let now = Instant::now();
+        {
+            let mut states = self.states.lock().unwrap();
+            let s = states.entry(key.to_string()).or_default();
+            s.total = s.total.saturating_add(1);
+            s.last_error = Some(err.to_string());
+            s.last_update = Some(now);
+            s.update_latency(latency_ms);
+            s.consecutive_failures = s.consecutive_failures.saturating_add(1);
+            s.degraded_until = Some(now + COOLDOWN_HARD);
+        }
+        self.persist_cooldowns();
+    }
+
+    /// 账号级失败（429/402/5xx）落到主机级：同一 endpoint 下所有模型整组冷却 30 分钟起，
+    /// 连续 6 次同样抬到 6 小时。跨请求生效，避免 OVH 这类「一家 28 款」逐个撞 429。
+    pub fn note_host_failure(&self, host: &str, latency_ms: u64, err: &str) {
+        let key = host_key(host);
+        let now = Instant::now();
+        {
+            let mut states = self.states.lock().unwrap();
+            let s = states.entry(key).or_default();
+            s.total = s.total.saturating_add(1);
+            s.last_error = Some(err.to_string());
+            s.last_update = Some(now);
+            s.update_latency(latency_ms);
+            s.consecutive_failures = s.consecutive_failures.saturating_add(1);
+            let cd = escalated_cooldown(COOLDOWN_LONG, s.consecutive_failures);
+            s.degraded_until = Some(now + cd);
+        }
+        self.persist_cooldowns();
+    }
+
+    /// 该主机（endpoint）当前是否可用（主机级冷却未生效）。
+    pub fn host_available(&self, host: &str) -> bool {
+        self.is_available(&host_key(host))
+    }
+
+    /// 半开探测门控（对齐参考项目 `probeIntervalMinutes: 15`）：
+    /// 同一节点 15 分钟内只允许被探一次，返回 true = 本次可以探。
+    ///
+    /// 为什么需要：冷却到期后如果每个用户请求都去摸一次这个节点，白天几十次请求
+    /// 就是几十次 429。改为定点探测（15 分钟一次）后，恢复速度和请求量解耦。
+    pub fn claim_probe(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let s = states.entry(key.to_string()).or_default();
+        match s.probe_at {
+            Some(t) if now.duration_since(t) < PROBE_INTERVAL => false,
+            _ => {
+                s.probe_at = Some(now);
+                true
+            }
+        }
     }
 
     /// 响应体额度错误（HTTP 200 但 body 喊欠费/余额不足）→ 长冷却，同 402 处置。
@@ -346,7 +482,9 @@ impl ProviderHealthPool {
             s.last_error = Some(err.to_string());
             s.last_update = Some(now);
             s.update_latency(latency_ms);
-            s.degraded_until = Some(now + COOLDOWN_LONG);
+            s.consecutive_failures = s.consecutive_failures.saturating_add(1);
+            let cd = escalated_cooldown(COOLDOWN_LONG, s.consecutive_failures);
+            s.degraded_until = Some(now + cd);
         }
         self.persist_cooldowns();
     }
@@ -377,7 +515,7 @@ impl ProviderHealthPool {
             .iter()
             .map(|e| {
                 let st = states.get(&e.id);
-                let (score, rate, lat, succ, total, state, left, err) = match st {
+                let (score, rate, lat, succ, total, state, left, fails_in_a_row, err) = match st {
                     Some(s) => {
                         let left = s
                             .degraded_until
@@ -399,10 +537,11 @@ impl ProviderHealthPool {
                             s.total,
                             state,
                             left,
+                            s.consecutive_failures,
                             s.last_error.clone(),
                         )
                     }
-                    None => (UNKNOWN_SCORE, 1.0, 0, 0, 0, "unknown", 0, None),
+                    None => (UNKNOWN_SCORE, 1.0, 0, 0, 0, "unknown", 0, 0, None),
                 };
                 // 厂商级预算：同渠道（source / channel_id）各模型共用一个额度池
                 let budget_key = super::budget::budget_key(&e.source, e.channel_id.as_deref());
@@ -426,6 +565,7 @@ impl ProviderHealthPool {
                     total,
                     state: state.to_string(),
                     degraded_secs_left: left,
+                    fails_in_a_row,
                     last_error: err,
                     budget_used,
                     budget_limit,
@@ -591,5 +731,92 @@ mod tests {
             .expect("应存在 pollinations 内置渠道");
         assert!(free.budget_limit > 0, "内置免费渠道应带默认日预算");
         assert!(!free.budget_exhausted);
+    }
+
+    #[test]
+    fn repeated_429_escalates_to_hard_block() {
+        // 蓝本：生产 health_cooldown.json 里 gpt-oss-120b 54 次请求 0 成功、全是 429。
+        // 期望：连续 3 次起至少 30 分钟，6 次起 6 小时，而不是永远 30 秒/30 分钟循环。
+        let pool = ProviderHealthPool::new();
+        for _ in 0..FAILS_BEFORE_LONG {
+            pool.note_failure("dead-429", Some(429), 90, "HTTP 429: API rate limit exceeded");
+        }
+        let left = pool.degraded_left("dead-429");
+        assert!(
+            left >= COOLDOWN_LONG - Duration::from_secs(5),
+            "连续 {FAILS_BEFORE_LONG} 次 429 后冷却应 ≥30 分钟，实际 {left:?}"
+        );
+        for _ in FAILS_BEFORE_LONG..FAILS_BEFORE_HARD {
+            pool.note_failure("dead-429", Some(429), 90, "HTTP 429: API rate limit exceeded");
+        }
+        let left = pool.degraded_left("dead-429");
+        assert!(
+            left >= COOLDOWN_HARD - Duration::from_secs(5),
+            "连续 {FAILS_BEFORE_HARD} 次 429 后应进 6 小时硬冷宫，实际 {left:?}"
+        );
+        // 成功一次必须彻底复位（否则节点恢复后会永远背着 6 小时档）
+        pool.note_success("dead-429", 200);
+        assert_eq!(
+            pool.states.lock().unwrap().get("dead-429").unwrap().consecutive_failures,
+            0
+        );
+    }
+
+    #[test]
+    fn quota_phrase_hard_blocks_on_first_hit() {
+        // 免费额度耗尽话术第一次命中就 6 小时，不用爬坡
+        let pool = ProviderHealthPool::new();
+        pool.note_hard_block(
+            "limit-reached",
+            80,
+            "Free usage limit reached. Free models work in OpenCode",
+        );
+        let left = pool.degraded_left("limit-reached");
+        assert!(left >= COOLDOWN_HARD - Duration::from_secs(5), "首次命中应 6h，实际 {left:?}");
+    }
+
+    #[test]
+    fn probe_gate_allows_once_per_interval() {
+        // 冷却到期后的定点探测：15 分钟内只允许探一次，避免每个用户请求都去摸一遍
+        let pool = ProviderHealthPool::new();
+        assert!(pool.claim_probe("node-x"), "首次探测应放行");
+        assert!(!pool.claim_probe("node-x"), "15 分钟内第二次探测应拒绝");
+        assert!(pool.claim_probe("node-y"), "不同节点互不影响");
+    }
+
+    #[test]
+    fn host_failure_cools_whole_endpoint() {
+        // OVH 一家 28 款：账号级 429 必须整组冷却，否则逐个撞墙
+        let pool = ProviderHealthPool::new();
+        pool.note_host_failure("api.ovh.example", 70, "HTTP 429 rate limit");
+        assert!(!pool.host_available("api.ovh.example"), "同主机的所有模型都应被挡");
+        assert!(pool.host_available("api.other.example"), "别家主机不受影响");
+        let left = pool.degraded_left(&super::host_key("api.ovh.example"));
+        assert!(
+            left >= COOLDOWN_LONG - Duration::from_secs(5),
+            "主机级冷却应至少 30 分钟，实际 {left:?}"
+        );
+    }
+
+    #[test]
+    fn cooldown_snap_keeps_consecutive_failures() {
+        // 落盘契约：连续失败次数必须能序列化/还原，否则重启后 6 小时硬冷宫会重新从 30 秒爬坡。
+        // （单测里 load/persist 走空实现，这里只校验 JSON 形状，不触碰用户真实文件。）
+        let snap = CooldownSnap {
+            until_ms: 1_000,
+            last_error: Some("HTTP 429".into()),
+            success: 0,
+            total: 54,
+            latency_ms_ema: 120.0,
+            consecutive_failures: 6,
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(json.contains("\"consecutive_failures\":6"), "落盘应带连续失败数：{json}");
+        let back: CooldownSnap = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.consecutive_failures, 6);
+        // 旧版文件（没有该字段）也必须能读，不能因为升级把历史冷却全丢
+        let legacy = r#"{"until_ms":1000,"success":0,"total":3,"latency_ms_ema":90.0}"#;
+        let back: CooldownSnap = serde_json::from_str(legacy).unwrap();
+        assert_eq!(back.consecutive_failures, 0);
     }
 }

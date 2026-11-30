@@ -506,6 +506,7 @@ fn scan_total_tokens(tail: &mut Vec<u8>, chunk: &[u8]) -> Option<u64> {
 /// 30 秒短冷却——30 秒后又把同一个已经"今天没额度"的节点选出来再撞一次 429。这就是免费池
 /// 「老是 429」的真实来源。延长后它退出常规轮询，只有在其它节点都不可用时才被半开探测一次。
 fn note_long_unavailable(
+    circuit: &CircuitBreaker,
     health: &ProviderHealthPool,
     key: &str,
     ms: u64,
@@ -514,7 +515,10 @@ fn note_long_unavailable(
 ) {
     use crate::gateway::cruise::{classify, FailureKind};
     if matches!(classify(status, msg), FailureKind::Cooldown { long: true }) {
-        health.note_quota_error(key, ms, msg);
+        // 首次命中就直接 6 小时硬冷宫（health 决定调度是否放行，circuit 决定快速失败），
+        // 不再走「30 分钟冷却 → 到期必回同一个死节点」的老路。
+        health.note_hard_block(key, ms, msg);
+        circuit.record_hard_block(key);
     }
 }
 
@@ -549,8 +553,17 @@ pub async fn stream_model(
     }
     if !health.is_available(&entry.id) {
         return Err(ChatFailure::new(format!(
-            "{} 渠道健康度降级（5xx/429 冷却 5 分钟中），已跳过。",
+            "{} 渠道健康度降级（5xx/429 冷却中），已跳过。",
             entry.id
+        )));
+    }
+    // 主机级闸：同 endpoint 的账号级失败（429/402/5xx）已把整台主机冷却掉，
+    // 这里不再让兄弟模型逐个撞墙（OVH 一家 28 款的老问题）。
+    let host = endpoint_host_id(&entry.endpoint);
+    if !health.host_available(&host) {
+        return Err(ChatFailure::new(format!(
+            "{} 所在主机 {} 处于账号级冷却（限流/欠费/故障），已跳过。",
+            entry.id, host
         )));
     }
     let bkey = entry_budget_key(entry);
@@ -592,7 +605,11 @@ pub async fn stream_model(
             quota_core::release(ticket.take());
             circuit.record_failure_with_status(&entry.id, e.status);
             health.note_failure(&entry.id, e.status, ms, &e.message);
-            note_long_unavailable(health, &entry.id, ms, &e.message, e.status);
+            note_long_unavailable(circuit, health, &entry.id, ms, &e.message, e.status);
+            // 账号级失败（429/402/5xx）同时冷却整台主机：兄弟模型不用各撞一次
+            if matches!(e.status, Some(429) | Some(402)) || e.status.is_some_and(|s| s >= 500) {
+                health.note_host_failure(&host, ms, &e.message);
+            }
             // V9.0 巡航：冷却类失败（402/429/5xx）记事件，供控制台展示
             if let crate::gateway::cruise::FailureKind::Cooldown { .. } =
                 crate::gateway::cruise::classify(e.status, &e.message)
@@ -837,6 +854,14 @@ pub async fn stream_auto_with_deadline(
                 }
                 continue;
             }
+            // 跨请求的主机级冷却（账号级 429/402/5xx 记账，重启后由落盘恢复）：
+            // 同一 endpoint 整组跳过，别让兄弟模型逐个撞墙。
+            if !health.host_available(&host) {
+                if round == 0 {
+                    tried.push(format!("{}[主机冷却]", entry.id));
+                }
+                continue;
+            }
             if !circuit.allow(&entry.id) {
                 if round == 0 {
                     tried.push(format!("{}[熔断]", entry.id));
@@ -849,6 +874,11 @@ pub async fn stream_auto_with_deadline(
                 continue;
             }
             if round == 1 && available {
+                continue;
+            }
+            // 半开探测门控：同一节点 15 分钟内只探一次（对齐参考项目 probeIntervalMinutes=15）。
+            // 否则冷却到期后每个用户请求都会去摸一遍，白天几十次请求 = 几十次 429。
+            if round == 1 && !health.claim_probe(&entry.id) {
                 continue;
             }
             // 额度闸（v2：两阶段账本；关闭：旧内存水位）
@@ -916,7 +946,7 @@ pub async fn stream_auto_with_deadline(
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure_with_status(&entry.id, e.status);
                     health.note_failure(&entry.id, e.status, ms, &e.message);
-                    note_long_unavailable(health, &entry.id, ms, &e.message, e.status);
+                    note_long_unavailable(circuit, health, &entry.id, ms, &e.message, e.status);
                     // 只有「账号级」失败才整组跳过同源主机：
                     //   429 限流 / 402 欠费 / 5xx 服务端故障 → 同主机的兄弟模型大概率同样不可用；
                     //   单模型超时 / 空响应 / 首块无正文 → 可能是重型模型慢，不能连累同源的轻量模型。
@@ -924,6 +954,8 @@ pub async fn stream_auto_with_deadline(
                         || e.status.is_some_and(|s| s >= 500);
                     if account_level {
                         cooled_hosts.insert(host.clone());
+                        // 本次请求内的整组跳过之外，还要记账到主机级冷却（跨请求生效）
+                        health.note_host_failure(&host, ms, &e.message);
                         let reason: String = e.message.chars().take(80).collect();
                         crate::gateway::cruise::note_cooled(
                             &entry.id,
@@ -995,11 +1027,14 @@ pub async fn stream_auto_with_deadline(
             if crate::gateway::cruise::looks_like_quota_error(&head_text) {
                 quota_core::release(ticket.take());
                 let ms = t0.elapsed().as_millis() as u64;
-                health.note_quota_error(&entry.id, ms, "响应体额度错误");
+                // 200 但首帧就是额度错误 → 与「额度耗尽」同档处置：6 小时硬冷宫 + 主机整组冷却
+                health.note_hard_block(&entry.id, ms, "响应体额度错误");
+                circuit.record_hard_block(&entry.id);
+                health.note_host_failure(&host, ms, "响应体额度错误");
                 cooled_hosts.insert(host.clone());
                 crate::gateway::cruise::note_cooled(&entry.id, "200 响应体额度错误（同源整组跳过）");
                 crate::gateway::cruise::note_switchover();
-                last_err = ChatFailure::new(format!("{} 响应体额度错误，已冷却 30 分钟", entry.id));
+                last_err = ChatFailure::new(format!("{} 响应体额度错误，已冷却 6 小时", entry.id));
                 tried.push(entry.id.to_string());
                 continue;
             }
@@ -1038,7 +1073,12 @@ pub async fn stream_auto_with_deadline(
         .count();
     let cooled_blocked = tried
         .iter()
-        .filter(|t| t.contains("[同源冷却]") || t.contains("[熔断]") || t.contains("[频控]"))
+        .filter(|t| {
+            t.contains("[同源冷却]")
+                || t.contains("[主机冷却]")
+                || t.contains("[熔断]")
+                || t.contains("[频控]")
+        })
         .count();
     let damp_blocked = tried.iter().filter(|t| t.contains("[降级]")).count();
     eprintln!(
