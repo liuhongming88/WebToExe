@@ -110,6 +110,28 @@
       "negative": ["算法", "linux内核", "编译原理", "游戏引擎"]
     },
     {
+      "id": "pdf_math_translate",
+      "title": "PDF 公式保留翻译",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 72,
+      "budget": 9000,
+      "triggers": {
+        "strong": [
+          "pdf翻译",
+          "翻译pdf",
+          "pdf2zh",
+          "论文翻译",
+          "双语pdf",
+          "pdfmathtranslate",
+          "翻译这篇论文",
+          "pdf双语"
+        ],
+        "weak": ["英文论文", "科研论文", "保留公式", "翻译文档", "扫描件翻译"]
+      },
+      "negative": ["视频", "海报", "ppt", "pdf合并", "合并pdf", "word"]
+    },
+    {
       "id": "uizze-ui",
       "title": "Uizze UI 设计",
       "kind": "skill-package",

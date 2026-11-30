@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 35] = [
+const BUILTIN_SKILLS: [&str; 36] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -194,6 +194,8 @@ const BUILTIN_SKILLS: [&str; 35] = [
     "seedance_director",
     // V9.4 UI 设计智能（ui-ux-pro-max-skill 蒸馏改写版：行业→设计系统映射 + UX 清单）
     "ui_design_intelligence",
+    // V9.4 PDF 公式保留翻译（pdf2zh 蒸馏工具技能：AGPL 只子进程调用，接本机网关）
+    "pdf_math_translate",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -2523,6 +2525,57 @@ metadata:
 - 保持代码简洁，一次性输出完整可运行代码块；清单不过不交付。
 "#;
 
+const PDF_MATH_TRANSLATE_MD: &str = r#"---
+name: pdf_math_translate
+description: PDF 公式保留翻译（pdf2zh 蒸馏工具技能）：科研论文/技术 PDF 翻成双语对照+纯译文两版，公式/表格/排版原位保留。用户说「翻译PDF」「翻译论文」「pdf2zh」「双语PDF」「翻译这篇英文论文」时用。
+metadata:
+  version: "1.0.0"
+---
+
+# 技能：PDF 公式保留翻译（pdf_math_translate）
+
+蒸馏自 PDFMathTranslate/pdf2zh（**AGPL-3.0**）：只以子进程调用它的 CLI，绝不抄它的源码进平台仓库、不装它的技能包、不把它打进安装包。平台提供的是「正确用法 + 接本机网关」。
+
+## 一、环境准备（先查后动）
+1. 探测 `pdf2zh --version`；缺失则装：Python 3.11–3.12，`pip install pdf2zh`（或 `uv tool install --python 3.12 pdf2zh`）。不要用 3.13+。
+2. 首跑布局模型（DocLayout-YOLO ONNX）下载受阻：先 `$env:HF_ENDPOINT="https://hf-mirror.com"` 再重试。
+3. 扫描件要 OCR：`pip install "pdf2zh[ocr]"`（首次按语言下 tessdata，之后离线复用）；原生文本 PDF 求快：`pip install "pdf2zh[ultrafast]"` 后加 `--ultrafast`（跳 ONNX/OCR；复杂表格公式仍用正常模式）。
+4. agent 场景只走 CLI，不起 GUI（`-i`）、不起 Docker、不起 flask/celery 后端。
+
+## 二、核心命令（官方文档核实）
+- 全文：`pdf2zh paper.pdf` → 当前目录产出 `paper-mono.pdf`（纯译文）+ `paper-dual.pdf`（双语对照）。
+- 语言：`-li en -lo zh`（语言码走 Google/DeepL 惯例）。
+- 页范围：`-p 1-3,5`；并发：`-t 4`（默认 4，被限流降到 1–2）。
+- 服务：`-s google`（默认免 Key）/ `-s openai:模型名` / `-s ollama` / `-s openailiked`。
+- 公式保护：默认保留 LaTeX/Mono/Code/Italic/Symbol/Math 字体；特殊字体加 `-f "(CM[^RT].*|MS.*|.*Ital)"`，特殊字符加 `-c "(\(|\||\)|\+|=|\d|[\u0080-\ufaff])"`。
+- 自定义翻译 prompt：`--prompt prompt.txt`，三个变量 ${lang_in}/${lang_out}/${text}，要求保留 {v*} 公式占位符、只输出译文。
+- 缓存：默认走翻译缓存；`--ignore-cache` 强制重翻。
+
+## 三、接平台本机网关（首选免费路线）
+openai 服务读环境变量，直接指向本机网关（127.0.0.1:8787，免费池自动轮询/冷却）：
+```
+$env:OPENAI_BASE_URL="http://127.0.0.1:8787/v1"
+$env:OPENAI_API_KEY="<平台设置里的对外固定Key>"
+$env:OPENAI_MODEL="auto"
+pdf2zh paper.pdf -s openai -li en -lo zh -t 2
+```
+- Key 取平台「对外固定 Key」，不编造、不硬编码进仓库；网关没起或全灭 → 回退 `-s google`（免 Key）并向用户说明。
+- 完全离线：`-s ollama` + `OLLAMA_HOST`/`OLLAMA_MODEL`（遵守本机一次只加载一个模型的纪律）。
+- 其它 OpenAI 兼容端点：`-s openailiked` + `OPENAILIKED_BASE_URL`/`OPENAILIKED_API_KEY`/`OPENAILIKED_MODEL`。
+
+## 四、执行纪律
+1. 先确认输入文件存在；pdf2zh 输出在**当前目录**，用户指定输出目录就先切过去再跑。
+2. 长文档（>50 页）用 `-p` 分批翻、逐批报进度；遇 429/额度话术降 `-t` 或换服务，不反复锤同一节点。
+3. 交付报 mono/dual 两个路径 + 页数 + 所用服务；抽查 1–2 个公式页如实报告保留效果，不吹「公式完美保留」。
+4. 不改用户原 PDF；输出命名随 pdf2zh 约定（-mono/-dual），不重命名冒充原件。
+
+## 全局规则（最高优先级）
+- AGPL 边界：只子进程调用，不抄源码、不内置运行时进安装包。
+- 先查环境再跑命令；缺依赖先装再翻，不报错就放弃。
+- 网关 Key 取平台设置，不硬编码明文；无 Key 走 google 兜底。
+- 一次性输出完整可执行命令块；交付前报路径与抽查结果。
+"#;
+
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
 const BUILTIN_SKILL_VERSION: u32 = 21;
@@ -2647,6 +2700,16 @@ pub fn ensure_default_skills() {
         .unwrap_or(true);
     if ui_stale {
         let _ = std::fs::write(&ui_path, ui_body);
+    }
+
+    // PDF 公式保留翻译同样单独版本化：只比对本文件正文，改动时静默覆盖。
+    let pdf_path = dir.join("pdf_math_translate.md");
+    let pdf_body = format!("{}{}", builtin_marker(), PDF_MATH_TRANSLATE_MD);
+    let pdf_stale = std::fs::read_to_string(&pdf_path)
+        .map(|existing| existing != pdf_body)
+        .unwrap_or(true);
+    if pdf_stale {
+        let _ = std::fs::write(&pdf_path, pdf_body);
     }
 }
 
@@ -4407,6 +4470,18 @@ mod tests {
         assert!(UI_DESIGN_INTELLIGENCE_MD.contains("prefers-reduced-motion"));
         assert!(UI_DESIGN_INTELLIGENCE_MD.contains("MIT"));
         assert!(UI_DESIGN_INTELLIGENCE_MD.chars().count() <= 10_000);
+        // V9.4 PDF 公式保留翻译：注册进内置清单，AGPL 边界/网关接法/双语产出齐全，不超注入上限
+        assert!(BUILTIN_SKILLS.contains(&"pdf_math_translate"));
+        assert!(PDF_MATH_TRANSLATE_MD.starts_with("---\nname: pdf_math_translate\n"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("## 全局规则（最高优先级）"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("AGPL"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("只以子进程调用"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("OPENAI_BASE_URL"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("127.0.0.1:8787"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("-mono.pdf"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("-dual.pdf"));
+        assert!(PDF_MATH_TRANSLATE_MD.contains("hf-mirror.com"));
+        assert!(PDF_MATH_TRANSLATE_MD.chars().count() <= 10_000);
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
@@ -4457,6 +4532,9 @@ mod tests {
         // UI 设计智能：独立版本化写入，正文与常量逐字一致
         let ui = std::fs::read_to_string(dir.join("ui_design_intelligence.md")).unwrap();
         assert_eq!(ui, format!("{}{}", builtin_marker(), UI_DESIGN_INTELLIGENCE_MD));
+        // PDF 公式保留翻译：独立版本化写入，正文与常量逐字一致
+        let pdf = std::fs::read_to_string(dir.join("pdf_math_translate.md")).unwrap();
+        assert_eq!(pdf, format!("{}{}", builtin_marker(), PDF_MATH_TRANSLATE_MD));
         // 升级后的内置技能必须带当前版本标记 + 视觉质量层（儿童模式 UI 漂亮的根基）
         let gui = std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap();
         assert!(
