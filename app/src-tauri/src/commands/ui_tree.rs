@@ -109,12 +109,15 @@ pub struct ActResult {
 // ---------------------------------------------------------------------------
 
 const REF_TTL_SECS: u64 = 300;
-const REF_STORE_MAX: usize = 64;
+/// 体检#11：上限提至 256 且淘汰改 LRU——长任务密集快照时 FIFO 会把在用 ref 成批挤掉。
+const REF_STORE_MAX: usize = 256;
 
 struct RefEntry {
     /// key = ref 字符串
     nodes: HashMap<String, RefTarget>,
     created_at: u64,
+    /// 体检#11：最近一次被 resolve 命中的时间，LRU 淘汰依据。
+    last_used: u64,
 }
 
 /// ref 指向的目标（快照时刻留档，执行时凭它重新定位）。
@@ -137,6 +140,14 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// 体检#11：LRU 使用序号（单调递增）。秒级时间戳在同一秒内会平局，
+/// 平局时 min_by_key 退化成按登记序淘汰＝FIFO 复发，故用独立计数器。
+fn next_use_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
 fn ref_store() -> &'static Mutex<Vec<RefEntry>> {
@@ -187,9 +198,17 @@ pub(crate) fn register_snapshot(snapshot_id: &str, hwnd: u64, nodes: &[UiNode]) 
     store.push(RefEntry {
         nodes: map,
         created_at: now,
+        last_used: next_use_seq(),
     });
+    // 体检#11：LRU 淘汰最久未使用者，而非最旧登记（在用 ref 不被挤掉）。
     while store.len() > REF_STORE_MAX {
-        store.remove(0);
+        let idx = store
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        store.remove(idx);
     }
     let _ = snapshot_id;
 }
@@ -200,8 +219,9 @@ pub(crate) fn resolve_ref(reference: &str) -> Result<RefTarget, AppError> {
     let mut store = ref_store().lock().unwrap_or_else(|e| e.into_inner());
     let now = now_secs();
     store.retain(|e| now.saturating_sub(e.created_at) < REF_TTL_SECS);
-    for e in store.iter().rev() {
+    for e in store.iter_mut().rev() {
         if let Some(t) = e.nodes.get(reference) {
+            e.last_used = next_use_seq();
             return Ok(t.clone());
         }
     }
@@ -513,6 +533,34 @@ mod tests {
         assert!(!counts_toward_name_ord(50020), "Text 不占同名序");
         assert!(!counts_toward_name_ord(50033), "Pane 不占同名序");
         assert!(!counts_toward_name_ord(99999));
+    }
+
+    /// 体检#11：LRU——装满上限后旧 ref 再被命中一次，下次溢出淘汰的应是
+    /// 最久未使用者，而不是最旧登记（FIFO 复发会把在用 ref 挤掉）。
+    #[test]
+    fn ref_store_evicts_least_recently_used() {
+        let node = |sid: &str| UiNode {
+            reference: make_ref(sid, 0),
+            role: "Button".to_string(),
+            name: format!("btn-{sid}"),
+            automation_id: String::new(),
+            rect: [0, 0, 10, 10],
+            enabled: true,
+            actions: vec!["Invoke".to_string()],
+        };
+        // 本用例是注册表唯一使用者；清场防其它用例残留干扰断言。
+        ref_store().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for i in 0..REF_STORE_MAX {
+            let sid = format!("lru{i:04}");
+            register_snapshot(&sid, 1, &[node(&sid)]);
+        }
+        let old_ref = make_ref("lru0000", 0);
+        let second_ref = make_ref("lru0001", 0);
+        assert!(resolve_ref(&old_ref).is_ok(), "淘汰前最旧 ref 应仍在");
+        let sid = "lru-extra".to_string();
+        register_snapshot(&sid, 1, &[node(&sid)]);
+        assert!(resolve_ref(&old_ref).is_ok(), "刚被使用的 ref 不得被 LRU 淘汰");
+        assert!(resolve_ref(&second_ref).is_err(), "最久未使用者应被淘汰");
     }
 
     #[test]
