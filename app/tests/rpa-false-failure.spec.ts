@@ -41,4 +41,17 @@ describe("RPA 假失败防线", () => {
     expect(agent).toContain("this.webGenerating ||");
     expect(agent).toContain("lastTextGrowthAt");
   });
+
+  it("提问后短期待回复不计数空抓：WAIT_REPLY_MS 窗口内只等待、不熔断", () => {
+    // 真机 13:37「连续 3 次未能从网页提取到代码（未找到代码块），已中止」：
+    // 网页 AI 还没开始回答，桥接就把 3 个静默周期当成 3 次空抓熔断，误杀正常等待。
+    expect(bridge).toContain("const WAIT_REPLY_MS");
+    expect(bridge).toContain("const MAX_EMPTY_STREAK");
+    // 窗口内：报 waiting-reply 并 scheduleRetry，绝不调用 reportEmpty（不累计 emptyStreak）
+    expect(bridge).toContain("waiting-reply");
+    expect(bridge).toContain("网页尚未产生回复，继续等待（不计数、不熔断）…");
+    expect(bridge).toContain("Date.now() - lastPromptAt < WAIT_REPLY_MS");
+    // 熔断仍保留在 reportEmpty 出口（窗口外才累计）
+    expect(bridge).toContain('" 次未能从网页提取到代码（" + why');
+  });
 });

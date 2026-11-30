@@ -24,6 +24,7 @@ import {
   type SlotId,
 } from "../utils/intentUnderstanding";
 import { buildIntentFeedbackContext } from "../utils/intentFeedback";
+import { stripTargetBlock } from "../utils/targetBlock";
 import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills";
 import { useMemoryStore } from "./memory";
 import { usePreviewStore } from "./preview";
@@ -985,7 +986,9 @@ export function classifyUserIntent(
   /** 副脑结果（可选）：置信度 ≥70 时并入动作裁决，补规则拿不准的句子 */
   brain?: BrainActionHint | null,
 ): UserIntent {
-  const t = String(text || "").trim();
+  // 平台附加的「本次操作目标」只描述作用对象，不参与意图判定。
+  // 否则其护栏文案「不要改动…当前构建项目」会被 BUILD 动词命中，误编译旧产物。
+  const t = stripTargetBlock(String(text || "")).trim();
   if (!t) return "CHAT";
   // 铁律：本地代码/页面绝对路径仍是执行任务，绝不判 CHAT；
   // 但「把 D:\main.cpp 的循环改成 while」是修改，不能一刀切判成 BUILD。

@@ -12,6 +12,7 @@
 import { api, type IntentResult } from "../api/invoke";
 import { extractDevAnalysisTarget } from "./devmodePure";
 import { isPureChatTurn } from "./requirement";
+import { stripTargetBlock } from "../utils/targetBlock";
 
 export type GoalKind = "analyze" | "report" | "build" | "modify";
 
@@ -103,11 +104,9 @@ export function splitPieces(body: string): Piece[] {
   return out;
 }
 
-/** 去掉输入框附加的「本次操作目标」及其后内容（目标目录单独取） */
-export function stripTargetBlock(raw: string): string {
-  const cut = raw.indexOf("【本次操作目标】");
-  return (cut >= 0 ? raw.slice(0, cut) : raw).trim();
-}
+/** 去掉输入框附加的「本次操作目标」及其后内容（目标目录单独取）。
+ *  实现已抽到 utils/targetBlock，意图判定与接单台共用同一口径。 */
+export { stripTargetBlock };
 
 /** 只对话不开工：纯聊天，或句尾带问号的元问题 */
 export function isChatOnly(text: string): boolean {

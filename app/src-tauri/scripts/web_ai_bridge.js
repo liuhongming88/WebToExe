@@ -639,6 +639,7 @@
   const TICK_MIN_MS = 150;     // tick 最小间隔，避免 MutationObserver 高频回调重复读取 innerText
   const WATCHDOG_STALL_MS = 15000; // 网页监工硬兜底：15 秒无新字符 → 强制抓取 / 熔断报错
   const MAX_EMPTY_STREAK = 3;      // 连续 3 次静默都没抓到代码块 → 熔断，不再死循环重试
+  const WAIT_REPLY_MS = 45000;     // 提问后网页尚未产生新回复的等待上限：期间不计空抓、不熔断
   const PREVIEW_CHARS = 30;        // 日志里附带的抓取内容预览长度
 
   // ---------- 网页监工 Agent（web_ai_manager_agent）----------
@@ -2217,6 +2218,13 @@
           if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
           if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
           status("engine-limited", "[RPA] 当前网站限流（命中「" + bodyLimit + "」），停止等待，转备用站点");
+          return;
+        }
+        // 刚发出去、AI 还没开始回答：空回复不是「空抓」，不能计入 3 次熔断。
+        // 旧逻辑 3 个静默周期（约 6~9 秒）就报「连续 3 次未提取到代码」，把正常等待误杀。
+        if (lastPromptAt && Date.now() - lastPromptAt < WAIT_REPLY_MS) {
+          status("waiting-reply", "[RPA] 网页尚未产生回复，继续等待（不计数、不熔断）…");
+          scheduleRetry();
           return;
         }
         reportEmpty(full, "回复区域为空");

@@ -1,0 +1,84 @@
+// 回归：平台输入框附加的「本次操作目标」区块绝不能被意图分类器当成用户需求。
+//
+// 真机 2026-11-30「张冠李戴」：用户说「理解这个项目，总结后，生成一个数据大屏看板」，
+// DevTerminal 在消息末尾自动追加护栏「（本次请求只针对上述目标；不要改动左侧
+// 『新建项目』里的当前构建项目）」。该护栏被 classifyIntent/classifyUserIntent 当成
+// 用户原话，`构建项目` 命中 BUILD 动词 → 直接编译了上一轮的旧产物（祝你好运.exe）。
+//
+// 本文件锁定「剥块后必须判 CREATE，绝不判 BUILD」这一契约。
+import { describe, expect, it } from "vitest";
+import { classifyIntent, classifyIntentRules } from "../src/utils/intentClassifier";
+import { stripTargetBlock, targetBlockOf } from "../src/utils/targetBlock";
+import { classifyUserIntent } from "../src/stores/requirement";
+import { extractDevAnalysisTarget } from "../src/stores/devmodePure";
+
+// 真机完整文本（用户原话 + DevTerminal 追加的目标区块）
+const fullText =
+  "理解这个项目，总结后，生成一个数据大屏看板\n\n【本次操作目标】\n- 项目目录: E:\\WebToExe 工业级多智能体工作台\n（本次请求只针对上述目标；不要改动左侧「新建项目」里的当前构建项目）";
+
+const body = "理解这个项目，总结后，生成一个数据大屏看板";
+const guardBlock =
+  "（本次请求只针对上述目标；不要改动左侧「新建项目」里的当前构建项目）";
+
+describe("目标区块剥除（stripTargetBlock / targetBlockOf）", () => {
+  it("剥掉区块后只留用户原话", () => {
+    expect(stripTargetBlock(fullText)).toBe(body);
+    expect(stripTargetBlock("没有区块的普通需求")).toBe("没有区块的普通需求");
+  });
+
+  it("能取出区块原文", () => {
+    expect(targetBlockOf(fullText)).toContain("本次操作目标");
+    expect(targetBlockOf(fullText)).toContain("不要改动左侧");
+    expect(targetBlockOf("普通需求")).toBe("");
+  });
+
+  it("目标路径仍可单独解析", () => {
+    const target = extractDevAnalysisTarget(fullText);
+    expect(target).toEqual({ kind: "dir", path: "E:\\WebToExe 工业级多智能体工作台" });
+  });
+});
+
+describe("真机张冠李戴回归：带目标区块不得判 BUILD", () => {
+  it("classifyIntent(完整文本) = create（不是 build）", () => {
+    const r = classifyIntent(fullText);
+    expect(r.action).toBe("create");
+    expect(r.action).not.toBe("build");
+  });
+
+  it("classifyUserIntent(完整文本) = CREATE（不是 BUILD）", () => {
+    expect(classifyUserIntent(fullText)).toBe("CREATE");
+  });
+
+  it("classifyUserIntent(用户原话) = CREATE", () => {
+    expect(classifyUserIntent(body)).toBe("CREATE");
+  });
+
+  it("单独护栏文案不能触发 build", () => {
+    expect(classifyIntent(guardBlock).action).not.toBe("build");
+  });
+
+  it("「不要改动…当前构建项目」即使直喂规则层也不是 build", () => {
+    // classifyIntentRules 是规则层最内层，直接喂完整文本也不得命中 BUILD
+    const r = classifyIntentRules(fullText);
+    expect(r.action).not.toBe("build");
+  });
+
+  it("「当前构建项目」名词短语不被当成 BUILD 指令", () => {
+    // 名词短语不是祈使句：句中的「构建项目」只是对象指称
+    expect(classifyIntent("不要改动左侧「新建项目」里的当前构建项目").action).not.toBe("build");
+  });
+});
+
+describe("真实构建指令仍正常命中", () => {
+  it("祈使句『重新编译一下』= build", () => {
+    expect(classifyIntent("帮我重新编译一下当前项目").action).toBe("build");
+  });
+
+  it("祈使句『编译这个项目』= build", () => {
+    expect(classifyIntent("编译这个项目").action).toBe("build");
+  });
+
+  it("『打包发布上线』= build", () => {
+    expect(classifyIntent("现在打包发布上线").action).toBe("build");
+  });
+});

@@ -21,6 +21,8 @@
 //   上游 routeSkill 拿它的「needsClarify + 建议问句」提前决定要不要弹 Grill-Me；
 //   下游 classifyUserIntent 仍是完整规则版（覆盖更多长文/路径场景），两者不互斥。
 
+import { stripTargetBlock } from "./targetBlock";
+
 export type IntentAction =
   | "create"
   | "modify"
@@ -93,7 +95,9 @@ const CONSULT_RE =
 /** 否定指令：不要做/别写 → 不是创建任务 */
 const NEGATED_ACTION =
   /(不要|不用|别|无需|不需要|先不|暂时不|停止)\s*(再)?\s*(做|写|生成|实现|开发|制作|搭建|加|改|修复|弄|打包|编译)/;
-const POSITIVE_SWITCH = /(改用|改为|改成|换成|换做|改做|而是要|要改|新的目标是)/;
+// 「要改」前面不能是「不」：否则「不要改动」会被当成正向切换，
+// 否定保护失效后，句尾的「构建项目」会把整句误判成 BUILD。
+const POSITIVE_SWITCH = /(改用|改为|改成|换成|换做|改做|而是要|(?<!不)要改|新的目标是)/;
 
 // ---------- 排除信号（命中即压低置信度） ----------
 
@@ -132,7 +136,9 @@ function hitAll(re: RegExp, text: string): string[] {
  *   ⑪ 兜底 → chat（55，needsClarify）
  */
 export function classifyIntent(text: string, brain?: BrainActionHint | null): IntentClassifyResult {
-  return mergeBrainAction(classifyIntentRules(text), brain);
+  // 平台附加的「本次操作目标」只是作用对象声明，不是需求：先剥掉再分类。
+  // 否则其护栏文案「不要改动…当前构建项目」会被误判成 BUILD（张冠李戴根因）。
+  return mergeBrainAction(classifyIntentRules(stripTargetBlock(String(text || ""))), brain);
 }
 
 /**
@@ -234,7 +240,7 @@ export function mergeBrainAction(
   }
 }
 
-function classifyIntentRules(text: string): IntentClassifyResult {
+export function classifyIntentRules(text: string): IntentClassifyResult {
   const raw = String(text || "");
   const t = raw.trim();
   const exclusions: string[] = [];
@@ -400,7 +406,8 @@ function classifyIntentRules(text: string): IntentClassifyResult {
     /^(帮我|请|麻烦|把|将|现在|先|直接|重新|再|给我|需要|我要|我想)?\s*(编译|构建|打包|发布|部署|上线|重新打|再打)/.test(
       t,
     ) ||
-    /(编译|构建|打包|发布|部署|上线)(一下|下|吧|它|这个|项目|版本|exe|程序)/i.test(t) ||
+    // 名词短语「当前构建项目 / 已有构建项目 / 现有构建项目」不是祈使句，不能当 BUILD 指令
+    /(?<!当前)(?<!已有)(?<!现有)(编译|构建|打包|发布|部署|上线)(一下|下|吧|它|这个|项目|版本|exe|程序)/i.test(t) ||
     /(把|将).{0,8}(上线|发布|部署|打包|编译)/.test(t) ||
     /^(?:please\s+|now\s+|let'?s\s+|go\s+ahead\s+and\s+)?(?:re-?)?(?:compile|build|package|deploy|publish|ship|release)\b/i.test(
       t,

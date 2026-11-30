@@ -52,6 +52,7 @@ import {
 import { useTaskQueueStore } from "./taskQueue";
 import { planStructuredTaskAssignments, useEmployeeStore } from "./employee";
 import { dirOfPath, extractDevAnalysisTarget } from "./devmodePure";
+import { stripTargetBlock, targetBlockOf } from "../utils/targetBlock";
 
 const TASK_RUN_BLACKBOARD_KEY = "__taskRun";
 
@@ -741,25 +742,30 @@ export const useOrchestratorStore = defineStore("orchestrator", {
      * 避免远程端在任务刚排入本地流水线时就收到「已完成」。
      */
     async dispatch(prompt: string, wait = false): Promise<boolean> {
-      let text = prompt.trim();
+      const text = prompt.trim();
       if (!text) return false;
+      // 平台附加的「本次操作目标」只声明作用对象，不代表用户意图：
+      // 意图判定 / 闲聊判定 / 需求理解一律用去掉区块后的用户原话；
+      // 执行链路仍保留完整 text，目标目录不会丢。
+      const body = stripTargetBlock(text);
+      const targetBlock = targetBlockOf(text);
       const log = useLogStore();
 
       // 断点续跑口令：先于一切意图判定（否则「继续上次任务」会被当闲聊）。
-      if (this.isResumeCommand(text)) return await this.resumeTask();
+      if (this.isResumeCommand(body)) return await this.resumeTask();
 
       // ⓪ 代码图谱 MCP 需求：**平台自己装、自己跑**，绝不进"写盘 + 编译"流水线，
       //    也绝不交给网页 AI（它没有本地权限，实测只会回"请在终端执行 codegraph status"）。
-      if (MCP_INTENT_RE.test(text)) return await this.runMcpIntent(text);
+      if (MCP_INTENT_RE.test(body)) return await this.runMcpIntent(body);
 
       log.push("ORCHESTRATOR", "👑 总控接管：正在为您拆解任务...", "info");
       // #22 统一优先级表：intent 是硬闸门，先判 intent 再决定要不要继续往下走。
-      this.intent = classifyUserIntent(text);
+      this.intent = classifyUserIntent(body);
       log.push("ORCHESTRATOR", `👑 意图判定：${INTENT_LABEL[this.intent]}`, "info");
 
       // 新领域闸门（B 方案）：Builder 暂不开放，Rust / Go / Java 等一律明确拒绝，
       // 绝不悄悄改写成 C++ 后假装完成任务。闲聊/技术咨询不拦，只拦真实生成意图。
-      const unsupported = detectUnsupportedLanguage(text);
+      const unsupported = detectUnsupportedLanguage(body);
       if (this.intent !== "CHAT" && unsupported) {
         log.push(
           "ORCHESTRATOR",
@@ -772,9 +778,12 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       }
 
       // ✨ 自动提示词优化：创建类简短需求自动取社区模板补专业规格（失败静默回退原话）
-      text = await this.autoEnhancePrompt(text);
-
-      this.lastPrompt = text;
+      // 只改写用户原话；平台目标区块原样拼回，避免被增强结果吞掉。
+      {
+        const enhanced = await this.autoEnhancePrompt(body);
+        this.lastPrompt = targetBlock ? `${enhanced}\n\n${targetBlock}` : enhanced;
+      }
+      const effectiveText = this.lastPrompt;
       this.running = true;
       this.degraded = false;
       this.lastDecision = "";
@@ -786,7 +795,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       // L7 检查点：非闲聊轮次先建/更新任务状态（含目标版本 diff），再进入执行流水线。
       // 开发者模式下即使意图被判成 CHAT，也会真实生成，必须建检查点。
-      if (this.intent !== "CHAT" || devEnabled) await this.syncCheckpoint(text);
+      if (this.intent !== "CHAT" || devEnabled) await this.syncCheckpoint(effectiveText);
       // L7 Eval 自动化：考卷/版本变更时后台补跑一次样卷，结果回流调度（不阻塞本轮）
       void maybeAutoEval(log);
 
@@ -796,7 +805,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         const requirement = useRequirementStore();
         requirement.intentTasks = [];
         try {
-          await requirement.resolveIntent?.(text);
+          await requirement.resolveIntent?.(body);
         } catch (e) {
           log.push("ORCHESTRATOR", `👑 多步骤意图解析不可用，保留原单步工具链：${errMsg(e)}`, "warn");
         }
@@ -807,14 +816,14 @@ export const useOrchestratorStore = defineStore("orchestrator", {
             `👑 已接收 ${drafts.length} 个真实结构化步骤：串行执行、紧凑交棒、逐步独立验收`,
             "info",
           );
-          const pending = this.startStructuredRun(drafts, text);
+          const pending = this.startStructuredRun(drafts, effectiveText);
           if (wait) return await pending;
           void pending;
           this.running = false;
           return true;
         }
         log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
-        const pending = useDevmodeStore().generateWithTools(text);
+        const pending = useDevmodeStore().generateWithTools(effectiveText);
         if (wait) {
           // 远程任务：等真实闭环结束再回填，绝不提前报完成
           let ok = false;
@@ -833,16 +842,16 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       }
 
       // #P0：闲聊/提问/确认 一律不进派发——硬闸门，优先级高于一切 taskKind / Plan v1。
-      if (isPureChatTurn(text)) {
+      if (isPureChatTurn(body)) {
         log.push("ORCHESTRATOR", "💬 判定为闲聊 / 讨论：不建项目、不编译，只回复对话", "info");
         this.phase = "generating";
-        await this.replyChat(text);
+        await this.replyChat(body);
         this.running = false;
         return true;
       }
 
       // 只有 intent 明确是 CREATE/MODIFY/BUILD/ANALYZE 时才判 taskKind（chat 根本不需要）
-      this.taskKind = classifyTask(text);
+      this.taskKind = classifyTask(body);
       log.push(
         "ORCHESTRATOR",
         `👑 任务类型判定：${KIND_LABEL[this.taskKind]}（最高优先级由总控掌握）`,
@@ -851,7 +860,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       // 派发 requirement：能力探测 + 三态决策（Qt / OpenCV / FFmpeg 等）
       try {
-        await useRequirementStore().analyze(text);
+        await useRequirementStore().analyze(body);
       } catch {
         // 探测失败不阻断：routeAndSend 内部还会再分析一次
       }
@@ -909,7 +918,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       const { useAgentStore } = await import("./agent");
       const agent = useAgentStore();
       agent.transientRetries = 0; // 新需求：瞬态重试预算重置
-      const ok = await agent.routeAndSend(text);
+      const ok = await agent.routeAndSend(effectiveText);
       this.running = false;
       if (!ok) {
         // 执行智能体已安排瞬态自愈重试（phase=waiting）时，绝不能把总控标成「已中止」，

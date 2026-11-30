@@ -52,6 +52,7 @@ import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
 import { NAMED_ALIAS } from "../utils/intentContract";
+import { stripTargetBlock } from "../utils/targetBlock";
 import type { BrainActionHint } from "../utils/intentClassifier";
 import {
   designIntelligenceBlock,
@@ -74,7 +75,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, isTargetedSourceAnalysis, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, REASON_MARK } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, REASON_MARK } from "./devmodePure";
 
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
@@ -1487,7 +1488,7 @@ export const useDevmodeStore = defineStore("devmode", {
     },
 
     /** 已有项目的显式构建：直接走磁盘前置校验，不要求本轮必须先 write_file。 */
-    async buildExisting(requirement: string): Promise<boolean> {
+    async buildExisting(requirement: string, rootOverride?: string): Promise<boolean> {
       const req = requirement.trim();
       if (!req || this.busy) return false;
       const project = useProjectStore();
@@ -1507,7 +1508,8 @@ export const useDevmodeStore = defineStore("devmode", {
         // 铁律：有 htmlPath 时**必须以该 HTML 所在目录为根**。否则会把别人项目
         // 根目录拿来用，产物名跟着旧项目标题走，直接把上一个项目的 exe 覆盖掉。
         const htmlPath = extractLocalHtmlPath(req);
-        const root = htmlPath ? dirOfPath(htmlPath) : project.root;
+        // 显式「构建这个目录」时，目标目录优先于左侧当前构建项目。
+        const root = htmlPath ? dirOfPath(htmlPath) : (rootOverride?.trim() || project.root);
         if (!root) {
           this.log("err", "请先选择已有项目目录（或直接给出 .html 文件的绝对路径），再执行编译或打包");
           this.rememberTurn(req, "构建未执行：尚未选择项目目录");
@@ -1954,17 +1956,34 @@ export const useDevmodeStore = defineStore("devmode", {
      * 分析类请求走 analyzeWithTools，任何失败都明确停止，绝不回退纯文本。
      */
     async generateWithTools(requirement: string): Promise<boolean> {
-      const req = requirement.trim();
+      let req = requirement.trim();
       if (!req) return false;
+      // 平台附加的「本次操作目标」不是用户需求：意图判定 / 闲聊判定 / 需求理解用 body，
+      // 执行链路保留完整 req（目标目录不丢）。否则护栏里的「当前构建项目」会把
+      // 「理解项目并生成大屏」误判成 BUILD，直接编译上一轮旧产物。
+      const body = stripTargetBlock(req);
+      const target = extractDevAnalysisTarget(req);
+      const hasTarget = !!target;
+      const wantsAnalysis =
+        hasTarget &&
+        /(分析|理解|总结|梳理|研究|评估|检查|审查|诊断|解读|看看|看一下|了解|摸清|盘点|走查|摸底)/.test(
+          body,
+        );
+      const wantsDeliverable =
+        /(生成|写|做|实现|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/.test(body);
+      // 纯分析（目标只读）与「先分析、再生成」必须分开：
+      // 前者走只读工具闭环；后者读目标源码后另开项目生成，绝不动目标目录。
+      const targetedAnalysis = wantsAnalysis && !wantsDeliverable;
+      const targetedRead = wantsAnalysis;
       // 【封杀越权补丁】删除/移动文件意图：绝不能被 CHAT 短路成只回话，也不能在工具闭环失败后
       // 回退纯 API 流水线写代码顶替。必须在函数入口就识别，强制走 delete_entry / move_file 闭环。
       const destructiveFileIntent =
         /(删除|删掉|删了|删去|移除|清空|清理掉|delete|remove file|rm\s+|移动|搬移|搬运|改名|重命名|剪切|移走|挪走)[^\n]{0,60}(文件|目录|文件夹|file|folder|dir|路径|\.\w+)/i.test(
-          req,
+          body,
         );
       // 需求级强制语言：大屏/看板天生 web 载体 → 写进 skills.forcedLang（store 单实例，跨模块可靠）。
       // 2026-11-24 真机：CREATE→角色化编排走的就是这条路，曾被判 cpp + 「os」角色，产物是 GDI exe
-      useSkillsStore().forcedLang = isDashboardRequirement(req) ? "html" : "";
+      useSkillsStore().forcedLang = isDashboardRequirement(body) ? "html" : "";
       // 忙时不再静默丢弃：收进队列，等当前任务结束后串行执行
       if (this.busy) {
         const q = useTaskQueueStore();
@@ -1980,7 +1999,7 @@ export const useDevmodeStore = defineStore("devmode", {
       if (useSkillsStore().current === "book_to_skill") return this.knowledge(req);
       // 上次失败上下文：用户明确问「上次为什么失败 / 接着修」时，注入持久化失败记录。
       // 以前这类问题主脑拿不到失败原因，只能猜或答非所问。
-      const failureBlock = WANTS_LAST_FAILURE_RE.test(req)
+      const failureBlock = WANTS_LAST_FAILURE_RE.test(body)
         ? useTaskQueueStore().failureContextBlock()
         : null;
       // ⓪ 代码图谱 MCP 需求：由平台自己接入内置 MCP 并跑 status/context，不进写盘编译。
@@ -1990,20 +2009,19 @@ export const useDevmodeStore = defineStore("devmode", {
       //    放在代码流水线判定之前：代码图谱不该触发自动建目录/清理源码。
       {
         const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
-        if (MCP_INTENT_RE.test(req)) {
+        if (MCP_INTENT_RE.test(body)) {
           this.log("sys", "🧩 命中代码图谱需求：改由平台自己的 MCP 预设在本地执行（不进入工具循环）");
-          await useOrchestratorStore().runMcpIntent(req);
+          await useOrchestratorStore().runMcpIntent(body);
           return true;
         }
       }
-      const targetedAnalysis = isTargetedSourceAnalysis(req);
-      const execMode = classifyExecutionMode(req);
+      const execMode = classifyExecutionMode(body);
       // 明确附加了项目目录/文件且要求分析：路径只是读取目标，不是「操作桌面」指令。
       // 必须直走源码分析通道，绝不能打开资源管理器、截图或点击窗口。
-      if (execMode === "desktop" && !targetedAnalysis) return this.operate(req);
+      if (execMode === "desktop" && !targetedRead) return this.operate(req);
       // 效率工具类诉求：不写代码，但要真实调用 everything_search / upscale_image /
       // tailscale_status 等工具。不能被 CHAT 短路成只回话。
-      const utility = !WANTS_CODE_RE.test(req) && UTILITY_INTENT_RE.test(req);
+      const utility = !WANTS_CODE_RE.test(body) && UTILITY_INTENT_RE.test(body);
       if (utility) await useSkillsStore().preload("windows_toolbox");
       // 【副脑前置理解】开发者模式也不能只靠正则猜词：先问副脑「用户要我执行什么动作」。
       // 副脑判 chat/question（能力问询/元问题/追问）且够自信时，即便正则因「写看板/优化」等
@@ -2012,7 +2030,7 @@ export const useDevmodeStore = defineStore("devmode", {
       let brainHint: BrainActionHint | null = null;
       try {
         const probed = await Promise.race([
-          api.routeIntent(req),
+          api.routeIntent(body),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
         ]);
         if (probed && typeof probed === "object" && "ok" in probed && (probed.action || probed.intent_type)) {
@@ -2028,25 +2046,28 @@ export const useDevmodeStore = defineStore("devmode", {
       }
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
-      if (!utility && !targetedAnalysis && isPureChatTurn(req, brainHint)) {
-        await this.chatOnly(req, failureBlock ?? undefined);
+      if (!utility && !targetedRead && isPureChatTurn(body, brainHint)) {
+        await this.chatOnly(body, failureBlock ?? undefined);
         return true;
       }
-      const intent = utility || destructiveFileIntent ? "CREATE" : classifyUserIntent(req, brainHint);
-      if (!utility && !targetedAnalysis && intent === "CHAT") {
-        await this.chatOnly(req, failureBlock ?? undefined);
+      const intent = utility || destructiveFileIntent ? "CREATE" : classifyUserIntent(body, brainHint);
+      if (!utility && !targetedRead && intent === "CHAT") {
+        await this.chatOnly(body, failureBlock ?? undefined);
         return true;
       }
       if (targetedAnalysis || intent === "ANALYZE") {
         return this.analyzeWithTools(req, failureBlock ?? undefined);
       }
-      if (intent === "BUILD") return this.buildExisting(req);
+      if (intent === "BUILD") {
+        // 显式构建：目标目录优先于左侧当前项目，避免「构建这个目录」却编译了旧项目。
+        return this.buildExisting(req, target?.kind === "dir" ? target.path : undefined);
+      }
 
       // 产物名跟随需求（CREATE / MODIFY 路径）：需求点名「编译出 snake.exe」→
       // product=snake（物理名）+ productTitle=贪吃蛇（列表展示名），两者配对。
       // 落点放在 busy/lines 重置之后（见下），否则这条日志会被随后的清屏吞掉。
-      const wantedNow = extractWantedProduct(req);
-      const wantedCn = extractWantedCnTitle(req);
+      const wantedNow = extractWantedProduct(body);
+      const wantedCn = extractWantedCnTitle(body);
 
       const modifying = intent === "MODIFY";
 
@@ -2077,7 +2098,7 @@ export const useDevmodeStore = defineStore("devmode", {
         // 安装目录/空目录当场阻断。2026-11-24 真机：项目根=安装目录 D:\WebToExeLhm，
         // 「分析平台项目并生成大屏」扫到的是程序文件而非源码工程，整链断掉。
         // CREATE 主路径没有 analyze 分支的体检，必须在这里补一道。
-        if (isAnalyzeIntent(req) && project.root) {
+        if (isAnalyzeIntent(body) && !hasTarget && project.root) {
           const rootProbe = await project.probe();
           if (rootProbe && (rootProbe.looksLikeInstallDir || rootProbe.sourceFiles === 0)) {
             this.log(
@@ -2088,22 +2109,68 @@ export const useDevmodeStore = defineStore("devmode", {
             return false;
           }
         }
-        // 需求理解：与 generate 一致（探测 + 能力契约），再拼工具闭环提示
+        // 需求理解：与 generate 一致（探测 + 能力契约），再拼工具闭环提示。
+        // 只分析用户原话，平台附加的目标区块不参与理解。
         const requirement = useRequirementStore();
-        await requirement.analyze(req, skills.language);
+        await requirement.analyze(body, skills.language);
 
-        // 新建可自动建目录；修改必须锚定已有项目，且绝不清理现有源码。
-        if (!project.root) {
-          if (modifying) {
-            this.log("err", "修改任务需要先选择已有项目目录");
+        // 本次操作目标：只读读取目标源码，作为本轮生成的上下文。
+        // 目标目录绝不作为项目根（prepareProjectSrc 会清理“其它语言源码”，
+        // 若把平台仓库当根会把 TS/Rust 源码搬走），产物一律另开独立项目。
+        let targetCtx = "";
+        if (hasTarget) {
+          const analysisRoot = target.kind === "dir" ? target.path : dirOfPath(target.path);
+          const probe =
+            target.kind === "file"
+              ? null
+              : await api.probeProjectRoot(analysisRoot).catch(() => null);
+          if (probe && (probe.looksLikeInstallDir || probe.sourceFiles === 0)) {
+            this.log(
+              "warn",
+              `[CTX] 本次操作目标体检未通过：${probe.reason}（扫到 ${probe.sourceFiles} 个源码文件，顶层 ${probe.topEntries} 项）。请选择真实项目源码目录后重试。`,
+            );
+            this.busy = false;
             return false;
           }
-          const ok = await project.ensureAuto(req);
+          targetCtx =
+            target.kind === "file"
+              ? await buildLocalFileContext(target.path)
+              : await buildLocalProjectContext(analysisRoot);
+          if (targetCtx) {
+            this.log(
+              "sys",
+              `[CTX] 已直接读取本次操作目标（${analysisRoot}），只读注入本轮 Prompt，不修改目标目录`,
+            );
+          } else {
+            this.log("warn", `[CTX] 本次操作目标源码为空：${analysisRoot}`);
+          }
+        }
+
+        // 新建可自动建目录；修改必须锚定已有项目，且绝不清理现有源码。
+        if (hasTarget && !modifying) {
+          // 目标只读 + 另开项目：ensureAuto 若拿到含目标路径的 req，会按
+          // extractExplicitDir 把当前项目切到目标目录，随后 prepareProjectSrc 会清理目标源码。
+          // 这里只传用户原话（不含目标区块），确保新建的是独立产物项目。
+          const ok = await project.ensureAuto(body, true);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
           }
-        } else if (!modifying && project.autoCreated && build.stage === "done") {          const ok = await project.ensureAuto(req, true);
+          this.log(
+            "sys",
+            `[CTX] 本次操作目标只读（${target?.path}）；产物生成到独立项目：${project.root}`,
+          );
+        } else if (!project.root) {
+          if (modifying) {
+            this.log("err", "修改任务需要先选择已有项目目录");
+            return false;
+          }
+          const ok = await project.ensureAuto(body);
+          if (!ok) {
+            this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
+            return false;
+          }
+        } else if (!modifying && project.autoCreated && build.stage === "done") {          const ok = await project.ensureAuto(body, true);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
@@ -2163,7 +2230,7 @@ export const useDevmodeStore = defineStore("devmode", {
         // 【自主提示词优化】宽泛需求（如「给我写个打地鼠游戏」）在进入 write_file 之前，
         // 自动取 prompts.chat 社区高分模板，静默融合成【专业设计规范】——用户无需懂 Prompt。
         const promptSpec =
-          !modifying && isVagueRequirement(req) ? await this.fetchPromptSpec(req) : null;
+          !modifying && isVagueRequirement(body) ? await this.fetchPromptSpec(body) : null;
         if (promptSpec) {
           this.log(
             "sys",
@@ -2173,13 +2240,21 @@ export const useDevmodeStore = defineStore("devmode", {
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
         // 复杂任务拆解：显式枚举的需求先拆成可逐步关闭的子任务，播种成 Plan v1，
         // 再由计划门禁保证「每一步都收口」而不是一口气堆完就 finish。
-        const subtasks = decomposeRequirement(req);
+        const subtasks = decomposeRequirement(body);
         const planSeed = subtasks.length >= 2 ? initialPlan(null, subtasks) : undefined;
         if (planSeed) {
           this.log(
             "sys",
             `[PLAN] 复杂需求已拆解为 ${subtasks.length} 步：${subtasks.map((s, i) => `${i + 1}. ${s}`).join("；")}`,
           );
+        }
+        // 目标源码上下文进 Prompt（只读）。放在拆解之后，避免把目录结构当成任务步骤。
+        if (hasTarget) {
+          req = `${body}\n\n【本次操作目标（只读，平台已读取源码；禁止写入该目录）】\n- ${
+            target?.kind === "dir" ? "项目目录" : "文件"
+          }：${target?.path}\n\n【目标源码上下文】\n${
+            targetCtx || "（未读取到源码，请仅按用户需求完成交付物）"
+          }`;
         }
         // 项目记忆：把本项目的既有事实（技术栈 / 入口 / 上次成果）注入系统提示，
         // 换项目自动隔离，避免把 A 项目的约定套到 B 项目上。
