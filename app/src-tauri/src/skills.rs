@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 28] = [
+const BUILTIN_SKILLS: [&str; 31] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -182,6 +182,10 @@ const BUILTIN_SKILLS: [&str; 28] = [
     "word_maker",
     "excel_toolbox",
     "pdf_merge",
+    // V9.3 设计工作技能：CDR 排版（Python COM）/ Illustrator 矢量（COM）/ Photoshop 图像（JSX）
+    "cdr_design",
+    "ai_design",
+    "ps_design",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -2069,9 +2073,162 @@ description: 从零自研一个产品级应用——需求→技术选型→架�
 - 按用户指定技术栈输出完整代码块；未指定时用平台默认（纯前端 H5 或 C++）。
 "#;
 
+// V9.3 设计工作技能：CorelDRAW 排版（Python pywin32 直控；PowerShell COM 在 CDR 上有 SaveAs 绑定坑，实测不能用）
+const CDR_DESIGN_MD: &str = r#"---
+name: cdr_design
+description: 直接控制本机 CorelDRAW 排版——模板换内容、从零建版、批量改文字图注、导入图片、导出预览图。用户要求「CDR 排版 / CorelDRAW / 改 .cdr 内容 / 照着参考图复刻 / 海报换期」时使用。触发词：CDR、CorelDRAW、cdr 模板、.cdr 文件、宣传栏、海报排版。
+---
+
+# 技能：CorelDRAW 排版（cdr_design）
+
+通用操作（打开软件/点菜单/导出）用 desktop_* 工具；精细排版（精确改文字/放形状/导入图/导出预览）用本技能的 Python（pywin32）COM。
+
+## 前置检查
+- 本机已装 CorelDRAW（COM ProgID `CorelDRAW.Application`，实测版本 27.0）。
+- `python -c "import win32com.client"`：缺则 `pip install pywin32`。
+- **必须用 Python pywin32，不能用 PowerShell**：CorelDRAW 的 COM 在 PowerShell 的 IDispatch 绑定下 SaveAs 报「string→string 转换错」，Python 早绑定正常。
+
+## 执行方式
+写一个 Python 脚本（.py），用 `win32com.client.gencache.EnsureDispatch`（早绑定）驱动 CorelDRAW，跑完必须 Quit 释放进程。
+
+## Python 代码范式（实测可用）
+```python
+import win32com.client as w
+app = w.gencache.EnsureDispatch("CorelDRAW.Application")  # 早绑定；晚绑定读不到 Font/Size
+app.Visible = False
+doc = app.CreateDocument()              # 新建；打开已有用 app.OpenDocument("模板.cdr")
+page = doc.Pages.Item(1)                # 第 1 页；几何量是文档单位(英寸)，原点左下
+layer = page.ActiveLayer
+t = layer.CreateArtisticText(50, 50, "标题文字")   # 加美术字(x, y, 文字)
+# 遍历改文字：Type 6 = 文本，段落结尾必须带 \r
+for i in range(1, page.Shapes.Count + 1):
+    s = page.Shapes.Item(i)
+    if int(s.Type) == 6:
+        s.Text.Story.Paragraphs.Item(1).Text = "新文字\r"
+layer.Import("图.png", 0, None)         # 导入位图(Filter=0，Options 必须 None)
+doc.SaveAs(r"C:\输出\成品.cdr")          # 保存；已存在路径会静默跳过，先删目标
+doc.Close(); app.Quit()
+```
+
+## 命令路由表（按用户诉求）
+| 诉求 | 做法 |
+|---|---|
+| 新建文档 | `app.CreateDocument()` |
+| 打开模板 | `app.OpenDocument("模板.cdr")` |
+| 加美术字 | `layer.CreateArtisticText(x, y, "文字")` |
+| 改文字 | `shape.Text.Story.Paragraphs.Item(k).Text = "...\r"` |
+| 导入图片 | `layer.Import("图.png", 0, None)` |
+| 保存 | `doc.SaveAs("路径.cdr")`（先删已存在目标） |
+| 导出预览图 | `doc.Export(out, 802, 2, opts, None)`（802=PNG，2=选区） |
+| 关闭 | `doc.Close(); app.Quit()` |
+
+## 硬性约束
+1. 必须用 Python pywin32 早绑定（`gencache.EnsureDispatch`），不用 PowerShell、不用晚绑定 Dispatch。
+2. 完成后必须 `Quit()` 释放进程，不留僵尸 CorelDRW.exe。
+3. 源文件只读：有模板先 Copy 成工作副本，全程只改副本，原件一个字节不动。
+4. SaveAs 到已存在路径会静默跳过（不报错也不覆盖），必须先删目标文件。
+5. 导出预览用 `doc.Export`（ExportBitmap / PublishToPDF 不可用，实测死路）。
+6. 完成报输出绝对路径与页数。
+"#;
+
+// V9.3 设计工作技能：Illustrator 矢量设计（PowerShell COM 直控，实测可用）
+const AI_DESIGN_MD: &str = r#"---
+name: ai_design
+description: 直接控制本机 Adobe Illustrator 做矢量设计——新建画板、加文字/图形、批量生成、导出 AI/PDF。用户要求「AI 矢量 / Illustrator / 做 logo / 矢量海报 / 画矢量图」时使用。触发词：Illustrator、AI 矢量、ai、矢量图、logo。
+---
+
+# 技能：Illustrator 矢量设计（ai_design）
+
+通用操作（打开软件/点菜单）用 desktop_* 工具；精细矢量设计用本技能的 PowerShell COM（COM ProgID `Illustrator.Application`，实测版本 30.0.0）。
+
+## 前置检查
+- 本机已装 Illustrator（COM ProgID `Illustrator.Application` 已实测可用）。
+
+## 执行方式
+写一个 PowerShell 脚本（.ps1），用 COM 驱动 Illustrator，跑完必须 Quit 释放进程。
+
+## PowerShell 代码范式（实测可用）
+```powershell
+$ai = New-Object -ComObject Illustrator.Application
+$ai.Visible = $false
+$doc = $ai.Documents.Add()          # 新建文档（默认一个画板）
+$tf = $doc.TextFrames.Add()         # 加文字框
+$tf.Contents = "标题文字"
+$tf.Top = 100; $tf.Left = 100       # 位置（单位：点）
+$doc.SaveAs("C:\输出\成品.ai")       # 保存 AI 源文件
+$doc.Close(2)                        # 关闭（2 = 不保存修改）
+$ai.Quit()
+```
+
+## 命令路由表（按用户诉求）
+| 诉求 | 做法 |
+|---|---|
+| 新建文档 | `$doc = $ai.Documents.Add()` |
+| 加文字 | `$tf = $doc.TextFrames.Add(); $tf.Contents = "..."` |
+| 定位文字 | `$tf.Top = 100; $tf.Left = 100` |
+| 保存 AI | `$doc.SaveAs("路径.ai")` |
+| 关闭 | `$doc.Close(2); $ai.Quit()` |
+
+## 硬性约束
+1. COM 后台自动化设 `Visible = $false`，完成后必须 `Quit()` 释放进程。
+2. 中文路径用绝对路径，UTF-8 无乱码。
+3. 修改已有文件前先复制备份（COM 修改不可回滚）。
+4. 精细图形（路径/钢笔/复杂形状）的 COM 对象模型较复杂，简单排版用上面范式；复杂矢量图建议先生成 SVG 再导入。
+5. 完成报输出绝对路径。
+"#;
+
+// V9.3 设计工作技能：Photoshop 图像处理（JSX 脚本；PS 的 COM 只能开/关文件、跑动作，精细操作用 JSX）
+const PS_DESIGN_MD: &str = r#"---
+name: ps_design
+description: 直接控制本机 Adobe Photoshop 做图像处理——批量缩放/导出、图层操作、格式转换。用户要求「PS / Photoshop / 修图 / 批量改图 / 分层导出」时使用。触发词：PS、Photoshop、修图、批处理、分层、psd、批量导出。
+---
+
+# 技能：Photoshop 图像处理（ps_design）
+
+Photoshop 的 COM 接口很弱（只能开/关文件、跑预录动作），精细图层/像素操作用 **JSX 脚本**（PS 自带「文件→脚本」执行，零下载零依赖）。通用操作（打开软件/点菜单）用 desktop_* 工具，精细处理用 JSX。
+
+## 前置检查
+- 本机已装 Photoshop（`C:\Program Files\Adobe\Adobe Photoshop 2026`）。
+
+## 执行方式
+写一个 .jsx 脚本，通过 PS 的脚本引擎执行（PS COM 的 DoJavaScript 方法，或 desktop_* 打开 PS 后「文件→脚本→浏览」）。
+
+## JSX 代码范式
+```javascript
+// 批量缩放并导出 JPEG（JSX 是 ECMAScript 3，禁用 let/const/箭头函数/模板字符串）
+var src = Folder.selectDialog("选源文件夹");
+var dst = Folder.selectDialog("选目标文件夹");
+var files = src.getFiles(/\.(jpg|jpeg|png|tif)$/i);
+for (var i = 0; i < files.length; i++) {
+    var doc = app.open(files[i]);
+    doc.resizeImage(1200, null, null, ResampleMethod.BICUBIC);  // 宽 1200，等比
+    var out = new File(dst + "/" + doc.name.replace(/\.[^.]+$/, "") + ".jpg");
+    var opt = new JPEGSaveOptions(); opt.quality = 8;
+    doc.saveAs(out, opt, true);
+    doc.close(SaveOptions.DONOTSAVECHANGES);
+}
+alert("完成 " + files.length + " 张");
+```
+
+## 命令路由表（按用户诉求）
+| 诉求 | 做法 |
+|---|---|
+| 批量缩放 | `doc.resizeImage(w, h, null, ResampleMethod.BICUBIC)` |
+| 导出 JPEG | `doc.saveAs(f, new JPEGSaveOptions(), true)` |
+| 导出 PNG | `doc.saveAs(f, new PNGSaveOptions(), true)` |
+| 关闭文档 | `doc.close(SaveOptions.DONOTSAVECHANGES)` |
+| 遍历图层 | `doc.layers` |
+
+## 硬性约束
+1. JSX 是 ECMAScript 3，禁用 let/const/箭头函数/模板字符串（会直接报语法错）。
+2. 处理前复制原图备份，批处理不可回滚。
+3. 大图批处理注意内存；PS 卡死时用 desktop_* 关进程。
+4. 完成报输出绝对路径与处理数量。
+"#;
+
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 19;
+const BUILTIN_SKILL_VERSION: u32 = 20;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -2134,6 +2291,10 @@ pub fn ensure_default_skills() {
         ("word_maker.md", WORD_MAKER_MD),
         ("excel_toolbox.md", EXCEL_TOOLBOX_MD),
         ("pdf_merge.md", PDF_MERGE_MD),
+        // V9.3 设计工作技能：CDR / Illustrator / Photoshop
+        ("cdr_design.md", CDR_DESIGN_MD),
+        ("ai_design.md", AI_DESIGN_MD),
+        ("ps_design.md", PS_DESIGN_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
