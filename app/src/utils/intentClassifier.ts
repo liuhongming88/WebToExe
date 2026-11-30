@@ -40,6 +40,12 @@ export interface BrainActionHint {
   /** 动作对象（文件路径/文件名/元素/产品名），无则空 */
   target?: string;
   confidence: number;
+  /**
+   * 判定来源：brain=真实副脑模型；free-pool=免费池模型；web-ai=网页 AI 兜底模型；
+   * local=本地关键词降级（≠模型，只是关键词，不能当语义权威）。
+   * 平台大脑「用模型判意图」的关键：只有真实模型命中才可压过正则高置信。
+   */
+  source?: "brain" | "free-pool" | "web-ai" | "local" | "";
 }
 
 export interface IntentClassifyResult {
@@ -174,21 +180,26 @@ export function mergeBrainAction(
   brain?: BrainActionHint | null,
 ): IntentClassifyResult {
   if (!brain || !Number.isFinite(brain.confidence)) return base;
+  // 只有真实模型命中（副脑 / 免费池 / 网页 AI）才算「用模型判意图」；
+  // source=local 是 Rust 端断网时退的本地关键词，本质仍是正则，不能当语义权威。
+  const realModel =
+    brain.source === "brain" ||
+    brain.source === "free-pool" ||
+    brain.source === "web-ai";
   // 核心：副脑给出有效动作语义且够自信（≥55）→ 直接采用副脑动作，正则退为兜底。
   // 这是「懂用户意图」的关键——副脑理解了要做什么动作，就不再靠正则猜词。
   const brainAction = normalizeBrainAction(brain.action);
   if (brainAction && brain.confidence >= 55) {
     // 防回归：正则已是高置信硬信号（≥90，如「写个计算器」动词+对象）且副脑结论不同 →
-    // 不信副脑（弱模型误判不能覆盖用户明确指令）；其余情况副脑动作直采。
+    // 只有两种例外可压过正则：① 副脑判闲聊/问询（正则 90 是误判，副脑才懂）；
+    // ② 副脑是【真实模型】且够自信（≥70）——模型语义是权威，正则只是猜词，
+    //    「平台比模型傻」的病根就在这层高置信硬挡，必须让模型说了算。
     const settled =
       base.action === "create" || base.action === "modify" || base.action === "build";
     if (settled && base.confidence >= 90 && brainAction !== base.action) {
-      // 例外：副脑判 chat/question（闲聊/问询）且够自信（≥70）→ 仍信副脑。
-      // 「写数据看板还会用错工具不？」正则因「写+看板」双命中判 create(90)，
-      // 但真实意图是反问/元问题，只有副脑能懂——此时正则的 90 是误判，不能挡副脑。
       const brainAsks =
         brainAction === "chat" || brainAction === "question" || brainAction === "lookup";
-      if (brainAsks && brain.confidence >= 70) {
+      if ((brainAsks && brain.confidence >= 70) || (realModel && brain.confidence >= 70)) {
         return {
           ...base,
           action: brainAction,

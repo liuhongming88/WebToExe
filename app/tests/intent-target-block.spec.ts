@@ -119,3 +119,58 @@ describe("中枢大脑智能化：分析意图与否定/切换消歧", () => {
     expect(r.action).not.toBe("build");
   });
 });
+
+describe("中枢大脑用模型判意图：模型副脑语义压过正则高置信", () => {
+  it("真实模型判 analyze → 覆盖正则 create(90)（正则只是猜词，模型才懂）", () => {
+    const r = classifyIntent("理解这个项目，总结后，生成一个数据大屏看板", {
+      intent_type: "analyze",
+      action: "analyze",
+      target: "E:\\WebToExe 工业级多智能体工作台",
+      confidence: 85,
+      source: "brain",
+    });
+    expect(r.action).toBe("analyze");
+  });
+
+  it("真实模型判 chat → 覆盖正则 create(90)（元问题/反问只有模型懂）", () => {
+    const r = classifyIntent("写数据看板还会用错工具不？", {
+      intent_type: "chat",
+      action: "chat",
+      confidence: 88,
+      source: "brain",
+    });
+    expect(r.action).toBe("chat");
+  });
+
+  it("本地关键词降级（source=local）不压过正则高置信——正则仍是安全网", () => {
+    // 断网时 Rust 端退本地关键词：它不是模型，只是另一套猜词，不能压过明确指令。
+    // 用「分歧」来测：local 判 modify，正则判 create(90) → 正则必须赢。
+    const r = classifyIntent("写个贪吃蛇游戏", {
+      intent_type: "code",
+      action: "modify",
+      confidence: 90,
+      source: "local",
+    });
+    expect(r.action).toBe("create");
+  });
+
+  it("弱模型（置信<70）不压过正则高置信——避免弱模型误判破坏明确指令", () => {
+    const r = classifyIntent("写个贪吃蛇游戏", {
+      intent_type: "code",
+      action: "chat",
+      confidence: 55,
+      source: "brain",
+    });
+    expect(r.action).toBe("create");
+  });
+
+  it("模型与正则一致时正常采用（构建指令）", () => {
+    const r = classifyIntent("帮我重新编译一下当前项目", {
+      intent_type: "code",
+      action: "build",
+      confidence: 92,
+      source: "brain",
+    });
+    expect(r.action).toBe("build");
+  });
+});

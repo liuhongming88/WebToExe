@@ -2039,6 +2039,8 @@ export const useDevmodeStore = defineStore("devmode", {
             action: probed.action || "",
             target: probed.target || "",
             confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
+            // 真实模型 vs 本地关键词降级：只有真实模型命中才可压过正则高置信
+            source: probed.source ?? "",
           };
         }
       } catch {

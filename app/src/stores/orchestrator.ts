@@ -80,6 +80,22 @@ const INTENT_LABEL: Record<UserIntent, string> = {
   BUILD: "构建（已有项目直接编译）",
 };
 
+/** 模型副脑的 IntentAction → 总控 UserIntent（中枢大脑以模型为准时的映射）。 */
+function intentActionToUserIntent(action?: string): UserIntent | null {
+  switch (action) {
+    case "create": return "CREATE";
+    case "modify": return "MODIFY";
+    case "build": return "BUILD";
+    case "analyze": return "ANALYZE";
+    case "chat":
+    case "question":
+    case "lookup":
+      return "CHAT";
+    default:
+      return null;
+  }
+}
+
 /** 纯聊天回合的系统约束：只对话，绝不输出代码块或触发工具链 */
 const CHAT_TURN_SYSTEM = [
   "【对话】用户这一轮没有要求执行开发任务，正常对话即可。",
@@ -808,6 +824,16 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           await requirement.resolveIntent?.(body);
         } catch (e) {
           log.push("ORCHESTRATOR", `👑 多步骤意图解析不可用，保留原单步工具链：${errMsg(e)}`, "warn");
+        }
+        // 中枢大脑以模型为准：resolveIntent 已用副脑 / 免费池 / 网页 AI 判出 intentAction，
+        // 用它回写 this.intent，让「👑 意图判定」日志与后续闸门都跟模型一致（正则只兜底）。
+        // 否则平台「比模型傻」——正则高置信硬挡模型，正是张冠李戴的病根。
+        const modelIntent = intentActionToUserIntent(requirement.intentAction?.action);
+        if (modelIntent && (requirement.intentAction?.confidence ?? 0) >= 70) {
+          if (this.intent !== modelIntent) {
+            this.intent = modelIntent;
+            log.push("ORCHESTRATOR", `👑 意图判定（模型副脑）：${INTENT_LABEL[this.intent]}`, "info");
+          }
         }
         const drafts = requirement.intentTasks ?? [];
         if (drafts.length >= 2) {
