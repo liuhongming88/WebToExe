@@ -5,6 +5,9 @@ import { createPinia, setActivePinia } from "pinia";
 
 const REMEMBER_FIX = vi.hoisted(() => vi.fn(async () => 1));
 const LOAD = vi.hoisted(() => vi.fn(async () => ({ env: [], prefs: [], fixes: [] })));
+const CHAT_WITH_TOOLS = vi.hoisted(() =>
+  vi.fn(async () => ({ ok: true, content: "[]", tool_calls: [], model: "" })),
+);
 
 vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -17,6 +20,7 @@ vi.mock("../src/api/invoke", () => ({
     memoryRemoveFix: vi.fn(),
     memoryRemoveEnv: vi.fn(),
     memoryClear: vi.fn(),
+    chatWithTools: CHAT_WITH_TOOLS,
   },
 }));
 
@@ -27,6 +31,7 @@ beforeEach(() => {
   localStorage.clear();
   setActivePinia(createPinia());
   REMEMBER_FIX.mockClear();
+  CHAT_WITH_TOOLS.mockClear();
 });
 
 describe("记忆门禁 · store 接线", () => {
@@ -71,5 +76,52 @@ describe("记忆门禁 · store 接线", () => {
     const m = useMemoryStore();
     await m.rememberFix("a.cpp:1: error: x", "某个修复");
     expect(m.events).toHaveLength(0);
+  });
+});
+
+describe("记忆门禁 · 语义重排（gateSemantic）", () => {
+  it("候选 ≤3 条时不调 LLM，直接返回 BM25 结果（省成本）", async () => {
+    const m = useMemoryStore();
+    m.appendEvent("issue", "main.cpp undefined reference to `foo'", {
+      project: "D:/proj",
+      outcome: "failed",
+    });
+    const gate = await m.gateSemantic("编译 main.cpp 报 undefined reference to foo", {
+      project: "D:/proj",
+    });
+    expect(gate.matched).toBe(true);
+    expect(gate.warning).toContain("[失败]");
+    expect(CHAT_WITH_TOOLS).not.toHaveBeenCalled();
+  });
+
+  it("LLM 不可用时降级回 BM25（只告警不阻断）", async () => {
+    CHAT_WITH_TOOLS.mockResolvedValueOnce({ ok: false, content: "", tool_calls: [], model: "" });
+    const m = useMemoryStore();
+    for (let i = 0; i < 4; i++) {
+      m.appendEvent("issue", `main.cpp undefined reference to foo（第 ${i} 次）`, {
+        project: "D:/proj",
+      });
+    }
+    const gate = await m.gateSemantic("编译 main.cpp undefined reference foo", {
+      project: "D:/proj",
+    });
+    expect(gate.matched).toBe(true);
+    expect(gate.warning).toContain("[失败]");
+    expect(CHAT_WITH_TOOLS).toHaveBeenCalledTimes(1);
+  });
+
+  it("LLM 判定候选全不相关时返回未命中（宁可少报不误报）", async () => {
+    CHAT_WITH_TOOLS.mockResolvedValueOnce({ ok: true, content: "[]", tool_calls: [], model: "" });
+    const m = useMemoryStore();
+    for (let i = 0; i < 4; i++) {
+      m.appendEvent("issue", `main.cpp undefined reference to foo（第 ${i} 次）`, {
+        project: "D:/proj",
+      });
+    }
+    const gate = await m.gateSemantic("编译 main.cpp undefined reference foo", {
+      project: "D:/proj",
+    });
+    expect(gate.matched).toBe(false);
+    expect(gate.hits).toHaveLength(0);
   });
 });

@@ -627,7 +627,7 @@ function oneLine(text: string, max = 120): string {
  * 记忆门禁（只读）：循环开始前按「任务原话 + 计划步骤 + 已展开工具」检索历史事件。
  * 非 Pinia 环境 / 检索异常一律返回 null —— 记忆缺失绝不能阻断主任务。
  */
-function readMemoryGate(opts: ModelToolLoopOptions): MemoryGateResult | null {
+async function readMemoryGate(opts: ModelToolLoopOptions): Promise<MemoryGateResult | null> {
   try {
     const planText = (opts.initialPlan?.steps ?? []).map((s) => `${s.id} ${s.title}`).join(" ");
     const query = [
@@ -638,7 +638,7 @@ function readMemoryGate(opts: ModelToolLoopOptions): MemoryGateResult | null {
     ]
       .filter(Boolean)
       .join("\n");
-    const result = useMemoryStore().gate(query, { project: opts.root, limit: 3 });
+    const result = await useMemoryStore().gateSemantic(query, { project: opts.root, limit: 3 });
     if (result.matched) {
       traceEvent("plan", true, "memory_gate_hits", {
         count: result.hits.length,
@@ -751,7 +751,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     opts.disablePlanProtocol ? opts.system : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim(),
   );
   // 执行前记忆门禁：命中同类历史失败/修复时注入警告（只告警不阻断）
-  const memoryGate = readMemoryGate(opts);
+  const memoryGate = await readMemoryGate(opts);
   // 第 4 条 · 意图 → MCP 动态挂载：需求命中 PDF/表格/浏览器自动化等高级需求时，
   // 平台开局就把对应 on-demand 工具自动 load_tool 展开（并入 disclosed），
   // 模型不必先多花一轮 load_tool，也不用等工具失败后才靠 gap 兜底。

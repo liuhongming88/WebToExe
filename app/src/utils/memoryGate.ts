@@ -325,15 +325,10 @@ export interface MemoryGateResult {
 const EMPTY_GATE: MemoryGateResult = { matched: false, hits: [], warning: "", fragileFiles: [] };
 
 /**
- * 执行前门禁：按任务描述检索同类历史失败 / 有效修复 / 历史决策，生成警告块。
- * 只读、只告警；任何异常都由调用方 try/catch，本函数自身不抛错。
+ * 从已召回（已排序）的事件生成门禁结果与警告块。
+ * checkMemoryGate（BM25 召回）与语义重排后的二次生成共用；未命中返回 EMPTY_GATE。
  */
-export function checkMemoryGate(
-  events: readonly MemoryEvent[],
-  query: string,
-  opts: RankOptions = {},
-): MemoryGateResult {
-  const hits = rankMemoryEvents(events, query, { ...opts, limit: opts.limit ?? 3 });
+export function buildGateResult(hits: RankedEvent[]): MemoryGateResult {
   if (!hits.length) return EMPTY_GATE;
 
   const fragileFiles = collectFragileFiles(hits.map((h) => h.event));
@@ -367,4 +362,17 @@ export function checkMemoryGate(
   lines.push("铁律：上面的失败做法不得原样重复；先验证现状，再选择不同的修复路径。");
 
   return { matched: true, hits, warning: lines.join("\n"), fragileFiles };
+}
+
+/**
+ * 执行前门禁：按任务描述检索同类历史失败 / 有效修复 / 历史决策，生成警告块。
+ * 只读、只告警；任何异常都由调用方 try/catch，本函数自身不抛错。
+ */
+export function checkMemoryGate(
+  events: readonly MemoryEvent[],
+  query: string,
+  opts: RankOptions = {},
+): MemoryGateResult {
+  const hits = rankMemoryEvents(events, query, { ...opts, limit: opts.limit ?? 3 });
+  return buildGateResult(hits);
 }

@@ -16,6 +16,7 @@ import {
 } from "../api/invoke";
 import {
   appendMemoryEvent,
+  buildGateResult,
   checkMemoryGate,
   persistMemoryEvents,
   readMemoryEvents,
@@ -25,6 +26,7 @@ import {
   type MemoryGateResult,
   type RankOptions,
 } from "../utils/memoryGate";
+import { buildRerankPrompt, parseRerankIndices } from "../utils/semanticRerank";
 import { useLogStore } from "./log";
 import { FACT_TS_SUFFIX, governProjectFacts } from "../utils/projectFacts";
 import { sameTopic } from "../utils/sessionDigest";
@@ -50,6 +52,11 @@ const PROJECT_FIELD_LABEL: Record<string, string> = {
   note: "项目约定",
 };
 const PROJECT_FIELD_ORDER = ["stack", "ui", "entry", "artifact", "last", "clarify", "note"];
+
+// 语义重排（gateSemantic）：BM25 粗筛的候选池上限 / 最低分 / LLM 输出上限
+const RERANK_POOL = 15;
+const RERANK_MIN_SCORE = 0.3;
+const RERANK_MAX_TOKENS = 256;
 
 /**
  * 项目路径 → 短稳定 hash（djb2 / base36）。
@@ -238,6 +245,54 @@ export const useMemoryStore = defineStore("memory", {
      */
     gate(taskText: string, opts: RankOptions = {}): MemoryGateResult {
       return checkMemoryGate(this.events, taskText, opts);
+    },
+
+    /**
+     * 语义增强版门禁：BM25 粗筛 + 免费模型池语义重排。
+     * 解决纯 BM25 在「近义词 / 换说法」场景下的漏召回；候选少或 LLM 不可用时降级回纯 BM25。
+     * 只告警不阻断：任何异常都吞掉，返回 BM25 基座结果，绝不拖慢任务开始。
+     */
+    async gateSemantic(taskText: string, opts: RankOptions = {}): Promise<MemoryGateResult> {
+      // 1. BM25 粗筛：放宽候选池，捞出「可能相关」的候选
+      const base = checkMemoryGate(this.events, taskText, {
+        ...opts,
+        limit: RERANK_POOL,
+        minScore: RERANK_MIN_SCORE,
+      });
+      // 候选 ≤3 条时 BM25 已经够准，不再浪费一次 LLM 调用
+      if (!base.matched || base.hits.length <= 3) return base;
+
+      // 2. 语义重排：交给免费模型池判断哪些与当前任务真正相关
+      try {
+        const candidates = base.hits.map((h) => ({
+          id: h.event.id,
+          kind: h.event.kind,
+          text: h.event.text,
+        }));
+        const { system, user } = buildRerankPrompt(taskText, candidates);
+        const resp = await api.chatWithTools(
+          [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          [],
+          RERANK_MAX_TOKENS,
+        );
+        if (!resp.ok) return base; // 免费模型池不可用 → 降级回 BM25
+
+        const indices = parseRerankIndices(resp.content, candidates.length);
+        if (!indices.length) {
+          // LLM 判断候选全不相关：宁可少报，也不拿关键词巧合误导模型
+          return { matched: false, hits: [], warning: "", fragileFiles: [] };
+        }
+
+        // 3. 按重排结果取前 3 条，复用 buildGateResult 重新生成警告块
+        const reranked = indices.slice(0, 3).map((i) => base.hits[i]!);
+        return buildGateResult(reranked);
+      } catch {
+        // 语义重排任何异常 → 降级回 BM25，绝不阻断主流程
+        return base;
+      }
     },
 
     /**
