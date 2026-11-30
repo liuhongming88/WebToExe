@@ -108,6 +108,91 @@ const gatewayRoutes = (routerSrc.match(/\.route\(/g) || []).length;
 const presetSrc = readFileSync(join(rustDir, "commands", "mcp_presets.rs"), "utf8");
 const mcpPresets = (presetSrc.match(/^\s*id: "/gm) || []).length;
 
+// —— 内置技能数（skills.rs 的 BUILTIN_SKILLS 数组里的字符串条目，忽略注释行）——
+const skillsRs = readFileSync(join(rustDir, "skills.rs"), "utf8");
+const builtinArr = skillsRs.match(/const BUILTIN_SKILLS:\s*\[&str;\s*\d+\]\s*=\s*\[([\s\S]*?)\];/);
+const builtinSkills = builtinArr
+  ? (builtinArr[1].match(/"[a-z0-9_-]+"/g) || []).length
+  : 0;
+const builtinSkillVersion = Number((skillsRs.match(/BUILTIN_SKILL_VERSION:\s*u32\s*=\s*(\d+)/) || [])[1] || 0);
+
+// —— 游戏开发技能包（resources/gamedev 下的 SKILL.md 实数）——
+const gamedevSkills = walk(join(appDir, "src-tauri", "resources", "gamedev"))
+  .filter((f) => f.endsWith("SKILL.md")).length;
+
+// —— 多智能体名册（agent_registry.json：agents 键数 / 决策层数；专家与团队在 experts.rs 实数）——
+let agents = 0;
+let experts = 0;
+let expertTeams = 0;
+let agentLayers = 0;
+try {
+  const reg = JSON.parse(readFileSync(join(appDir, "public", "agent_registry.json"), "utf8"));
+  agents = Object.keys(reg.agents ?? {}).length;
+  agentLayers = Object.keys(reg.layers ?? {}).length;
+} catch {
+  /* 名册缺失时保持 0，大屏如实显示 */
+}
+try {
+  const expertsRs = readFileSync(join(rustDir, "experts.rs"), "utf8");
+  experts = (expertsRs.match(/^\s*slug:\s*"/gm) || []).length;
+  expertTeams = (expertsRs.match(/^\s*Team \{/gm) || []).length;
+} catch {
+  /* experts.rs 缺失时保持 0 */
+}
+
+// —— Git 活跃度（总提交 / 近 7 天 / 今日 / 最近 10 条 / 近 14 天节奏 / 版本 tags）——
+const git = (...args) => {
+  try {
+    return execFileSync("git", args, { cwd: repoDir, shell: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return "";
+  }
+};
+const gitCommits = Number(git("rev-list", "--count", "HEAD").trim()) || 0;
+const dayKey = (d) => {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+const since14 = new Date(Date.now() - 13 * 86400_000);
+const since7Key = dayKey(new Date(Date.now() - 6 * 86400_000));
+const todayKey = dayKey(new Date());
+let commitsLast7d = 0;
+let commitsToday = 0;
+const daily = new Map();
+for (let i = 0; i < 14; i += 1) daily.set(dayKey(new Date(Date.now() - i * 86400_000)), 0);
+for (const line of git("log", "--since", dayKey(since14), "--format=%ad", "--date=short").split("\n")) {
+  const k = line.trim();
+  if (!k) continue;
+  if (daily.has(k)) daily.set(k, daily.get(k) + 1);
+  if (k >= since7Key) commitsLast7d += 1;
+  if (k === todayKey) commitsToday += 1;
+}
+const dailyCommits = [...daily.entries()]
+  .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+  .map(([date, n]) => ({ date: date.slice(5), n }));
+const recentCommits = git("log", "-10", "--format=%h%x1f%ad%x1f%s", "--date=short")
+  .split("\n")
+  .filter(Boolean)
+  .map((l) => {
+    const [hash, date, subject] = l.split("\x1f");
+    return { hash, date, subject: (subject ?? "").slice(0, 80) };
+  });
+const tags = git("tag", "--sort=-creatordate")
+  .split("\n")
+  .filter((t) => /^v?\d/.test(t))
+  .slice(0, 8)
+  .map((t) => ({
+    tag: t,
+    date: git("log", "-1", "--format=%ad", "--date=short", t).trim(),
+    subject: git("log", "-1", "--format=%s", t).trim().slice(0, 60),
+  }));
+
+// —— 模块规模（文件数）——
+const rustFiles = rsFiles.length;
+const stores = walk(join(appDir, "src", "stores")).filter((f) => f.endsWith(".ts")).length;
+const components = feFiles.filter((f) => f.endsWith(".vue")).length;
+const apiModules = walk(join(appDir, "src", "api")).filter((f) => f.endsWith(".ts")).length;
+
 const now = new Date();
 const pad = (n) => String(n).padStart(2, "0");
 const generatedAt = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(
@@ -127,6 +212,26 @@ const stats = {
   codeLines: feLines + rustLines,
   frontendLines: feLines,
   rustLines,
+  // 技能 / 智能体生态（代码可核验）
+  builtinSkills,
+  builtinSkillVersion,
+  gamedevSkills,
+  agents,
+  experts,
+  expertTeams,
+  agentLayers,
+  // Git 活跃度
+  gitCommits,
+  commitsLast7d,
+  commitsToday,
+  recentCommits,
+  dailyCommits,
+  tags,
+  // 模块规模
+  rustFiles,
+  stores,
+  components,
+  apiModules,
   source: {
     rust: `app/src-tauri/src/**/*.rs（${rsFiles.length} 个文件，#[test]/#[tokio::test] 计数）`,
     frontend: `vitest list --json（${specFiles} 个 spec）`,
@@ -135,6 +240,9 @@ const stats = {
     gateway: "src-tauri/src/gateway/router.rs 的 .route(...)",
     mcp: "src-tauri/src/commands/mcp_presets.rs 的预设 id",
     codeLines: "前端 src(.ts/.vue) + Rust src(.rs) 实际行数",
+    skills: "skills.rs BUILTIN_SKILLS 数组 + resources/gamedev SKILL.md 实数",
+    agents: "public/agent_registry.json（agents / layers）+ src-tauri/src/experts.rs（Expert slug / Team 实数）",
+    git: "git rev-list / log（提交数、近 14 天节奏、tags 时间线）",
   },
   repo: dirname(repoDir),
 };
@@ -144,5 +252,5 @@ mkdirSync(outDir, { recursive: true });
 const outFile = join(outDir, "qa-stats.json");
 writeFileSync(outFile, `${JSON.stringify(stats, null, 2)}\n`, "utf8");
 console.log(
-  `[qa-stats] Rust ${rustTests}(+${rustIgnored} ignored) / 前端 ${frontendTests}(${specFiles} spec) / IPC ${ipcCommands} / 工具 ${toolCount} / 路由 ${gatewayRoutes} / MCP ${mcpPresets} / 代码 ${stats.codeLines} 行 → ${outFile}`,
+  `[qa-stats] Rust ${rustTests}(+${rustIgnored} ignored) / 前端 ${frontendTests}(${specFiles} spec) / IPC ${ipcCommands} / 工具 ${toolCount} / 路由 ${gatewayRoutes} / MCP ${mcpPresets} / 技能 ${builtinSkills}+${gamedevSkills} / 智能体 ${agents}+专家 ${experts} / Git ${gitCommits} / 代码 ${stats.codeLines} 行 → ${outFile}`,
 );
