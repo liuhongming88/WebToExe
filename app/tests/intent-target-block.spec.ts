@@ -7,7 +7,7 @@
 //
 // 本文件锁定「剥块后必须判 CREATE，绝不判 BUILD」这一契约。
 import { describe, expect, it } from "vitest";
-import { classifyIntent, classifyIntentRules } from "../src/utils/intentClassifier";
+import { classifyIntent, classifyIntentRules, mergeBrainAction } from "../src/utils/intentClassifier";
 import { stripTargetBlock, targetBlockOf } from "../src/utils/targetBlock";
 import { classifyUserIntent } from "../src/stores/requirement";
 import { extractDevAnalysisTarget } from "../src/stores/devmodePure";
@@ -172,5 +172,69 @@ describe("中枢大脑用模型判意图：模型副脑语义压过正则高置�
       source: "brain",
     });
     expect(r.action).toBe("build");
+  });
+});
+
+describe("主脑 100% 权威 + 语义透传（2026-11-30 意图升级）", () => {
+  it("副脑语义（domain/features/constraints/goal/target）透传到分类结果，不只吞 action", () => {
+    const r = classifyIntent("做个3D迷宫游戏", {
+      intent_type: "code",
+      action: "create",
+      target: "3D迷宫",
+      domain: "game",
+      features: ["通关动画", "计时"],
+      constraints: ["离线", "单文件"],
+      goal: "做一个可通关的 3D 迷宫",
+      confidence: 88,
+      source: "brain",
+    });
+    expect(r.action).toBe("create");
+    expect(r.domain).toBe("game");
+    expect(r.target).toBe("3D迷宫");
+    expect(r.features).toEqual(["通关动画", "计时"]);
+    expect(r.constraints).toEqual(["离线", "单文件"]);
+    expect(r.goal).toBe("做一个可通关的 3D 迷宫");
+  });
+
+  it("真实模型 ≥70 压过正则高置信（主脑权威）：正则判错 create，模型判 analyze 且语义在场", () => {
+    const r = classifyIntent("理解这个项目，总结后，生成一个数据大屏看板", {
+      intent_type: "analyze",
+      action: "analyze",
+      target: "E:\\WebToExe 工业级多智能体工作台",
+      domain: "data",
+      confidence: 85,
+      source: "brain",
+    });
+    expect(r.action).toBe("analyze");
+    expect(r.domain).toBe("data");
+    expect(r.target).toBe("E:\\WebToExe 工业级多智能体工作台");
+  });
+
+  it("副脑 target=3D迷宫 透传（产物名听大脑），正则 extractWantedProduct 只认 .exe 提取不到", () => {
+    // 用户没打 .exe，正则提取空；副脑 target 必须兜住——这就是 3D 迷宫命名根因的回归锁。
+    const r = classifyIntent("做个3D迷宫", {
+      intent_type: "code",
+      action: "create",
+      target: "3D迷宫",
+      confidence: 80,
+      source: "brain",
+    });
+    expect(r.action).toBe("create");
+    expect(r.target).toBe("3D迷宫");
+  });
+
+  it("本地降级（source=local）不透传语义当权威——target 仍透传但动作以正则为准", () => {
+    // local 是断网关键词，不是模型：动作不压正则，但 target/domain 语义仍可透传给执行层。
+    const base = classifyIntentRules("写个贪吃蛇游戏");
+    const r = mergeBrainAction(base, {
+      intent_type: "code",
+      action: "modify",
+      target: "贪吃蛇",
+      domain: "game",
+      confidence: 90,
+      source: "local",
+    });
+    expect(r.action).toBe("create"); // local 不压正则
+    expect(r.target).toBe("贪吃蛇"); // 语义仍透传（无害，执行层可用）
   });
 });

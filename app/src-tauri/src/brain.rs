@@ -6492,7 +6492,10 @@ fn json_string_list(raw: Option<serde_json::Value>) -> Vec<String> {
     out
 }
 
-const INTENT_MAX_TOKENS: u32 = 1600;
+/// 意图理解预算：副脑要输出 13 个语义字段（domain/target/features/constraints/goal/
+/// missing_slots/action/confidence…），1600 只够判 action，留给语义字段的余量近零——
+/// 这就是「副脑理解对了但 target/features 常空」的物理根源。调 3600 让完整语义一次塞下。
+const INTENT_MAX_TOKENS: u32 = 3600;
 
 const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图理解 Agent。请把用户口语整理成可执行结构，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\

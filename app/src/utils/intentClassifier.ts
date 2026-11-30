@@ -39,6 +39,14 @@ export interface BrainActionHint {
   action?: string;
   /** 动作对象（文件路径/文件名/元素/产品名），无则空 */
   target?: string;
+  /** WHAT 功能域：game|tool|data|network|vision|audio|"" —— 副脑先判「做什么」再推技术栈 */
+  domain?: string;
+  /** 用户明说/强暗示的功能点（计分/倒计时/通关动画…） */
+  features?: string[];
+  /** 用户明说的约束（离线/单文件/免安装/深色/响应式…） */
+  constraints?: string[];
+  /** 一句话目标（≤60字），无则空 */
+  goal?: string;
   confidence: number;
   /**
    * 判定来源：brain=真实副脑模型；free-pool=免费池模型；web-ai=网页 AI 兜底模型；
@@ -61,6 +69,19 @@ export interface IntentClassifyResult {
   clarifyHint?: string;
   /** 命中的排除信号（长文/代码块/写作类） */
   exclusions: string[];
+  /**
+   * WHAT 功能域（副脑/文本判定，纯分类器兜底为空）：game|tool|data|network|vision|audio|""。
+   * 分类器层不能只吞 action——domain 决定技术栈推导（HOW），是「理解用户要做什么」的上层语义。
+   */
+  domain?: string;
+  /** 副脑理解的功能点（计分/倒计时…），供执行层注入提示词，非回显专用 */
+  features?: string[];
+  /** 副脑理解的约束（离线/单文件…），供执行层注入提示词 */
+  constraints?: string[];
+  /** 副脑的一句话目标（≤60字） */
+  goal?: string;
+  /** 副脑判定的动作对象（target），执行层据此命名产物 */
+  target?: string;
 }
 
 // ---------- 动作词库（按命中优先级：build > modify > create > analyze > question > lookup > chat） ----------
@@ -206,6 +227,16 @@ export function mergeBrainAction(
   brain?: BrainActionHint | null,
 ): IntentClassifyResult {
   if (!brain || !Number.isFinite(brain.confidence)) return base;
+  // 副脑语义透传：domain/features/constraints/goal/target 是「理解用户要做什么」的完整语义，
+  // 不能只吞 action 标签——下游（decideIntent 推技术栈 / 执行层注入提示词）要靠它们。
+  const withSemantics = (r: IntentClassifyResult): IntentClassifyResult => ({
+    ...r,
+    domain: brain.domain || r.domain,
+    features: brain.features?.length ? brain.features : r.features,
+    constraints: brain.constraints?.length ? brain.constraints : r.constraints,
+    goal: brain.goal || r.goal,
+    target: brain.target || r.target,
+  });
   // 只有真实模型命中（副脑 / 免费池 / 网页 AI）才算「用模型判意图」；
   // source=local 是 Rust 端断网时退的本地关键词，本质仍是正则，不能当语义权威。
   const realModel =
@@ -216,51 +247,59 @@ export function mergeBrainAction(
   // 这是「懂用户意图」的关键——副脑理解了要做什么动作，就不再靠正则猜词。
   const brainAction = normalizeBrainAction(brain.action);
   if (brainAction && brain.confidence >= 55) {
-    // 防回归：正则已是高置信硬信号（≥90，如「写个计算器」动词+对象）且副脑结论不同 →
-    // 只有一种例外可压过正则：副脑是【真实模型】且够自信（≥70）。
-    // 强制入口校验 source！local 是断网时 Rust 端退的本地关键词（本质仍是正则），
-    // 绝不能当语义权威——否则「local 标成真实命中」就是让正则当代理人一锤定音。
-    // 这条同时管住 brainAsks（chat/question/lookup）：真实模型判闲聊/问询才压过正则，
-    // local 判 chat 不能压过「写个贪吃蛇」这种明确指令。
+    // 【主脑 100% 权威】用户意图必须由模型理解，正则只做兜底/护栏。
+    // 此前「正则高置信（≥90）压模型」是张冠李戴的病根：正则只认词、不懂语义，
+    // 「3D迷宫」不在词表就被正则判错，模型说对了却被压住。
+    // 规则（用户口径「意图必须主脑理解」）：
+    //   - 真实模型给出有效动作且 ≥60 → 直接采信模型（action/confidence/语义全用），正则退兜底；
+    //   - 真实模型 55-59（弱判）→ 不硬压正则高置信，保留正则结论但透传语义；
+    //   - source=local（断网退的关键词）→ 永不当语义权威，维持正则为主。
     const settled =
       base.action === "create" || base.action === "modify" || base.action === "build";
-    if (settled && base.confidence >= 90 && brainAction !== base.action) {
+    const settledConflict = settled && base.confidence >= 90 && brainAction !== base.action;
+    if (settledConflict) {
+      // 正则硬信号（≥90）与模型结论冲突：
       if (realModel && brain.confidence >= 70) {
-        return {
+        // 真实模型高置信 → 模型赢（主脑权威）
+        return withSemantics({
           ...base,
           action: brainAction,
           confidence: Math.round(brain.confidence),
           signals: [...base.signals, `副脑:${brainAction}`],
           needsClarify: false,
-        };
+        });
       }
-      return { ...base, signals: [...base.signals, `副脑:${brainAction}`] };
+      // 模型弱判（55-69）或非真实来源：不硬压，保留正则结论，但透传语义（target/domain 仍可用）
+      return withSemantics({ ...base, signals: [...base.signals, `副脑:${brainAction}`] });
     }
+    // 非冲突路径：模型有效动作直接采信（真实模型 ≥60 为主；55-59 弱判也采信并透传语义，
+    // 但置信度按两者取高，避免弱判把高置信正则拉低）
     const confidence = Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)));
-    return {
+    return withSemantics({
       ...base,
       action: brainAction,
       confidence,
       signals: [...base.signals, `副脑:${brainAction}`],
       needsClarify: confidence < 70,
       clarifyHint: confidence < 70 ? base.clarifyHint : undefined,
-    };
+    });
   }
   // 副脑没给有效 action 或不够自信 → 保留旧逻辑（intent_type 映射兜底）
-  if (brain.confidence < 70) return base;
+  if (brain.confidence < 70) return withSemantics(base);
   const tag = `副脑:${brain.intent_type}`;
   const signals = base.signals.includes(tag) ? base.signals : [...base.signals, tag];
-  const bump = (action: IntentAction): IntentClassifyResult => {
-    const confidence = Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)));
-    return {
+  const bump = (action: IntentAction): IntentClassifyResult =>
+    withSemantics({
       ...base,
       action,
-      confidence,
+      confidence: Math.max(base.confidence, Math.min(100, Math.round(brain.confidence))),
       signals,
-      needsClarify: confidence < 70,
-      clarifyHint: confidence < 70 ? base.clarifyHint : undefined,
-    };
-  };
+      needsClarify: Math.max(base.confidence, Math.min(100, Math.round(brain.confidence))) < 70,
+      clarifyHint:
+        Math.max(base.confidence, Math.min(100, Math.round(brain.confidence))) < 70
+          ? base.clarifyHint
+          : undefined,
+    });
   const settled =
     base.action === "create" || base.action === "modify" || base.action === "build";
   switch (brain.intent_type) {
@@ -268,12 +307,12 @@ export function mergeBrainAction(
     case "research":
       return bump("analyze");
     case "chat":
-      return settled ? { ...base, signals } : bump("chat");
+      return settled ? withSemantics({ ...base, signals }) : bump("chat");
     case "code":
     default:
       return base.action === "chat" || base.action === "question" || base.action === "lookup"
-        ? (base.confidence < 70 ? bump("create") : { ...base, signals })
-        : { ...base, signals };
+        ? (base.confidence < 70 ? bump("create") : withSemantics({ ...base, signals }))
+        : withSemantics({ ...base, signals });
   }
 }
 

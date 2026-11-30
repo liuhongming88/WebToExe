@@ -2083,6 +2083,13 @@ export const useDevmodeStore = defineStore("devmode", {
             confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
             // 真实模型 vs 本地关键词降级：只有真实模型命中才可压过正则高置信
             source: probed.source ?? "",
+            // 【语义接住】副脑理解的 domain/features/constraints/goal 必须一并带进执行层，
+            // 不能只取 action/target——否则「做 3D 迷宫、要通关动画、离线单文件」的完整
+            // 语义到工具闭环就断了，模型只能靠猜（真机 3D 迷宫被打成旧名祝你好运的病根）。
+            domain: probed.domain || "",
+            features: Array.isArray(probed.features) ? probed.features : [],
+            constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
+            goal: probed.goal || "",
           };
         }
       } catch {
@@ -2323,11 +2330,31 @@ export const useDevmodeStore = defineStore("devmode", {
         if (projectMem) this.log("sys", "[MEMORY] 已注入本项目记忆（技术栈 / 入口 / 上次成果）");
         // 功能域锁定：data/tool/game 等判出来后必须钉进主脑 prompt，禁止生成跑偏（看板写成打地鼠的教训）
         const domainLock = requirement.spec?.domain ? domainLockBlock(requirement.spec.domain) : "";
+        // 【语义接住】副脑理解的完整语义必须注入执行提示词，不能只靠 domainLock（那只是功能域）。
+        // target/features/constraints/goal 是「用户到底要什么」——模型照着做，不用再猜。
+        // 例：做 3D 迷宫、要通关动画、离线单文件 → 这些直接写进 prompt，生成才不跑偏。
+        const brainSemanticBlock = brainHint?.action
+          ? [
+              "【大脑已理解的用户意图（必须遵守，不得偏离）】",
+              brainHint.goal ? `- 目标：${brainHint.goal}` : "",
+              brainHint.target && !/[\\/]/.test(brainHint.target)
+                ? `- 产物：${brainHint.target}`
+                : "",
+              brainHint.features?.length ? `- 功能点：${brainHint.features.join("、")}` : "",
+              brainHint.constraints?.length
+                ? `- 约束：${brainHint.constraints.join("、")}`
+                : "",
+              brainHint.domain ? `- 功能域：${brainHint.domain}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : "";
         const user = [
           "【用户原始需求】",
           req,
           failureBlock ? `\n${failureBlock}` : "",
           domainLock,
+          brainSemanticBlock,
           // P1-3：跟进轮（再大一点 / 换个颜色 / 加个计分）强制走增量修改，禁止重写整份
           needsContext(req) ? `\n${buildIncrementalEditBlock(requirement.intentSlotState)}` : "",
           "",

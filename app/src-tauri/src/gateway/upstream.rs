@@ -606,8 +606,9 @@ pub async fn stream_model(
             circuit.record_failure_with_status(&entry.id, e.status);
             health.note_failure(&entry.id, e.status, ms, &e.message);
             note_long_unavailable(circuit, health, &entry.id, ms, &e.message, e.status);
-            // 账号级失败（429/402/5xx）同时冷却整台主机：兄弟模型不用各撞一次
-            if matches!(e.status, Some(429) | Some(402)) || e.status.is_some_and(|s| s >= 500) {
+            // 账号级失败（429 限流 / 402 欠费）同时冷却整台主机：兄弟模型不用各撞一次。
+            // 注意不含 5xx：单模型 503 不能连累同源轻量模型（只在本次请求内整组跳过）。
+            if matches!(e.status, Some(429) | Some(402)) {
                 health.note_host_failure(&host, ms, &e.message);
             }
             // V9.0 巡航：冷却类失败（402/429/5xx）记事件，供控制台展示
@@ -954,8 +955,11 @@ pub async fn stream_auto_with_deadline(
                         || e.status.is_some_and(|s| s >= 500);
                     if account_level {
                         cooled_hosts.insert(host.clone());
-                        // 本次请求内的整组跳过之外，还要记账到主机级冷却（跨请求生效）
-                        health.note_host_failure(&host, ms, &e.message);
+                        // 本次请求内的整组跳过之外，429/402 还要记账到主机级冷却（跨请求生效）；
+                        // 5xx 只做本次请求内跳过，避免单模型故障把整家锁半小时。
+                        if matches!(e.status, Some(429) | Some(402)) {
+                            health.note_host_failure(&host, ms, &e.message);
+                        }
                         let reason: String = e.message.chars().take(80).collect();
                         crate::gateway::cruise::note_cooled(
                             &entry.id,
