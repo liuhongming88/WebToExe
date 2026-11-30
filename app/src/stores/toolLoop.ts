@@ -46,9 +46,9 @@ import { inferredConfidence, objectiveConfidence } from "../utils/goalSpec";
 /** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
 export const DESKTOP_LOOP_PROMPT = [
   "【桌面操作闭环（眼与手）】需要操作本机桌面应用时，严格遵守 Observe → Act → Verify 三步：",
-  "① Observe：open_app 启动 GUI 后先用 wait_for_window(title) 等窗口出现；出窗后 desktop_snapshot（密集界面用 skeleton=true）或 desktop_find 拿到目标元素的 ref；",
-  "② Act：用 desktop_act 按 ref 点击/输入；首次会弹安全确认，用户同意后本次任务内限时限量免重复确认；",
-  "③ Verify：再 desktop_snapshot 确认界面确实变化；若工具返回 STALE_REF，说明界面已变/ref 过期，",
+  "① Observe：open_app 启动 GUI 后先用 wait_for_window(title) 等窗口出现；出窗后 desktop_snapshot（密集界面用 skeleton=true，超大界面再传 rootRef 钻取子树）或 desktop_find 拿到目标元素的 ref；标题命中多窗口报 AMBIGUOUS_TARGET 时按候选列表传 windowId 钉住窗口；",
+  "② Act：用 desktop_act 按 ref 操作——看节点 actions 选动作：Invoke→click、Value→type、Toggle→toggle（复选框/开关）、ExpandCollapse→expand/collapse（树/下拉）、Select→select（列表项/标签页）；传 waitMs（如 1500）可动作后自动观察界面变化；首次会弹安全确认，用户同意后本次任务内限时限量免重复确认；",
+  "③ Verify：waitMs 返回 uiChanged=true 可作初步核验，关键步骤仍再 desktop_snapshot 确认；若工具返回 STALE_REF，说明界面已变/ref 过期，",
   "   必须从第 ① 步重新快照拿新 ref，禁止沿用旧 ref 盲目重试。",
   "ref 只在本次快照内有效，界面一变即失效。无 UIA 树的自绘窗口/游戏/画布，先用 desktop_look 看图：",
   "   它会返回界面文字与可点控件坐标；再用 desktop_pointer 确认屏幕范围 → desktop_input（action=click/type/key/hotkey/scroll/drag）按坐标操作；",

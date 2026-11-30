@@ -7,15 +7,17 @@
 #![cfg(windows)]
 
 use crate::error::AppError;
-use super::ui_tree::{make_ref, make_snapshot_id, register_snapshot, role_from_control_type, SnapshotResult, UiNode};
+use super::ui_tree::{make_ref, make_snapshot_id, register_snapshot, role_from_control_type, RootTarget, SnapshotResult, UiNode};
 use windows::core::BSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationValuePattern, TreeScope_Descendants, UIA_InvokePatternId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ExpandCollapsePatternId,
+    UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
@@ -57,42 +59,81 @@ fn window_title(hwnd: HWND) -> String {
     }
 }
 
-/// 按标题子串找可见顶层窗口，返回 (HWND, title)。空标题则取前台窗口。
-fn find_window(title_substr: &str) -> Result<(HWND, String), AppError> {
-    if title_substr.trim().is_empty() {
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_invalid() {
-                return Err(AppError::new("WINDOW_NOT_FOUND", "没有前台窗口"));
-            }
-            return Ok((hwnd, window_title(hwnd)));
-        }
-    }
-    let needle = title_substr.to_lowercase();
+/// 枚举标题含 needle 的可见顶层窗口（小写匹配）。
+fn enum_matching_windows(needle: &str) -> Vec<(HWND, String)> {
     struct Ctx<'a> {
         needle: &'a str,
-        found: Option<(HWND, String)>,
+        found: Vec<(HWND, String)>,
     }
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
         let ctx = &mut *(lparam.0 as *mut Ctx<'_>);
         if IsWindowVisible(hwnd) == true {
             let title = window_title(hwnd);
             if !title.is_empty() && title.to_lowercase().contains(ctx.needle) {
-                ctx.found = Some((hwnd, title));
-                return false.into();
+                ctx.found.push((hwnd, title));
             }
         }
         true.into()
     }
-    let mut ctx = Ctx {
-        needle: &needle,
-        found: None,
-    };
+    let mut ctx = Ctx { needle, found: Vec::new() };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx<'_> as isize));
     }
     ctx.found
+}
+
+/// 按标题子串找可见顶层窗口（旧语义：第一个命中，供真机探针测试用）。
+fn find_window(title_substr: &str) -> Result<(HWND, String), AppError> {
+    let needle = title_substr.to_lowercase();
+    if needle.is_empty() {
+        return resolve_window(title_substr, None);
+    }
+    enum_matching_windows(&needle)
+        .into_iter()
+        .next()
         .ok_or_else(|| AppError::new("WINDOW_NOT_FOUND", format!("找不到标题含「{title_substr}」的窗口")))
+}
+
+/// V9.4 agent-desktop 蒸馏②：多窗口消歧。
+/// - `window_id` 给定 → 直接钉住该窗口（快照结果回传 windowId 供后续复用）；
+/// - 标题留空 → 前台窗口；
+/// - 多个命中且未指定 window_id → `AMBIGUOUS_TARGET`，消息里列候选窗口，绝不瞎选第一个。
+fn resolve_window(title_substr: &str, window_id: Option<u64>) -> Result<(HWND, String), AppError> {
+    if let Some(id) = window_id {
+        let hwnd = HWND(id as *mut core::ffi::c_void);
+        if hwnd.is_invalid() {
+            return Err(AppError::new("WINDOW_NOT_FOUND", format!("window_id={id} 无效")));
+        }
+        return Ok((hwnd, window_title(hwnd)));
+    }
+    if title_substr.trim().is_empty() {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_invalid() {
+            return Err(AppError::new("WINDOW_NOT_FOUND", "没有前台窗口"));
+        }
+        return Ok((hwnd, window_title(hwnd)));
+    }
+    let needle = title_substr.to_lowercase();
+    let matches = enum_matching_windows(&needle);
+    match matches.len() {
+        0 => Err(AppError::new(
+            "WINDOW_NOT_FOUND",
+            format!("找不到标题含「{title_substr}」的窗口"),
+        )),
+        1 => Ok(matches.into_iter().next().unwrap()),
+        _ => {
+            let cands: Vec<(u64, String)> =
+                matches.iter().take(8).map(|(h, t)| (h.0 as u64, t.clone())).collect();
+            Err(AppError::new(
+                "AMBIGUOUS_TARGET",
+                format!(
+                    "标题含「{title_substr}」的窗口有 {} 个，请用 windowId 指定其一：{}",
+                    matches.len(),
+                    crate::commands::ui_tree::format_ambiguous(&cands)
+                ),
+            ))
+        }
+    }
 }
 
 /// 把 UIA 元素的可交互子节点收集成 UiNode。
@@ -145,6 +186,18 @@ fn collect_nodes(uia: &IUIAutomation, root: &IUIAutomationElement, sid: &str, sk
             if el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_ok() {
                 actions.push("Value".to_string());
             }
+            // V9.4 agent-desktop 蒸馏①：补全控制模式——复选框/开关（Toggle）、
+            // 树节点/下拉/分组（ExpandCollapse）、列表/标签页选择（SelectionItem）。
+            // 缺这些时CheckBox/TreeItem/TabItem 只能退坐标点击，违背 UIA 纪律。
+            if el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId).is_ok() {
+                actions.push("Toggle".to_string());
+            }
+            if el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_ok() {
+                actions.push("ExpandCollapse".to_string());
+            }
+            if el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_ok() {
+                actions.push("Select".to_string());
+            }
             nodes.push(UiNode {
                 reference: make_ref(sid, nodes.len()),
                 role: role.to_string(),
@@ -160,24 +213,87 @@ fn collect_nodes(uia: &IUIAutomation, root: &IUIAutomationElement, sid: &str, sk
 }
 
 /// 语义快照（供 ui_tree.rs 调用）。
-pub fn snapshot(title_substr: &str, skeleton: bool) -> Result<SnapshotResult, AppError> {
+///
+/// V9.4 agent-desktop 蒸馏②③：`window_id` 钉窗口消歧；`root` 给定则只收集该 ref
+/// 子树（密集界面先骨架后钻取），root 所在窗口即目标窗口。
+pub fn snapshot(
+    title_substr: &str,
+    skeleton: bool,
+    window_id: Option<u64>,
+    root: Option<&RootTarget>,
+) -> Result<SnapshotResult, AppError> {
     let _com = ComGuard::new();
     let uia = automation()?;
-    let (hwnd, title) = find_window(title_substr)?;
+    let (hwnd, title) = resolve_window(title_substr, window_id)?;
     let sid = make_snapshot_id();
-    let root = unsafe { uia.ElementFromHandle(hwnd) }
+    let win_root = unsafe { uia.ElementFromHandle(hwnd) }
         .map_err(|e| AppError::new("UIA_ROOT_FAILED", format!("获取窗口根元素失败: {e}")))?;
-    let (nodes, truncated) = collect_nodes(&uia, &root, &sid, skeleton)?;
+    let root_el = match root {
+        Some(r) => find_element_by_name(&uia, hwnd.0 as u64, &r.name, &r.automation_id, r.name_ord)?,
+        None => win_root,
+    };
+    let (nodes, truncated) = collect_nodes(&uia, &root_el, &sid, skeleton)?;
     let ref_count = nodes.len();
     register_snapshot(&sid, hwnd.0 as u64, &nodes);
     Ok(SnapshotResult {
         snapshot_id: sid,
         app: title,
+        window_id: hwnd.0 as u64,
         ref_count,
         tree: nodes,
         truncated,
         skeleton,
     })
+}
+
+/// 窗口 UI 指纹（节点数 + 控件类型 + 名称的 FNV 哈希），供动作后等待判定「界面变没变」。
+/// 只读名称用于哈希，不落盘不外传（隐私纪律同 snapshot）。
+pub fn window_fingerprint(hwnd: u64) -> Result<u64, AppError> {
+    let _com = ComGuard::new();
+    let uia = automation()?;
+    unsafe {
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        let root = uia
+            .ElementFromHandle(h)
+            .map_err(|e| AppError::new("UIA_ROOT_FAILED", format!("窗口已关闭或不可访问: {e}")))?;
+        let true_cond = uia
+            .CreateTrueCondition()
+            .map_err(|e| AppError::new("UIA_CONDITION_FAILED", format!("{e}")))?;
+        let arr = root
+            .FindAll(TreeScope_Descendants, &true_cond)
+            .map_err(|e| AppError::new("UIA_FIND_FAILED", format!("{e}")))?;
+        let len = (arr.Length().unwrap_or(0) as usize).min(3000);
+        let mut pairs: Vec<(i32, String)> = Vec::with_capacity(len);
+        for i in 0..len as i32 {
+            let Ok(el) = arr.GetElement(i as i32) else { continue };
+            let ct = el.CurrentControlType().unwrap_or_default().0;
+            let n = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            pairs.push((ct, n));
+        }
+        Ok(crate::commands::ui_tree::fingerprint_of(&pairs))
+    }
+}
+
+/// V9.4 agent-desktop 蒸馏④：动作后等待——轮询钉住窗口的指纹，直到界面变化或超时。
+/// 返回 (实际等待毫秒, 是否观察到变化)。wait_ms=0 直接 (0,false)。
+pub fn wait_ui_change(hwnd: u64, before: u64, wait_ms: u64) -> (u64, bool) {
+    let cap = wait_ms.min(5000);
+    if cap == 0 {
+        return (0, false);
+    }
+    let start = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let elapsed = start.elapsed().as_millis() as u64;
+        if let Ok(fp) = window_fingerprint(hwnd) {
+            if fp != before {
+                return (elapsed, true);
+            }
+        }
+        if elapsed >= cap {
+            return (elapsed, false);
+        }
+    }
 }
 
 /// 按 ref 留档的三要素（name / automationId / 同名序）在窗口内重新定位元素。
@@ -240,22 +356,89 @@ fn find_element_by_name(
     Err(AppError::new("STALE_REF", "元素已从界面消失，请重新 desktop_snapshot"))
 }
 
-/// 按 ref 点击（Invoke）。
-pub fn invoke_ref(name: &str, automation_id: &str, name_ord: usize, hwnd: u64) -> Result<(), AppError> {
+/// V9.4 agent-desktop 蒸馏①④：按 ref 执行模式动作 + 可选动作后等待。
+///
+/// action（小写）：invoke / toggle / expand / collapse / select / value（value 需 text）。
+/// 返回 (等待毫秒, 界面是否变化)；wait_ms=0 不等待。等待只观察 ref 原窗口（钉住 hwnd），
+/// 不跨窗口乱看；指纹读失败时静默跳过等待，绝不把等待失败当动作失败。
+pub fn act_ref(
+    name: &str,
+    automation_id: &str,
+    name_ord: usize,
+    hwnd: u64,
+    action: &str,
+    text: Option<&str>,
+    wait_ms: u64,
+) -> Result<(u64, bool), AppError> {
     let _com = ComGuard::new();
     let uia = automation()?;
     let el = find_element_by_name(&uia, hwnd, name, automation_id, name_ord)?;
+    let before = window_fingerprint(hwnd).ok();
     unsafe {
-        let pattern = el
-            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .map_err(|e| AppError::new("UIA_INVOKE_FAILED", format!("元素不支持点击: {e}")))?;
-        pattern
-            .Invoke()
-            .map_err(|e| AppError::new("UIA_INVOKE_FAILED", format!("点击失败: {e}")))
+        match action {
+            "invoke" => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("元素不支持点击: {e}")))?;
+                p.Invoke()
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("点击失败: {e}")))?;
+            }
+            "toggle" => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("元素不支持开关切换: {e}")))?;
+                p.Toggle()
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("切换失败: {e}")))?;
+            }
+            "expand" => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("元素不支持展开: {e}")))?;
+                p.Expand()
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("展开失败: {e}")))?;
+            }
+            "collapse" => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("元素不支持收起: {e}")))?;
+                p.Collapse()
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("收起失败: {e}")))?;
+            }
+            "select" => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("元素不支持选中: {e}")))?;
+                p.Select()
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("选中失败: {e}")))?;
+            }
+            "value" => {
+                let t = text.ok_or_else(|| AppError::new("BAD_ARGS", "action=value 需要 text"))?;
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("元素不支持输入: {e}")))?;
+                p.SetValue(&BSTR::from(t))
+                    .map_err(|e| AppError::new("UIA_ACT_FAILED", format!("输入失败: {e}")))?;
+            }
+            other => {
+                return Err(AppError::new(
+                    "UNSUPPORTED_ACTION",
+                    format!("不支持的动作「{other}」：invoke/toggle/expand/collapse/select/value"),
+                ));
+            }
+        }
     }
+    Ok(match before {
+        Some(fp) if wait_ms > 0 => wait_ui_change(hwnd, fp, wait_ms),
+        _ => (0, false),
+    })
 }
 
-/// 按 ref 输入文本（ValuePattern.SetValue）。
+/// 按 ref 点击（Invoke）。保留旧入口兼容真机探针。
+pub fn invoke_ref(name: &str, automation_id: &str, name_ord: usize, hwnd: u64) -> Result<(), AppError> {
+    act_ref(name, automation_id, name_ord, hwnd, "invoke", None, 0).map(|_| ())
+}
+
+/// 按 ref 输入文本（ValuePattern.SetValue）。保留旧入口兼容真机探针。
 pub fn set_value_ref(
     name: &str,
     automation_id: &str,
@@ -263,17 +446,7 @@ pub fn set_value_ref(
     hwnd: u64,
     text: &str,
 ) -> Result<(), AppError> {
-    let _com = ComGuard::new();
-    let uia = automation()?;
-    let el = find_element_by_name(&uia, hwnd, name, automation_id, name_ord)?;
-    unsafe {
-        let pattern = el
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .map_err(|e| AppError::new("UIA_VALUE_FAILED", format!("元素不支持输入: {e}")))?;
-        pattern
-            .SetValue(&BSTR::from(text))
-            .map_err(|e| AppError::new("UIA_VALUE_FAILED", format!("输入失败: {e}")))
-    }
+    act_ref(name, automation_id, name_ord, hwnd, "value", Some(text), 0).map(|_| ())
 }
 
 #[cfg(test)]
@@ -285,7 +458,7 @@ mod win_tests {
     #[test]
     #[ignore = "需要可见记事本窗口，手动运行"]
     fn probe_notepad_snapshot() {
-        let r = match snapshot("Notepad", false) {
+        let r = match snapshot("Notepad", false, None, None) {
             Ok(r) => r,
             Err(e) => panic!("snapshot failed: code={} msg={}", e.code, e.message),
         };
@@ -314,7 +487,7 @@ mod win_stale_tests {
     #[test]
     #[ignore = "需要可见记事本窗口，手动运行"]
     fn probe_stale_ref_fails_safe() {
-        let r = match snapshot("Notepad", false) {
+        let r = match snapshot("Notepad", false, None, None) {
             Ok(r) => r,
             Err(e) => panic!("snapshot failed: {} {}", e.code, e.message),
         };

@@ -77,6 +77,39 @@ describe("V8.3 眼手增强 · 手工具（desktop_act）", () => {
   });
 });
 
+describe("V9.4 agent-desktop 蒸馏 · 模式动作/多窗口/钻取/等待", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("desktop_snapshot 带 windowId/rootRef 参数（消歧+钻取）", () => {
+    const snap = getTool("desktop_snapshot")!;
+    expect(snap.args.windowId?.type).toBe("number");
+    expect(snap.args.rootRef?.type).toBe("string");
+    expect(snap.description).toContain("AMBIGUOUS_TARGET");
+  });
+
+  it("desktop_act 支持 toggle/expand/collapse/select 与 waitMs", () => {
+    const act = getTool("desktop_act")!;
+    expect(act.args.waitMs?.type).toBe("number");
+    for (const a of ["toggle", "expand", "collapse", "select"]) {
+      expect(act.description).toContain(a);
+    }
+  });
+
+  it("模式动作缺 ref 仍 BAD_ARGS；未知动作仍 BAD_ARGS", async () => {
+    const r1 = await executeTool({ name: "desktop_act", args: { ref: "bad", action: "toggle" } }, {});
+    expect(r1.error?.code).toBe("BAD_ARGS");
+    const r2 = await executeTool({ name: "desktop_act", args: { ref: "@s8f3k2p9:e8", action: "teleport" } }, {});
+    expect(r2.error?.code).toBe("BAD_ARGS");
+  });
+
+  it("闭环协议含模式动作映射与 windowId 消歧指令", async () => {
+    const { DESKTOP_LOOP_PROMPT } = await import("../src/stores/toolLoop");
+    expect(DESKTOP_LOOP_PROMPT).toContain("Toggle→toggle");
+    expect(DESKTOP_LOOP_PROMPT).toContain("windowId");
+    expect(DESKTOP_LOOP_PROMPT).toContain("waitMs");
+  });
+});
+
 describe("V8.5 物理键鼠（desktop_pointer / desktop_input）", () => {
   beforeEach(() => setActivePinia(createPinia()));
 

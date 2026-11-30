@@ -644,11 +644,18 @@ pub fn run() {
             commands::computer_use_os::reg_write,
             commands::computer_use_os::clipboard_read,
             commands::computer_use_os::clipboard_write,
+            // V9.1 多端协同：本机 AI 工具（编译助手）发现 / 启动 / 任务注入 / 窗口管理
+            commands::multiend::detect_ends,
+            commands::multiend::spawn_end,
+            commands::multiend::run_command,
+            commands::multiend::minimize_windows,
+            commands::multiend::focus_window,
             // V8.3 眼手增强：UIA 语义快照（眼，只读）+ 按 ref 操作（手，P2 接安全门）
             commands::ui_tree::desktop_snapshot,
             commands::ui_tree::desktop_find,
             commands::ui_tree::desktop_click_ref,
             commands::ui_tree::desktop_type_ref,
+            commands::ui_tree::desktop_act_ref,
             // V8.6 桌面看图：无 UIA 树时用视觉模型读界面文字与控件坐标
             commands::desktop_look::desktop_look,
             security::gate::security_resolve,
@@ -824,6 +831,13 @@ pub fn run() {
                 gateway::market::spawn_poller();
                 // V9.0 免费算力巡航引擎：后台拉起 6h 全网雷达 + 3min 冷却节点复探
                 gateway::cruise::spawn_cruise();
+                // 视频生成终端对外接口（8792~8796，token 落盘）：给文影工坊这类外部客户端用
+                tauri::async_runtime::spawn(async move {
+                    match gateway::video_api::start().await {
+                        Ok(info) => println!("[video-api] 就绪：{}", info.url),
+                        Err(e) => eprintln!("[video-api] 启动失败：{e}"),
+                    }
+                });
             }
 
             // 联邦自愈下行（P3）：启动后异步拉取 reports-index.json → minisign 验签 →

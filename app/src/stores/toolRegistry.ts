@@ -2023,21 +2023,27 @@ register(
     name: "desktop_snapshot",
     description:
       "眼（只读）：读目标窗口的 Windows 无障碍树，返回可交互元素及其 ref（形如 @s8f3k2p9:e8）。" +
-      "每个节点含 role/name/矩形/是否可用/支持的动作(Invoke|Value)。密集界面先用 skeleton=true 看骨架，" +
-      "拿到目标 name 后再用 desktop_find 或直接按 ref 操作。仅 Windows，需窗口已打开。",
+      "每个节点含 role/name/矩形/是否可用/支持的动作(Invoke|Value|Toggle|ExpandCollapse|Select)。密集界面先用 skeleton=true 看骨架，" +
+      "拿到目标 name 后再用 desktop_find 或直接按 ref 操作；超大界面可传 rootRef 只取某 ref 子树（区域钻取）。" +
+      "标题命中多个窗口会报 AMBIGUOUS_TARGET 并列出候选 windowId——用 windowId 钉住目标窗口再快照。仅 Windows，需窗口已打开。",
     args: {
       app: { type: "string", description: "窗口标题子串（如「记事本」「Notepad」）；留空取当前前台窗口" },
       skeleton: { type: "boolean", description: "true 只返回 role+name 骨架，省 token；默认 false 返回完整信息" },
+      windowId: { type: "number", description: "上次快照回传的 windowId：多窗口同名时钉住目标窗口" },
+      rootRef: { type: "string", description: "区域钻取：只收集该 ref 的子树（ref 来自上次快照），密集界面先骨架后局部" },
     },
     available: true,
   },
   async (args) => {
     const app = typeof args.app === "string" && args.app.trim() ? args.app.trim() : undefined;
     const skeleton = args.skeleton === true;
-    const snap = await withTimeout(api.desktopSnapshot(app, skeleton), 20000, "语义快照超时（窗口无响应或无 UIA 树）");
+    const windowId = typeof args.windowId === "number" && Number.isFinite(args.windowId) ? args.windowId : undefined;
+    const rootRef = typeof args.rootRef === "string" && args.rootRef.trim() ? args.rootRef.trim() : undefined;
+    const snap = await withTimeout(api.desktopSnapshot(app, skeleton, windowId, rootRef), 20000, "语义快照超时（窗口无响应或无 UIA 树）");
     return {
       snapshotId: snap.snapshotId,
       app: snap.app,
+      windowId: snap.windowId,
       refCount: snap.refCount,
       truncated: snap.truncated,
       skeleton: snap.skeleton,
@@ -2174,14 +2180,18 @@ register(
   {
     name: "desktop_act",
     description:
-      "手（需用户确认）：按 ref 操作真实窗口元素。action=click 点击按钮；action=type 向输入框写文本（需 text）。" +
+      "手（需用户确认）：按 ref 操作真实窗口元素。action=click 点击按钮；action=type 向输入框写文本（需 text）；" +
+      "action=toggle 切换复选框/开关；action=expand/collapse 展开/收起树节点、下拉、分组；action=select 选中列表项/标签页。" +
+      "看节点 actions 字段选动作：Invoke→click、Value→type、Toggle→toggle、ExpandCollapse→expand/collapse、Select→select。" +
       "ref 必须来自最近一次 desktop_snapshot/desktop_find；界面变化后失效会报 STALE_REF，须重新快照。" +
+      "waitMs>0 时动作后自动观察原窗口界面是否变化（返回 waitedMs/uiChanged），省一轮手动核验。" +
       "底层用 Windows UI Automation，不移动真鼠标、不抢焦点。执行前会弹安全确认框，用户允许才动。" +
       "无 UIA 树的自绘窗口请用坐标类工具。",
     args: {
       ref: { type: "string", description: "元素引用，形如 @s8f3k2p9:e8（来自 snapshot/find）", required: true },
-      action: { type: "string", description: "click（点击）或 type（输入文本）", required: true },
+      action: { type: "string", description: "click / type / toggle / expand / collapse / select", required: true },
       text: { type: "string", description: "action=type 时要输入的文本" },
+      waitMs: { type: "number", description: "动作后等待观察界面变化的毫秒数（0=不等待，上限 5000）" },
     },
     available: true,
   },
@@ -2191,14 +2201,20 @@ register(
     if (!ref.startsWith("@s")) {
       throw Object.assign(new Error("ref 格式不合法，应先调用 desktop_snapshot"), { code: "BAD_ARGS" });
     }
+    const waitMs = typeof args.waitMs === "number" && Number.isFinite(args.waitMs)
+      ? Math.min(5000, Math.max(0, args.waitMs))
+      : 0;
     if (action === "type") {
       const text = str(args, "text");
-      return withTimeout(withDesktopCode(api.desktopTypeRef(ref, text)), 300000, "按 ref 输入超时（可能在等待安全确认）");
+      return withTimeout(withDesktopCode(api.desktopTypeRef(ref, text, waitMs)), 300000, "按 ref 输入超时（可能在等待安全确认）");
     }
     if (action === "click") {
-      return withTimeout(withDesktopCode(api.desktopClickRef(ref)), 300000, "按 ref 点击超时（可能在等待安全确认）");
+      return withTimeout(withDesktopCode(api.desktopClickRef(ref, waitMs)), 300000, "按 ref 点击超时（可能在等待安全确认）");
     }
-    throw Object.assign(new Error("action 只支持 click / type"), { code: "BAD_ARGS" });
+    if (action === "toggle" || action === "expand" || action === "collapse" || action === "select") {
+      return withTimeout(withDesktopCode(api.desktopActRef(ref, action, waitMs)), 300000, "按 ref 模式动作超时（可能在等待安全确认）");
+    }
+    throw Object.assign(new Error("action 只支持 click / type / toggle / expand / collapse / select"), { code: "BAD_ARGS" });
   },
 );
 

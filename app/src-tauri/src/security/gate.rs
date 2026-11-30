@@ -310,6 +310,8 @@ pub fn is_guarded_kind(kind: &str) -> bool {
             // V8.3 眼手增强：按 ref 的 UIA 写操作同样属受保护动作
             | "desktop_click_ref"
             | "desktop_type_ref"
+            // V9.4 agent-desktop 蒸馏：模式动作（toggle/expand/collapse/select）同受保护
+            | "desktop_act_ref"
             // V8.5：窗口前置也算受保护（抢占焦点）
             | "foreground_window"
     )
@@ -378,6 +380,7 @@ mod tests {
         assert!(is_guarded_kind("mouse_scroll"));
         // V8.3 眼手增强：按 ref 操作同样受保护
         assert!(is_guarded_kind("desktop_click_ref"));
+        assert!(is_guarded_kind("desktop_act_ref"));
         assert!(is_guarded_kind("desktop_type_ref"));
         assert!(!is_guarded_kind("mouse_location"));
         assert!(!is_guarded_kind("main_display_size"));

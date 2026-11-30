@@ -60,17 +60,27 @@ export const desktopApi = {
       rect: rect ?? null,
       tolerance: tolerance ?? null,
     }),
-/** V8.3 眼 · UIA 语义快照：读窗口无障碍树，返回带 ref 的语义节点（只读） */
-  desktopSnapshot: (app?: string, skeleton?: boolean) =>
-    invoke<DesktopSnapshotDto>("desktop_snapshot", { app: app ?? null, skeleton: skeleton ?? false }),
+/** V8.3 眼 · UIA 语义快照：读窗口无障碍树，返回带 ref 的语义节点（只读）。
+   * V9.4：windowId 钉窗口消歧（多命中必报 AMBIGUOUS_TARGET）；rootRef 只取该 ref 子树（区域钻取）。 */
+  desktopSnapshot: (app?: string, skeleton?: boolean, windowId?: number, rootRef?: string) =>
+    invoke<DesktopSnapshotDto>("desktop_snapshot", {
+      app: app ?? null,
+      skeleton: skeleton ?? false,
+      windowId: windowId ?? null,
+      rootRef: rootRef ?? null,
+    }),
 /** V8.3 眼 · 按名称查找语义节点（只读） */
   desktopFind: (name: string, app?: string) =>
     invoke<DesktopFindDto>("desktop_find", { name, app: app ?? null }),
-/** V8.3 手 · 按 ref 点击（底层；P2 接安全门后由工具层调用） */
-  desktopClickRef: (reference: string) => invoke<DesktopActDto>("desktop_click_ref", { reference }),
-/** V8.3 手 · 按 ref 输入文本（底层；P2 接安全门后由工具层调用） */
-  desktopTypeRef: (reference: string, text: string) =>
-    invoke<DesktopActDto>("desktop_type_ref", { reference, text }),
+/** V8.3 手 · 按 ref 点击（底层；P2 接安全门后由工具层调用）。V9.4：waitMs 动作后等待观察界面变化 */
+  desktopClickRef: (reference: string, waitMs?: number) =>
+    invoke<DesktopActDto>("desktop_click_ref", { reference, waitMs: waitMs ?? null }),
+/** V8.3 手 · 按 ref 输入文本（底层；P2 接安全门后由工具层调用）。V9.4：waitMs 动作后等待 */
+  desktopTypeRef: (reference: string, text: string, waitMs?: number) =>
+    invoke<DesktopActDto>("desktop_type_ref", { reference, text, waitMs: waitMs ?? null }),
+/** V9.4 手 · 按 ref 模式动作：toggle/expand/collapse/select（复选框/树节点/列表项），走安全门 */
+  desktopActRef: (reference: string, action: string, waitMs?: number) =>
+    invoke<DesktopActDto>("desktop_act_ref", { reference, action, waitMs: waitMs ?? null }),
 /** V8.6 眼 · 看图：截图（或指定图片）→ 视觉模型 → 界面文字 + 控件坐标 */
   desktopLook: (imagePath?: string, question?: string) =>
     invoke<DesktopLookDto>("desktop_look", {

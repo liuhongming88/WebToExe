@@ -1201,13 +1201,15 @@ export interface UiNodeDto {
   /** 屏幕矩形 [x, y, width, height]（物理像素） */
   rect: [number, number, number, number];
   enabled: boolean;
-  /** 支持的模式：Invoke / Value */
+  /** 支持的模式：Invoke / Value / Toggle / ExpandCollapse / Select */
   actions: string[];
 }
 
 export interface DesktopSnapshotDto {
   snapshotId: string;
   app: string;
+  /** V9.4 目标窗口 HWND 数值：多窗口消歧时用它钉住窗口 */
+  windowId: number;
   refCount: number;
   tree: UiNodeDto[];
   truncated: boolean;
@@ -1223,6 +1225,10 @@ export interface DesktopActDto {
   ok: boolean;
   reference: string;
   action: string;
+  /** V9.4 动作后等待：实际等待毫秒（未等待=0） */
+  waitedMs: number;
+  /** V9.4 动作后等待：是否观察到钉住窗口界面变化 */
+  uiChanged: boolean;
 }
 
 /** V8.6 看图结果：视觉模型读出的界面文字与可点控件坐标（相对截图左上角物理像素） */
