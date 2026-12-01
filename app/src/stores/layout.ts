@@ -95,6 +95,12 @@ export const useLayoutStore = defineStore("layout", {
        * null = 无请求；字符串 = 目标 Tab（"cruise" / "roundtable"）。
        */
       pendingHubTab: null as string | null,
+      /**
+       * 「我的站点」跨组件请求：扩展中心「工具调度台」点卡片 → 置位；
+       * FloatingDock（控制坞 🌐 站点管理）常驻挂载，消费后直接展开 SiteManager。
+       * 组件树里拿不到控制坞的本地 ref，只能用一次性标志转达。
+       */
+      pendingOpenSiteManager: false,
     };
   },
   actions: {
@@ -171,6 +177,16 @@ export const useLayoutStore = defineStore("layout", {
     consumeOpenHubTab(): string | null {
       const v = this.pendingHubTab;
       this.pendingHubTab = null;
+      return v;
+    },
+    /** 扩展中心「工具调度台 → 我的站点」：置位跨组件标志（消费方是 FloatingDock） */
+    requestOpenSiteManager() {
+      this.pendingOpenSiteManager = true;
+    },
+    /** FloatingDock 消费：返回是否应展开站点管理，并清除标志（一次性） */
+    consumeOpenSiteManager(): boolean {
+      const v = this.pendingOpenSiteManager;
+      this.pendingOpenSiteManager = false;
       return v;
     },
   },

@@ -51,6 +51,14 @@ const router = useRouter();
 
 /** 🌐 网页站点管理面板（常驻按钮直接打开，不再只能从「⋯」里翻） */
 const siteOpen = ref(false);
+/** 扩展中心「工具调度台 → 我的站点」跨组件请求：消费一次性标志并展开站点管理 */
+watch(
+  () => layout.pendingOpenSiteManager,
+  () => {
+    if (layout.consumeOpenSiteManager()) siteOpen.value = true;
+  },
+  { immediate: true },
+);
 
 const desktop = "__TAURI_INTERNALS__" in window;
 

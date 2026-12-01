@@ -1,5 +1,6 @@
 <!-- 扩展中心 · Extension Hub（V8.0 大 UI 重构）——
      从侧边栏「扩展中心」按钮打开的全屏大弹窗，顶部大 Tab：
+       ⓪ 🛠 工具调度台（第一个页签：九宫格直达浏览器 / 编辑器 / 终端 / 站点 / 插件市场 / 智能体 / MCP / 设置…）
        ① 👥 专家/团队办公室（看板 + 名册 + 协作室 + 圆桌日志；各板块可折叠）
        ② 🔥 技能天梯热榜（同页四区，均可折叠；热榜默认展开，每页 10 个，翻页自动译中文）
           ├ 🔥 技能天梯热榜（GitHub / Gitee / SkillsMP 按星聚合）
@@ -20,6 +21,7 @@
        C 我的插件：图标 + 名字 + 运行 + 卸载，隐藏底层 ID（web-tool-…），报错友好化。 -->
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from "vue";
+import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
 import { useSkillsStore } from "../stores/skills";
@@ -33,6 +35,8 @@ import { useUpgradeCenterStore } from "../stores/upgradeCenter";
 import { useTaskProfileStore, DOMAIN_KEYWORDS } from "../stores/taskProfile";
 import { useSkillRankStore, type RankSkill } from "../stores/skillRank";
 import { useProjectStore } from "../stores/project";
+import { useSessionModeStore } from "../stores/sessionMode";
+import { useLayoutStore } from "../stores/layout";
 import { useAgentStore } from "../stores/agent";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
 import { useOrchestratorStore } from "../stores/orchestrator";
@@ -1008,7 +1012,7 @@ async function editPrivateNode(channelId: string) {
 // - 「发现技能 + 天梯热榜」合并为一个【技能天梯热榜】：热榜置顶 + 发现技能 + 已安装 + 添加本地同页折叠；
 //   旧 id "rank" / "installed" / "addlocal" 别名直达，不破坏既有入口。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "multiend" | "deck";
+type ExtTab = "tools" | "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "multiend" | "deck";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   team: "office",
@@ -1046,6 +1050,10 @@ function goBack() {
   closeModal();
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group: string }> = [
+  // ⓪ 工具调度台：扩展中心的第一个页签（工具九宫格，点卡片直达 / 执行对应能力）
+  // 单独归入「总览」组：只把新页签置顶，其余分组与页签顺序保持原样。
+  { id: "tools", label: "工具调度台", icon: "grid", group: "总览", tip: "一站式打开平台工具：浏览器 / 编辑器 / 代码变更 / 文档 / 终端 / 部署 / 我的站点 / 侧边对话 / 插件市场 / 智能体 / MCP / Figma / 设置" },
+
   // ① 组织与协作：专家办公室（含圆桌日志折叠区）+ 多端协同
   { id: "office", label: "专家/团队办公室", icon: "users", group: "协作", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活 + 圆桌日志，全部板块可折叠" },
   { id: "multiend", label: "多端协同", icon: "git-merge", group: "协作", tip: "平台=总控，把本机同类型 AI 编译软件（WorkBuddy/Trae/豆包/千问/DeepSeek/OpenCode…）接成多端：发现→侧重派活/人工勾选→自定义添加→一键启动→并行干活→合并→统一编译，多端协同时自动最小化其他端窗口" },
@@ -1120,6 +1128,116 @@ function switchTab(id: ExtTab) {
   if (target === activeTab.value) return;
   tabHistory.value.push(activeTab.value);
   activeTab.value = target;
+}
+
+// ================= 工具调度台（扩展中心第一个页签） =================
+// 把散在各处的平台工具收成一张九宫格：能就地切页签的切页签，能执行动作的直接执行
+// （进开发者终端 / 展开执行日志 / 打开项目目录 / 系统浏览器），平台未内置的走外链兜底，
+// 保证每张卡片点下去都有确定行为，而不是一个死图标。
+type ToolCard = { id: string; label: string; icon: string; tip: string };
+const toolCards: ToolCard[] = [
+  { id: "browser", label: "浏览器", icon: "globe", tip: "用系统浏览器打开当前网页 AI 站点（豆包 / DeepSeek 等）" },
+  { id: "editor", label: "编辑器", icon: "command", tip: "在资源管理器打开当前构建项目目录（改代码后回来重新编译）" },
+  { id: "changes", label: "代码变更", icon: "history", tip: "展开执行日志：每轮写盘前的自动快照可一键回滚" },
+  { id: "docs", label: "文档", icon: "book", tip: "HTML 演示：生成可交互的单文件文档 / 看板 / 幻灯片" },
+  { id: "terminal", label: "终端", icon: "chip", tip: "进入开发者终端：需求直发 API，代码落盘后本地编译" },
+  { id: "deploy", label: "部署", icon: "rocket", tip: "打开设置 → 打包与发布：应用图标 / 启动屏 / 发布配置" },
+  { id: "sites", label: "我的站点", icon: "cloud", tip: "网页 AI 站点管理：Auto 路由 / 自定义站点 / 一键添加" },
+  { id: "sidechat", label: "侧边对话", icon: "chat", tip: "切回网页对话（内置浏览器，与 AI 网页聊天）" },
+  { id: "plugins", label: "插件市场", icon: "puzzle", tip: "技能天梯热榜 + 发现技能 + 已安装插件" },
+  { id: "agents", label: "智能体", icon: "users", tip: "专家 / 团队办公室：名册、召唤、协作室" },
+  { id: "mcp", label: "MCP", icon: "link", tip: "MCP 推荐：内置 codegraph / Graphify" },
+  { id: "figma", label: "Figma", icon: "palette", tip: "在系统浏览器打开 Figma（外部设计工具，非本平台内置）" },
+];
+
+const router = useRouter();
+const mode = useSessionModeStore();
+const layout = useLayoutStore();
+
+/** 进入开发者终端：与 MainLayout「编程模式即终端」的既有约定保持一致 */
+function enterDevTerminal(msg: string) {
+  dev.setEnabled(true);
+  mode.setMode("build");
+  closeModal();
+  toast.push(msg);
+}
+
+/** 卡片的统一执行入口：外部模板只传 id，行为分支集中在这里 */
+async function runToolCard(id: string) {
+  switch (id) {
+    case "browser": {
+      const site = webchat.sites.find((s) => s.id === webchat.currentSite) ?? webchat.sites[0];
+      try {
+        await api.openUrl(site?.url || "https://www.bing.com");
+      } catch (e) {
+        toast.push(`打开浏览器失败：${errMsg(e)}`);
+      }
+      closeModal();
+      return;
+    }
+    case "editor": {
+      const proj = useProjectStore();
+      if (!proj.root) {
+        toast.push("还没有构建项目：先在左侧新建或打开项目目录");
+        return;
+      }
+      try {
+        await api.revealLocalPath(proj.root);
+      } catch (e) {
+        toast.push(`打开目录失败：${errMsg(e)}`);
+      }
+      return;
+    }
+    case "changes":
+      layout.showLog = true;
+      closeModal();
+      toast.push("已展开执行日志：快照轮次可一键回滚本轮代码变更");
+      return;
+    case "terminal":
+      enterDevTerminal("已进入开发者终端：需求直发 API，代码落盘后本地编译");
+      return;
+    case "docs":
+      switchTab("deck");
+      return;
+    case "deploy":
+      closeModal();
+      void router.push("/settings?tab=ship");
+      return;
+    case "sites":
+      // 站点管理在控制坞里，跨组件用一次性标志转达；站点属于网页对话，顺带切回聊天模式
+      layout.requestOpenSiteManager();
+      dev.setEnabled(false);
+      mode.setMode("chat");
+      closeModal();
+      return;
+    case "sidechat":
+      dev.setEnabled(false);
+      mode.setMode("chat");
+      closeModal();
+      toast.push("已切回网页对话（内置浏览器）");
+      return;
+    case "plugins":
+      switchTab("discover");
+      return;
+    case "agents":
+      switchTab("office");
+      return;
+    case "mcp":
+      switchTab("mcp");
+      return;
+    case "figma":
+      try {
+        await api.openUrl("https://www.figma.com/files");
+      } catch (e) {
+        toast.push(`打开 Figma 失败：${errMsg(e)}`);
+      }
+      closeModal();
+      return;
+    case "settings":
+      closeModal();
+      void router.push("/settings");
+      return;
+  }
 }
 
 /**
@@ -1553,7 +1671,7 @@ watch(
           <div class="ext-head-title">
             <span class="ext-head-ico"><LineIcon name="puzzle" :size="20" /></span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">专家/团队办公室（含圆桌日志） · 技能天梯热榜（热榜/发现/已安装/添加本地） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
+            <span class="ext-head-sub">工具调度台 · 专家/团队办公室（含圆桌日志） · 技能天梯热榜（热榜/发现/已安装/添加本地） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1587,6 +1705,35 @@ watch(
 
         <!-- ============ Tab 内容 ============ -->
         <div class="ext-body" :class="{ 'ext-body-stack': activeTab === 'discover' }">
+          <!-- ---- Tab · 工具调度台（第一个页签：工具九宫格，点卡片直达 / 执行） ---- -->
+          <div v-show="activeTab === 'tools'" class="ext-section tc-root">
+            <div class="tc-head">
+              <h3 class="tc-title">工具调度台</h3>
+              <p class="tc-sub">使用工具，扩展更多能力</p>
+            </div>
+            <div class="tc-grid">
+              <button
+                v-for="t in toolCards"
+                :key="t.id"
+                class="tc-card"
+                :title="t.tip"
+                @click="runToolCard(t.id)"
+              >
+                <span class="tc-ico"><LineIcon :name="t.icon" :size="22" /></span>
+                <span class="tc-label">{{ t.label }}</span>
+              </button>
+            </div>
+            <div class="tc-divider" />
+            <button
+              class="tc-card tc-card-wide"
+              title="打开全局设置（模型 / 编译 / 环境 / 打包发布）"
+              @click="runToolCard('settings')"
+            >
+              <span class="tc-ico"><LineIcon name="settings" :size="22" /></span>
+              <span class="tc-label">设置</span>
+            </button>
+          </div>
+
           <!-- ---- Tab · 大模型 ---- -->
           <div v-show="activeTab === 'models'" class="ext-section">
             <!-- 算力健康度看板（IPC 直读网关 ProviderHealthPool + RateLedger） -->
@@ -4083,6 +4230,42 @@ watch(
   color: var(--t2);
   line-height: 1.6;
   padding: 2px 0;
+}
+
+/* ===== 工具调度台（第一个页签）：九宫格入口 ===== */
+.tc-root { display: flex; flex-direction: column; gap: 14px; }
+.tc-head { text-align: center; padding: 6px 0 2px; }
+.tc-title { margin: 0; font-size: 22px; font-weight: 700; color: var(--t1); letter-spacing: 0.5px; }
+.tc-sub { margin: 6px 0 0; font-size: var(--fs-12); color: var(--t2); }
+.tc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.tc-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 92px;
+  padding: 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--ink-1);
+  color: var(--t1);
+  font-family: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+  transition: transform 0.14s, border-color 0.14s, background 0.14s;
+}
+.tc-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--ink-1));
+}
+.tc-ico { display: inline-flex; color: var(--accent); }
+.tc-label { font-size: 13px; font-weight: 600; }
+.tc-divider { height: 1px; margin: 4px 0; background: var(--line); }
+.tc-card-wide { width: 100%; }
+@media (max-width: 560px) {
+  .tc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>
 

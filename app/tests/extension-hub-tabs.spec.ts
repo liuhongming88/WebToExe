@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(10); // 已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室，多端协同 + HTML 演示为 V9.2 新增
+    expect(labels.length).toBe(11); // 工具调度台为第一个页签；已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室，多端协同 + HTML 演示为 V9.2 新增
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -50,10 +50,11 @@ describe("扩展中心顶部 Tab", () => {
     wrapper.unmount();
   });
 
-  it("同类项相邻：专家/团队办公室（含圆桌）+多端协同 → MCP/连接器/技能天梯热榜 → 算力/福利/手机 → 提示词最右", () => {
+  it("同类项相邻：工具调度台最先 → 专家/团队办公室（含圆桌）+多端协同 → MCP/连接器/技能天梯热榜 → 算力/福利/手机 → 提示词最右", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
     expect(labels).toEqual([
+      "工具调度台",
       "专家/团队办公室",
       "多端协同",
       "MCP 推荐",
@@ -100,7 +101,7 @@ describe("扩展中心顶部 Tab", () => {
     const nav = wrapper.find(".ext-tabs");
     expect(nav.exists()).toBe(true);
     // 切换后能把激活页签滚入可视区（scrollIntoView 被调用）
-    expect(wrapper.findAll(".ext-tab").length).toBe(10); // 与 tabs 数组一致
+    expect(wrapper.findAll(".ext-tab").length).toBe(11); // 与 tabs 数组一致
     wrapper.unmount();
   });
 });
