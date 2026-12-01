@@ -1082,7 +1082,8 @@ pub struct BuildRequest {
     pub scenes: Vec<Scene>,
     pub project: String,
     pub title: String,
-    /// 工程目录（不存在自动创建）
+    /// 工程目录（不存在自动创建）；也接受 `workspace`（与 /video/render 同名，一份 body 两用）
+    #[serde(alias = "workspace")]
     pub dir: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -1626,5 +1627,17 @@ mod tests {
         s.duration = 0.0;
         let (_, total) = build_html(&[s], "t", 1920, 1080, 30);
         assert!((total - 3.0).abs() < 1e-6);
+    }
+
+    /// `/video/build-project` 与 `/video/render` 共用一份 body：
+    /// 目录字段 `dir` 与 `workspace` 两种写法都要认，客户端不必分叉。
+    #[test]
+    fn build_request_accepts_dir_and_workspace() {
+        let a: BuildRequest =
+            serde_json::from_str(r#"{"dir":"D:\\a","scenes":[]}"#).expect("dir 应可解析");
+        assert_eq!(a.dir, "D:\\a");
+        let b: BuildRequest =
+            serde_json::from_str(r#"{"workspace":"D:\\b","scenes":[]}"#).expect("workspace 应可解析");
+        assert_eq!(b.dir, "D:\\b");
     }
 }
