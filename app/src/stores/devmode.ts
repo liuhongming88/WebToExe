@@ -6,7 +6,7 @@ import { defineStore } from "pinia";
 import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/invoke";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
-import { markDevStreamBeat } from "./devStreamBeat";
+import { markDevStreamBeat, resetDevStreamBeat } from "./devStreamBeat";
 import { isDashboardRequirement } from "./reqLastText";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
@@ -663,6 +663,8 @@ export const useDevmodeStore = defineStore("devmode", {
       streamVisibleLen = 0;
       planStatePrinted = new Map<string, string>();
       streamTurnSeq = 0;
+      // 清空终端即作废本轮心跳，避免看门狗读到上一轮的旧时间戳
+      resetDevStreamBeat();
       this.lines = [];
       this.lineSeq = 0;
       this.streamIndex = -1;
@@ -2914,6 +2916,8 @@ export const useDevmodeStore = defineStore("devmode", {
       useTaskQueueStore().cancelRequested = false;
       // A 级守卫：新一轮任务从零记账（读到哪份文件才算哪份，绝不跨任务继承读取凭证）
       resetWriteGuard();
+      // 新一轮任务：重置流式心跳，防止上一轮残留时间戳让看门狗误判「仍在输出」
+      resetDevStreamBeat();
       await this.bindStream();
       this.log("req", `${req}`);
       const analysisTarget = extractDevAnalysisTarget(req);

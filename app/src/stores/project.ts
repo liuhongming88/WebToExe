@@ -257,6 +257,13 @@ export const useProjectStore = defineStore("project", {
           // 用户亲自挑的目录：后续新需求也用它，不再自动另开项目
           this.autoCreated = false;
           this.autoCreatedFor = "";
+          // 系统目录拦截：probe 只扫源码，C:\Windows 之类没有源码也不会被判为平台目录，
+          // 必须在这里用正则前置拦截，避免把项目根设成系统目录后产物写进去。
+          if (BLOCKED_ROOT_RE.test(this.root || "")) {
+            useLogStore().push("SYS", `已拒绝该目录：系统目录不能作为项目根（${this.root}）`, "err");
+            this.root = null;
+            return;
+          }
           await this.validate();
           // 选完目录立即体检：平台自身源码目录当场拒绝，绝不写进 app/ 再污染 app/dist
           const probe = await this.probe();
@@ -288,6 +295,12 @@ export const useProjectStore = defineStore("project", {
       // 手动打开的历史项目同样视为用户选定目录，不再自动另开
       this.autoCreated = false;
       this.autoCreatedFor = "";
+      // 与 switchTo() 对齐：系统目录一律拒绝作为项目根。
+      if (BLOCKED_ROOT_RE.test(this.root || "")) {
+        useLogStore().push("SYS", `已拒绝打开：系统目录不能作为项目根（${this.root}）`, "err");
+        this.root = null;
+        return "unusable";
+      }
       const state = await this.validate();
       if (state !== "unusable") {
         // 平台自身源码目录一律拒绝（历史项目里也不能残留 app/ 这种根）

@@ -87,7 +87,7 @@ impl BuildOutputStore {
         if !self.is_enabled() {
             return;
         }
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(build_id.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(BuildBuffer {
                 lines: Vec::new(),
@@ -100,9 +100,9 @@ impl BuildOutputStore {
         if !self.is_enabled() {
             return;
         }
-        let map = self.inner.lock().unwrap();
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(buf) = map.get(build_id) {
-            let mut b = buf.lock().unwrap();
+            let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
             b.lines.push(BufferedLine {
                 stream: stream.to_string(),
                 text: text.to_string(),
@@ -118,7 +118,7 @@ impl BuildOutputStore {
     /// 增量拉取：从 offset（含被丢弃部分补偿）开始返回新增行。
     /// 若构建已不存在（未 open 或已 close），alive=false 返回空。
     pub fn pull(&self, build_id: &str, offset: usize) -> BuildOutputSlice {
-        let map = self.inner.lock().unwrap();
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(buf) = map.get(build_id) else {
             return BuildOutputSlice {
                 lines: Vec::new(),
@@ -126,7 +126,7 @@ impl BuildOutputStore {
                 alive: false,
             };
         };
-        let b = buf.lock().unwrap();
+        let b = buf.lock().unwrap_or_else(|e| e.into_inner());
         // offset 是「调用方已看到的总行数」；实际缓存里可能因环形丢弃而缩短，
         // 用 effective = offset.saturating_sub(b.dropped) 映射到当前数组下标。
         let effective = offset.saturating_sub(b.dropped);
@@ -153,13 +153,13 @@ impl BuildOutputStore {
 
     /// 构建结束（finalize_audit）调用：释放缓存，避免内存滞留。
     pub fn close(&self, build_id: &str) {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(build_id);
     }
 
     /// 是否仍有该构建的活跃缓冲（供探测 alive）
     pub fn is_alive(&self, build_id: &str) -> bool {
-        let map = self.inner.lock().unwrap();
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.contains_key(build_id)
     }
 }

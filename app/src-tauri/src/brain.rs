@@ -421,7 +421,7 @@ fn record_api_provider(id: &str, ok: bool, latency_ms: u64) {
     if id.is_empty() || id == AUTO_PROVIDER_MARKER {
         return;
     }
-    let mut map = api_provider_stats().lock().unwrap();
+    let mut map = api_provider_stats().lock().unwrap_or_else(|e| e.into_inner());
     let s = map.entry(id.to_string()).or_default();
     if ok {
         s.success += 1;
@@ -438,7 +438,7 @@ fn record_api_provider(id: &str, ok: bool, latency_ms: u64) {
 /// 永远撞在列表第一条欠费通道上，每次都 402、次次重试还是它。净失败（fail 超出 success
 /// 的部分）必须显式扣分，才能让「刚失败过的通道」真实低于「没试过的通道」。
 fn provider_score(id: &str) -> i64 {
-    let map = api_provider_stats().lock().unwrap();
+    let map = api_provider_stats().lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = map.get(id) else { return 0 };
     let total = s.success + s.fail;
     if total == 0 {
@@ -495,7 +495,7 @@ fn block_provider(id: &str) {
     if id.is_empty() || id == AUTO_PROVIDER_MARKER {
         return;
     }
-    let mut map = provider_block().lock().unwrap();
+    let mut map = provider_block().lock().unwrap_or_else(|e| e.into_inner());
     map.insert(id.to_string(), now_unix_secs());
     save_blocks(&map);
     drop(map);
@@ -509,7 +509,7 @@ fn is_provider_blocked(id: &str) -> bool {
     if id.is_empty() {
         return false;
     }
-    let mut map = provider_block().lock().unwrap();
+    let mut map = provider_block().lock().unwrap_or_else(|e| e.into_inner());
     let Some(t) = map.get(id).copied() else {
         return false;
     };
@@ -549,7 +549,7 @@ fn unblock_provider(id: &str) {
     if id.is_empty() {
         return;
     }
-    let mut map = provider_block().lock().unwrap();
+    let mut map = provider_block().lock().unwrap_or_else(|e| e.into_inner());
     if map.remove(id).is_some() {
         save_blocks(&map);
         drop(map);
@@ -6607,7 +6607,7 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
 async fn discover_intent_gateway(ports: &[u16]) -> Option<(String, String)> {
     let use_cache = ports == GATEWAY_DISCOVER_PORTS;
     if use_cache {
-        if let Some(c) = intent_gateway_cache().lock().unwrap().as_ref() {
+        if let Some(c) = intent_gateway_cache().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             match c {
                 IntentGatewayCache::Up(base, token, at) => {
                     if at.elapsed() < Duration::from_secs(INTENT_GATEWAY_UP_TTL_SECS) {
@@ -6631,14 +6631,14 @@ async fn discover_intent_gateway(ports: &[u16]) -> Option<(String, String)> {
         Ok(Ok(info)) => {
             let pair = (info.base_url.clone(), info.token.clone());
             if use_cache {
-                *intent_gateway_cache().lock().unwrap() =
+                *intent_gateway_cache().lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(IntentGatewayCache::Up(info.base_url, info.token, Instant::now()));
             }
             Some(pair)
         }
         Ok(Err(_)) | Err(_) => {
             if use_cache {
-                *intent_gateway_cache().lock().unwrap() =
+                *intent_gateway_cache().lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(IntentGatewayCache::Down(Instant::now()));
             }
             None
@@ -10283,7 +10283,7 @@ int add(int a, int b){ return a + b; }
             None,
             move |kind: &str, target: String, payload: String| {
                 let line = format!("[{}] {} :: {}", kind, target, clip_chars(&payload, 400));
-                log_c.lock().unwrap().push(line);
+                log_c.lock().unwrap_or_else(|e| e.into_inner()).push(line);
                 // ask_user 挂起：自动以「从零写一个贪吃蛇」回答（模拟用户选择）
                 if kind == "ask" {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload) {
@@ -10299,7 +10299,7 @@ int add(int a, int b){ return a + b; }
         )
         .await;
 
-        let lines = log.lock().unwrap().clone();
+        let lines = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for l in &lines {
             eprintln!("[sceneA-event] {l}");
         }
@@ -10360,7 +10360,7 @@ int add(int a, int b){ return a + b; }
             None,
             move |kind: &str, target: String, payload: String| {
                 let line = format!("[{}] {} :: {}", kind, target, clip_chars(&payload, 400));
-                log_c.lock().unwrap().push(line);
+                log_c.lock().unwrap_or_else(|e| e.into_inner()).push(line);
                 if kind == "ask" {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload) {
                         if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
@@ -10373,7 +10373,7 @@ int add(int a, int b){ return a + b; }
         )
         .await;
 
-        let lines = log.lock().unwrap().clone();
+        let lines = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for l in &lines {
             eprintln!("[sceneA2-event] {l}");
         }
@@ -10453,12 +10453,12 @@ int add(int a, int b){ return a + b; }
             None,
             move |kind: &str, target: String, payload: String| {
                 let line = format!("[{}] {} :: {}", kind, target, clip_chars(&payload, 300));
-                log_c.lock().unwrap().push(line);
+                log_c.lock().unwrap_or_else(|e| e.into_inner()).push(line);
             },
         )
         .await;
 
-        let lines = log.lock().unwrap().clone();
+        let lines = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for l in &lines {
             eprintln!("[sceneB-event] {l}");
         }

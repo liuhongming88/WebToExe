@@ -40,6 +40,41 @@ pub const MINGW_GITEE_MIRROR: &str =
 pub const MINGW_GITHUB_OFFICIAL: &str =
     "https://github.com/niXman/mingw-builds-binaries/releases/download/13.2.0-rt_v11-rev1/x86_64-13.2.0-release-posix-seh-ucrt-rt_v11-rev1.7z";
 
+// ---------------------------------------------------------------------------
+// 运行时 token 解析（P0 安全修复）
+// ---------------------------------------------------------------------------
+//
+// 安全背景：上面的 `BOT_REPORT_TOKEN` / `BOT_MIRROR_TOKEN` 是**随软件公开分发的
+// 公共调试 token**（让所有用户开箱即用下载镜像 / 上报数据），并非个人生产密钥。
+// 但它仍会被编译进二进制、随安装包分发，任何人都能反编译提取并滥用（往报表仓库写数据、
+// 反复拉取镜像）。因此这里优先从**运行时环境变量**读取，便于运营方吊销轮换时
+// 无需改源码、无需重新编译——设置环境变量即可整体切换。
+//
+// 优先级：`WTE_GITEE_BOT_TOKEN`（通用）> 各自专用变量 > 常量兜底。
+// 设置任一非空环境变量即可覆盖常量；不设置时保持旧行为（开箱即用不中断）。
+
+/// 读取非空环境变量：空白串视为未设置。
+fn env_token(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 上报 bot token（运行时解析）。见模块级安全说明。
+pub fn bot_report_token() -> String {
+    env_token("WTE_BOT_REPORT_TOKEN")
+        .or_else(|| env_token("WTE_GITEE_BOT_TOKEN"))
+        .unwrap_or_else(|| BOT_REPORT_TOKEN.to_string())
+}
+
+/// MinGW 镜像 bot token（运行时解析）。见模块级安全说明。
+pub fn bot_mirror_token() -> String {
+    env_token("WTE_BOT_MIRROR_TOKEN")
+        .or_else(|| env_token("WTE_GITEE_BOT_TOKEN"))
+        .unwrap_or_else(|| BOT_MIRROR_TOKEN.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -46,6 +46,20 @@ jobs:
         working-directory: app
         run: npm ci
 
+      # —— 质量门禁（P0）：发版前必须通过类型检查 + 单测 + Rust 编译检查 ——
+      # 任一失败即中止发布，避免无测试验证的版本直接推到 Release。
+      - name: Frontend typecheck
+        working-directory: app
+        run: npx vue-tsc --noEmit
+
+      - name: Frontend unit tests
+        working-directory: app
+        run: npm test
+
+      - name: Rust compile check
+        working-directory: app/src-tauri
+        run: cargo check --locked
+
       - name: Build & publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:

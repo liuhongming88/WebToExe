@@ -414,7 +414,7 @@ fn default_endpoint() -> String { crate::gitee_tokens::DEFAULT_GITEE_ENDPOINT.to
 /// 内置 Gitee bot token（仓库级：仅 WebToExeLhm-reports contents 写权限，可随时吊销轮换）。
 /// 所有用户装完软件自动生效，点「立即上报」直接发到 liuhongming88/WebToExeLhm-reports。
 /// 用户在 SettingsView 里手填 token 时覆盖此默认。
-fn default_token() -> String { crate::gitee_tokens::BOT_REPORT_TOKEN.to_string() }
+fn default_token() -> String { crate::gitee_tokens::bot_report_token() }
 
 fn report_config_path() -> std::path::PathBuf {
     app_data().join("report_config.json")

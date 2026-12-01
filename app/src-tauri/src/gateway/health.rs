@@ -241,7 +241,7 @@ impl ProviderHealthPool {
         };
         let now_ms = unix_ms();
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         for (id, snap) in file.channels {
             if snap.until_ms <= now_ms {
                 continue;
@@ -270,7 +270,7 @@ impl ProviderHealthPool {
     fn persist_cooldowns(&self) {
         let now = Instant::now();
         let now_ms = unix_ms();
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let mut channels = HashMap::new();
         for (id, s) in states.iter() {
             let Some(until) = s.degraded_until else {
@@ -321,7 +321,7 @@ impl ProviderHealthPool {
     }
 
     fn score_at(&self, key: &str, now: Instant) -> f64 {
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         states
             .get(key)
             .map(|s| s.score(now))
@@ -336,7 +336,7 @@ impl ProviderHealthPool {
     /// 该渠道剩余冷却时长（未降级 = 0）。供看板与单测读取「它究竟被锁了多久」。
     pub fn degraded_left(&self, key: &str) -> Duration {
         let now = Instant::now();
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         states
             .get(key)
             .and_then(|s| s.degraded_until)
@@ -345,14 +345,14 @@ impl ProviderHealthPool {
     }
 
     fn is_available_at(&self, key: &str, now: Instant) -> bool {
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         !states.get(key).map(|s| s.degraded(now)).unwrap_or(false)
     }
 
     /// 一次性取全部已知渠道评分快照（避免排序时反复加锁）。
     pub fn ranks(&self) -> HashMap<String, f64> {
         let now = Instant::now();
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         states
             .iter()
             .map(|(k, s)| (k.clone(), s.score(now)))
@@ -363,7 +363,7 @@ impl ProviderHealthPool {
     pub fn note_success(&self, key: &str, latency_ms: u64) {
         let now = Instant::now();
         {
-            let mut states = self.states.lock().unwrap();
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
             let s = states.entry(key.to_string()).or_default();
             s.total = s.total.saturating_add(1);
             s.success = s.success.saturating_add(1);
@@ -382,7 +382,7 @@ impl ProviderHealthPool {
     pub fn note_failure(&self, key: &str, status: Option<u16>, latency_ms: u64, err: &str) {
         let now = Instant::now();
         {
-            let mut states = self.states.lock().unwrap();
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
             let s = states.entry(key.to_string()).or_default();
             s.total = s.total.saturating_add(1);
             s.last_error = Some(err.to_string());
@@ -417,7 +417,7 @@ impl ProviderHealthPool {
     pub fn note_hard_block(&self, key: &str, latency_ms: u64, err: &str) {
         let now = Instant::now();
         {
-            let mut states = self.states.lock().unwrap();
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
             let s = states.entry(key.to_string()).or_default();
             s.total = s.total.saturating_add(1);
             s.last_error = Some(err.to_string());
@@ -435,7 +435,7 @@ impl ProviderHealthPool {
         let key = host_key(host);
         let now = Instant::now();
         {
-            let mut states = self.states.lock().unwrap();
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
             let s = states.entry(key).or_default();
             s.total = s.total.saturating_add(1);
             s.last_error = Some(err.to_string());
@@ -460,7 +460,7 @@ impl ProviderHealthPool {
     /// 就是几十次 429。改为定点探测（15 分钟一次）后，恢复速度和请求量解耦。
     pub fn claim_probe(&self, key: &str) -> bool {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let s = states.entry(key.to_string()).or_default();
         match s.probe_at {
             Some(t) if now.duration_since(t) < PROBE_INTERVAL => false,
@@ -476,7 +476,7 @@ impl ProviderHealthPool {
     pub fn note_quota_error(&self, key: &str, latency_ms: u64, err: &str) {
         let now = Instant::now();
         {
-            let mut states = self.states.lock().unwrap();
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
             let s = states.entry(key.to_string()).or_default();
             s.total = s.total.saturating_add(1);
             s.last_error = Some(err.to_string());
@@ -495,7 +495,7 @@ impl ProviderHealthPool {
     pub fn note_probe_timeout(&self, key: &str, latency_ms: u64, err: &str) {
         let now = Instant::now();
         {
-            let mut states = self.states.lock().unwrap();
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
             let s = states.entry(key.to_string()).or_default();
             s.total = s.total.saturating_add(1);
             s.last_error = Some(err.to_string());
@@ -516,7 +516,7 @@ impl ProviderHealthPool {
     /// `budget`：厂商级每日 Token 预算账本，用于给每行附带额度水位（None = 不展示）。
     pub fn snapshot_all(&self, budget: Option<&super::budget::BudgetLedger>) -> Vec<HealthSnapshot> {
         let now = Instant::now();
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         super::catalog::pool()
             .iter()
             .map(|e| {
@@ -713,10 +713,10 @@ mod tests {
     fn latency_ema_smooths() {
         let pool = ProviderHealthPool::new();
         pool.note_success("k", 1000);
-        assert_eq!(pool.states.lock().unwrap().get("k").unwrap().latency_ms_ema, 1000.0);
+        assert_eq!(pool.states.lock().unwrap_or_else(|e| e.into_inner()).get("k").unwrap().latency_ms_ema, 1000.0);
         pool.note_success("k", 2000);
         // EMA: 1000*0.6 + 2000*0.4 = 1400
-        let ema = pool.states.lock().unwrap().get("k").unwrap().latency_ms_ema;
+        let ema = pool.states.lock().unwrap_or_else(|e| e.into_inner()).get("k").unwrap().latency_ms_ema;
         assert!((ema - 1400.0).abs() < 1.0, "EMA 平滑计算，得到 {ema}");
     }
 
@@ -763,7 +763,7 @@ mod tests {
         // 成功一次必须彻底复位（否则节点恢复后会永远背着 6 小时档）
         pool.note_success("dead-429", 200);
         assert_eq!(
-            pool.states.lock().unwrap().get("dead-429").unwrap().consecutive_failures,
+            pool.states.lock().unwrap_or_else(|e| e.into_inner()).get("dead-429").unwrap().consecutive_failures,
             0
         );
     }

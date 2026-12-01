@@ -184,7 +184,7 @@ struct BusyGuard {
 
 impl BusyGuard {
     fn acquire(plugin_id: &str) -> Result<Self, AppError> {
-        let mut g = busy().lock().unwrap();
+        let mut g = busy().lock().unwrap_or_else(|e| e.into_inner());
         if g.contains(plugin_id) {
             return Err(AppError::new(
                 "PLUGIN_BUSY",
@@ -202,7 +202,7 @@ impl BusyGuard {
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         if self.armed {
-            busy().lock().unwrap().remove(&self.plugin_id);
+            busy().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.plugin_id);
         }
     }
 }
@@ -941,7 +941,7 @@ fn put_pooled(mut p: PooledProcess) {
 /// 由 lib.rs 在 `.run()` 返回后调用（幂等安全）。
 pub fn kill_all_pooled_processes() {
     if let Some(pool) = PLUGIN_PROCESS_POOL.get() {
-        let mut guard = pool.lock().unwrap();
+        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
         for p in guard.drain(..) {
             dispose_pooled(p);
         }
@@ -952,7 +952,7 @@ pub fn kill_all_pooled_processes() {
 /// 防止已删除目录的插件进程被后续调用复用。幂等安全（未池化则无操作）。
 pub fn evict_plugin_pooled(plugin_id: &str) {
     if let Some(pool) = PLUGIN_PROCESS_POOL.get() {
-        let mut guard = pool.lock().unwrap();
+        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
         let mut i = 0;
         while i < guard.len() {
             if guard[i].plugin_id == plugin_id {
@@ -970,7 +970,7 @@ pub fn evict_plugin_pooled(plugin_id: &str) {
 #[cfg(test)]
 fn clear_plugin_pool_for_test() {
     if let Some(pool) = PLUGIN_PROCESS_POOL.get() {
-        let mut guard = pool.lock().unwrap();
+        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
         for p in guard.drain(..) {
             dispose_pooled(p);
         }
@@ -982,7 +982,7 @@ fn clear_plugin_pool_for_test() {
 fn plugin_pool_len() -> usize {
     PLUGIN_PROCESS_POOL
         .get()
-        .map(|p| p.lock().unwrap().len())
+        .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()).len())
         .unwrap_or(0)
 }
 
@@ -991,7 +991,7 @@ fn plugin_pool_len() -> usize {
 fn plugin_pool_has(id: &str) -> bool {
     PLUGIN_PROCESS_POOL
         .get()
-        .map(|p| p.lock().unwrap().iter().any(|q| q.plugin_id == id))
+        .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|q| q.plugin_id == id))
         .unwrap_or(false)
 }
 
@@ -1002,7 +1002,7 @@ fn plugin_pool_entries(id: &str) -> usize {
         .get()
         .map(|p| {
             p.lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .filter(|q| q.plugin_id == id)
                 .count()
@@ -1519,7 +1519,7 @@ pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<Comp
     // 冷却：上次查询失败（有插件但调用失败）后 30s 内直接回落，不反复等超时。
     {
         let cooldown = TOOLCHAIN_QUERY_COOLDOWN.get_or_init(|| Mutex::new(None));
-        if let Some(last) = *cooldown.lock().unwrap() {
+        if let Some(last) = *cooldown.lock().unwrap_or_else(|e| e.into_inner()) {
             if last.elapsed() < TOOLCHAIN_QUERY_COOLDOWN_DURATION {
                 return None;
             }
@@ -1591,7 +1591,7 @@ pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<Comp
     let mut cooldown = TOOLCHAIN_QUERY_COOLDOWN
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .unwrap();
+        .unwrap_or_else(|e| e.into_inner());
     *cooldown = Some(Instant::now());
     None
 }
@@ -1773,7 +1773,7 @@ mod tests {
             }
         }
         fn all(&self) -> Vec<(String, Value)> {
-            self.events.lock().unwrap().clone()
+            self.events.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
         fn stream_deltas(&self, plugin_id: &str) -> Vec<String> {
             self.all()
@@ -1798,7 +1798,7 @@ mod tests {
 
     impl PluginEventSink for CaptureSink {
         fn emit_event(&self, event: &str, payload: Value) {
-            self.events.lock().unwrap().push((event.to_string(), payload));
+            self.events.lock().unwrap_or_else(|e| e.into_inner()).push((event.to_string(), payload));
         }
     }
 
@@ -2061,7 +2061,7 @@ rl.on('line', (line) => {{
 
     /// 测试入口：串行化所有触碰进程池的调用（见 `POOL_TEST_LOCK`）。
     fn call(params: CallPluginParams, dir: &Path) -> Result<CallPluginResult, AppError> {
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         call_impl(params, dir)
     }
 
@@ -2092,7 +2092,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
         let dir = write_fake_plugin("reuse");
         let p = CallPluginParams {
@@ -2117,7 +2117,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
         let mut dirs = Vec::new();
         // 依次调用 4 个不同插件：池上限 3 → 第 4 个应淘汰最久未用的 poolA
@@ -2155,7 +2155,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
         let dir = write_fake_skill_plugin(
             "skillprobe",
@@ -2176,7 +2176,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
         // 把真实内置 toolknit 插件复制到临时目录（隔离 %APPDATA%，结构同生产）
         let parent = std::env::temp_dir().join(format!("wte-toolknit-{}", uuid::Uuid::new_v4()));
@@ -2208,7 +2208,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
         let dir = write_fake_skill_plugin("skillmissing", "某手册");
         // 不存在的插件 id → 回退 None，绝不停摆主脑
@@ -2361,7 +2361,7 @@ rl.on('line', (line) => {{
         }
         // 进程池是全局静态：本测试直调 call_plugin_method_impl（不经会加锁的 `call()`），
         // 若不持锁就会与 LRU 淘汰等测试并行互踩——多塞一个条目进池，池上限淘汰对象就错位。
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = write_fake_plugin("wdhang");
         let p = CallPluginParams {
             plugin_id: "fake-wdhang".into(),
@@ -2405,7 +2405,7 @@ rl.on('line', (line) => {{
             return;
         }
         // 同上：直调 impl 会污染全局进程池，须持 POOL_TEST_LOCK 串行化。
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 内联插件：handshake + hang（先发 delta，再永久挂起）
         let dir = std::env::temp_dir().join(format!(
             "wte-rpc-wdnodone-{}",
@@ -2542,7 +2542,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         }
         // 进程池是全局静态：直调 impl 须持锁，否则会污染 LRU 淘汰等并行测试的池状态。
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = write_fake_plugin("smoke");
         let sink = CaptureSink::new();
         let p = CallPluginParams {
@@ -2620,7 +2620,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         }
         // 同上：本测试成功调用的插件进程会入池，必须持锁串行化。
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = write_fake_plugin("smoke2");
         let sink = CaptureSink::new();
         let p = CallPluginParams {
@@ -2682,7 +2682,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         }
         // 进程池是全局静态：与其他 spawn 插件的测试串行化，避免并行竞争污染池状态。
-        let _g = POOL_TEST_LOCK.lock().unwrap();
+        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
 
         // 1) 坏代码：窗口代码却缺 CreateRoundRectRgn → 应报 error

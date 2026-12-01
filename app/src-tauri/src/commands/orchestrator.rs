@@ -449,10 +449,10 @@ mod tests {
     fn registry_insert_and_cancel() {
         let st = OrchestratorState::new();
         {
-            let mut tasks = st.tasks.lock().unwrap();
+            let mut tasks = st.tasks.lock().unwrap_or_else(|e| e.into_inner());
             tasks.insert("t1".into(), Arc::new(AtomicBool::new(false)));
         }
-        let tasks = st.tasks.lock().unwrap();
+        let tasks = st.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let flag = tasks.get("t1").unwrap();
         assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
     }

@@ -412,7 +412,7 @@ impl Dim4Ledger {
         for w in map.values_mut() {
             w.prune(now);
         }
-        *self.windows.lock().unwrap() = map;
+        *self.windows.lock().unwrap_or_else(|e| e.into_inner()) = map;
     }
 
     fn save(&self) {
@@ -420,7 +420,7 @@ impl Dim4Ledger {
             return;
         }
         let now = now_ms();
-        let mut map = self.windows.lock().unwrap().clone();
+        let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for w in map.values_mut() {
             w.prune(now);
         }
@@ -449,7 +449,7 @@ impl Dim4Ledger {
     /// 请求进入前：四维是否允许（含本次预估 Token）。
     pub fn allow(&self, key: &str, limits: Dim4Limits, want_tokens: u64) -> Result<(), Dim4Block> {
         let now = now_ms();
-        let mut states = self.windows.lock().unwrap();
+        let mut states = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         let w = states.entry(key.to_string()).or_default();
         w.prune(now);
 
@@ -492,7 +492,7 @@ impl Dim4Ledger {
     pub fn record_request(&self, key: &str) {
         let now = now_ms();
         {
-            let mut states = self.windows.lock().unwrap();
+            let mut states = self.windows.lock().unwrap_or_else(|e| e.into_inner());
             let w = states.entry(key.to_string()).or_default();
             w.prune(now);
             w.req_ts.push(now);
@@ -507,7 +507,7 @@ impl Dim4Ledger {
         }
         let now = now_ms();
         {
-            let mut states = self.windows.lock().unwrap();
+            let mut states = self.windows.lock().unwrap_or_else(|e| e.into_inner());
             let w = states.entry(key.to_string()).or_default();
             w.prune(now);
             w.tok.push((now, tokens));
@@ -518,7 +518,7 @@ impl Dim4Ledger {
     /// 看板：四维已用快照。
     pub fn usage(&self, key: &str) -> (u32, u32, u64, u64) {
         let now = now_ms();
-        let mut states = self.windows.lock().unwrap();
+        let mut states = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         let w = states.entry(key.to_string()).or_default();
         w.prune(now);
         (
@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn quota_requests_limit_blocks_after_max() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 用环境变量把限额降到 3，避免真的打满默认 100
         std::env::set_var("WTE_QUOTA_REQUESTS", "3");
         let mut q = QuotaState::today();
@@ -587,7 +587,7 @@ mod tests {
 
     #[test]
     fn quota_token_limit_blocks() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("WTE_QUOTA_TOKENS", "1000");
         let mut q = QuotaState::today();
         q.add_tokens(900); // 900 < 1000

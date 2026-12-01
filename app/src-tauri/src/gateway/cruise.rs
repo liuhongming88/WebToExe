@@ -212,7 +212,7 @@ impl CruiseLog {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.buf.push_back(CruiseEvent {
             ts: now,
             kind: kind.to_string(),
@@ -224,7 +224,7 @@ impl CruiseLog {
         }
     }
     pub fn recent(&self, limit: usize) -> Vec<CruiseEvent> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.buf.iter().rev().take(limit).cloned().collect()
     }
 }
@@ -277,36 +277,36 @@ impl StatsLedger {
         }
     }
     pub fn snapshot(&self) -> CruiseStats {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.clone()
     }
     pub fn add_found(&self, n: u64) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.pools_found = g.pools_found.saturating_add(n);
         save_stats(&g);
     }
     pub fn add_verified(&self, n: u64) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.pools_verified = g.pools_verified.saturating_add(n);
         save_stats(&g);
     }
     pub fn add_cooling(&self) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.coolings = g.coolings.saturating_add(1);
         save_stats(&g);
     }
     pub fn add_switchover(&self) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.switchovers = g.switchovers.saturating_add(1);
         save_stats(&g);
     }
     pub fn add_claimed(&self, yuan: f64) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.quota_claimed_yuan += yuan;
         g.claims_succeeded = g.claims_succeeded.saturating_add(1);
@@ -314,13 +314,13 @@ impl StatsLedger {
     }
     /// 记一次领取尝试（无论页面是否回传成功，先计入尝试数，便于控制台看真实转化）。
     pub fn add_claim_attempt(&self) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.claims_attempted = g.claims_attempted.saturating_add(1);
         save_stats(&g);
     }
     pub fn mark_scan_done(&self) {
-        let mut g = self.stats.lock().unwrap();
+        let mut g = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         g.rollover_if_needed();
         g.last_scan_at = now_rfc3339();
         save_stats(&g);
@@ -1190,7 +1190,7 @@ mod tests {
         ledger.add_verified(2);
         // 手工塞成昨天
         {
-            let mut g = ledger.stats.lock().unwrap();
+            let mut g = ledger.stats.lock().unwrap_or_else(|e| e.into_inner());
             g.date = "1970-01-01".into();
         }
         let snap = ledger.snapshot(); // rollover

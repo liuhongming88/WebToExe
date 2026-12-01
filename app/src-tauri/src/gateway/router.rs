@@ -411,11 +411,11 @@ async fn health(State(state): State<GatewayState>) -> impl IntoResponse {
 /// 返回 { date, requests, tokens, requestLimit, tokenLimit, remaining }。
 async fn usage(State(state): State<GatewayState>) -> impl IntoResponse {
     let (requests, tokens, req_limit, tok_limit) = {
-        let q = state.quota.lock().unwrap();
+        let q = state.quota.lock().unwrap_or_else(|e| e.into_inner());
         q.usage()
     };
     Json(json!({
-        "date": state.quota.lock().unwrap().date,
+        "date": state.quota.lock().unwrap_or_else(|e| e.into_inner()).date,
         "requests": requests,
         "tokens": tokens,
         "requestLimit": req_limit,
@@ -457,7 +457,7 @@ fn check_auth(headers: &HeaderMap, expect: &str) -> bool {
 /// 注意：这是 **v2 关闭时的回退路径**。文案已统一成「平台每日赠送额度」口径——
 /// 旧的「今日免费 Token 已用完（单设备每日约 …）」说法会让人以为在甩锅给上游，已下线。
 fn check_quota(quota: &Mutex<QuotaState>) -> Option<Response> {
-    let mut q = quota.lock().unwrap();
+    let mut q = quota.lock().unwrap_or_else(|e| e.into_inner());
     match q.check() {
         QuotaDecision::Allow { .. } => None,
         QuotaDecision::ExceededRequests { limit } => Some(json_error(
@@ -529,7 +529,7 @@ async fn chat_completions(
                 // v2 额度路径的请求限额与旧路径同源：`state.quota` 已把「env/默认」或
                 // 测试注入（with_limits）固定到 request_limit。此前 v2 单独读 env，导致
                 // start_server_with_limits 注入的限额被忽略（smoke_quota_exceeded 拿不到 429）。
-                let req_limit = state.quota.lock().unwrap().request_limit();
+                let req_limit = state.quota.lock().unwrap_or_else(|e| e.into_inner()).request_limit();
                 if core.requests_today() >= req_limit {
                     return json_error(
                         429,
@@ -549,7 +549,7 @@ async fn chat_completions(
                 if let Some(err) = check_quota(&state.quota) {
                     return err;
                 }
-                state.quota.lock().unwrap().record_request();
+                state.quota.lock().unwrap_or_else(|e| e.into_inner()).record_request();
             }
         } else if let Some(err) = check_quota(&state.quota) {
             return err;
@@ -557,7 +557,7 @@ async fn chat_completions(
         // 旧口径：请求次数按「进入网关」计（防空消息爆破）；v2 已在上面 `note_request` 计过。
         // v2 disabled 时上方 else-if 只 check 未 record，这里补 record；v2 enabled 时此分支不执行。
         if !crate::quota_core::enabled() {
-            state.quota.lock().unwrap().record_request();
+            state.quota.lock().unwrap_or_else(|e| e.into_inner()).record_request();
         }
     }
     let quota = state.quota.clone();
@@ -711,7 +711,7 @@ async fn chat_completions(
                                 Some(v2_prompt_tokens + est as u64),
                             );
                         } else {
-                            quota.lock().unwrap().add_tokens(est);
+                            quota.lock().unwrap_or_else(|e| e.into_inner()).add_tokens(est);
                         }
                         Json(agg).into_response()
                     }
@@ -779,7 +779,7 @@ fn counting_body(body: Body, quota: Arc<Mutex<QuotaState>>) -> Body {
         if let Ok(bytes) = chunk {
             let est = estimate_tokens(bytes.len());
             if est > 0 {
-                quota.lock().unwrap().add_tokens(est);
+                quota.lock().unwrap_or_else(|e| e.into_inner()).add_tokens(est);
             }
         }
     });

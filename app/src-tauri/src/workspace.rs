@@ -38,7 +38,15 @@ fn load() -> Workspace {
     let Ok(raw) = std::fs::read_to_string(workspace_path()) else {
         return Workspace::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    match serde_json::from_str(&raw) {
+        Ok(ws) => ws,
+        Err(e) => {
+            // 旧逻辑 unwrap_or_default() 静默返回空列表，用户「历史项目全没了」却无任何线索。
+            // 这里保留降级（不阻断启动），但记一条 stderr 便于排查文件损坏。
+            eprintln!("[wte] workspace.json 解析失败，按空列表处理：{e}");
+            Workspace::default()
+        }
+    }
 }
 
 fn save(ws: &Workspace) -> Result<(), crate::error::AppError> {

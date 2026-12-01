@@ -108,7 +108,7 @@ impl CircuitBreaker {
     /// 不等连续失败爬坡，第一次就把冷宫直接拉到 6 小时（对齐 health 的 note_hard_block）。
     pub fn record_hard_block(&self, key: &str) {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
         // 直接抬到硬阈值之上，后续即便再来普通失败也继续落在硬冷宫档，不会回落到 30s
         st.consecutive_failures = st.consecutive_failures.max(6).saturating_add(1);
@@ -118,7 +118,7 @@ impl CircuitBreaker {
     // ---- 带显式时刻的内部实现（供单测模拟时间，不暴露公开 API） ----
 
     fn allow_at(&self, key: &str, now: Instant) -> bool {
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         match states.get(key) {
             Some(s) => !s.in_cooldown(now),
             None => true,
@@ -126,12 +126,12 @@ impl CircuitBreaker {
     }
 
     fn is_healthy_at(&self, key: &str, now: Instant) -> bool {
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         states.get(key).map(|s| s.is_healthy(now)).unwrap_or(false)
     }
 
     fn record_success_at(&self, key: &str, now: Instant) {
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
         st.healthy_until = Some(now + HEALTHY_TTL);
         st.cooldown_until = None;
@@ -145,7 +145,7 @@ impl CircuitBreaker {
     /// 失败记账内核：429 用 30s 起步的短冷却，其它失败保持 10min 起步。
     /// 两者都按连续失败次数指数退避，分别封顶 30min / 1h。
     fn record_failure_status_at(&self, key: &str, now: Instant, status: Option<u16>) {
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
         st.consecutive_failures = st.consecutive_failures.saturating_add(1);
         let (base, cap) = if status == Some(429) {
@@ -263,7 +263,7 @@ mod tests {
         // 前 5 次：仍按指数退避封顶 1h
         for i in 1..=5 {
             cb.record_failure_at("k", start);
-            let cooldown = match cb.states.lock().unwrap().get("k").unwrap().cooldown_until {
+            let cooldown = match cb.states.lock().unwrap_or_else(|e| e.into_inner()).get("k").unwrap().cooldown_until {
                 Some(t) => t - start,
                 None => Duration::from_secs(0),
             };
@@ -275,7 +275,7 @@ mod tests {
         }
         // 第 6 次：连续失败达硬阈值 → 长冷宫 6h（免费池当天没额度的节点不该每 30 分钟被锤）
         cb.record_failure_at("k", start);
-        let cooldown = match cb.states.lock().unwrap().get("k").unwrap().cooldown_until {
+        let cooldown = match cb.states.lock().unwrap_or_else(|e| e.into_inner()).get("k").unwrap().cooldown_until {
             Some(t) => t - start,
             None => Duration::from_secs(0),
         };
@@ -289,14 +289,14 @@ mod tests {
         cb.record_hard_block("dead");
         let start = Instant::now();
         assert!(!cb.allow_at("dead", start), "记完应当直接处于冷宫");
-        let left = cb.states.lock().unwrap().get("dead").unwrap().cooldown_until.unwrap() - start;
+        let left = cb.states.lock().unwrap_or_else(|e| e.into_inner()).get("dead").unwrap().cooldown_until.unwrap() - start;
         assert!(
             left >= COOLDOWN_HARD_BLOCK - Duration::from_secs(2),
             "硬冷宫应约 6 小时，实际 {left:?}"
         );
         // 后续普通失败仍落在硬冷宫档，不回落
         cb.record_failure_status_at("dead", start, Some(429));
-        let left = cb.states.lock().unwrap().get("dead").unwrap().cooldown_until.unwrap() - start;
+        let left = cb.states.lock().unwrap_or_else(|e| e.into_inner()).get("dead").unwrap().cooldown_until.unwrap() - start;
         assert!(left >= COOLDOWN_HARD_BLOCK - Duration::from_secs(2), "不应回落到 30s 档");
     }
 

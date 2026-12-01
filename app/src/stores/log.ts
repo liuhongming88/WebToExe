@@ -79,6 +79,26 @@ function persist(line: string) {
   }, 1500);
 }
 
+/**
+ * 立即把积压日志写盘（关窗 / 清空前调用）。
+ * persist 的 1.5s 批量节流在进程被强关时会丢掉最多 1.5s 的日志，调试现场难还原。
+ * 这里补一个同步 flush 兜底，挂到 beforeunload；模块级 ES 只加载一次，不会重复挂载。
+ */
+export function flushHistoryLog(): void {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (pending.length === 0) return;
+  const batch = pending;
+  pending = [];
+  api.appendHistoryLog(dayStamp(), batch).catch(() => {});
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", flushHistoryLog);
+}
+
 export const useLogStore = defineStore("log", {
   state: () => ({
     entries: [] as LogEntry[],

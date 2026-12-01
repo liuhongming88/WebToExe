@@ -421,7 +421,16 @@ impl Adapters {
                 apply_overrides(site, o);
             }
         }
-        let json = serde_json::to_string(&merged).unwrap_or_else(|_| "{\"sites\":[]}".to_string());
+        let json = match serde_json::to_string(&merged) {
+            Ok(j) => j,
+            Err(e) => {
+                // 序列化失败极罕见（结构体含非法值才会发生）。旧逻辑静默降级为空站点表，
+                // 用户只看到「网页适配全挂」却无任何线索；这里补一条 stderr 便于排查，
+                // 同时仍降级为空表，避免把坏数据注入网页导致整页脚本中断。
+                eprintln!("[wte] adapters 序列化失败，注入空站点表：{e}");
+                "{\"sites\":[]}".to_string()
+            }
+        };
         format!("window.__WTE_ADAPTERS__ = {json};")
     }
 }

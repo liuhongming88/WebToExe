@@ -55,7 +55,12 @@ pub struct InstalledDb {
 
 /// 工具链根目录：%APPDATA%/WebToExeLhm
 pub fn app_data_root() -> PathBuf {
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    // data_dir() 在 Windows 上恒为 %APPDATA%；仅极端环境（无环境变量的服务账户等）才可能为 None。
+    // 旧逻辑回退当前目录 "."——一旦 CWD 只读，所有配置/记忆都会静默写盘失败。
+    // 改为 data_dir → home → temp 的安全链，保证总能落在一个可写位置。
+    let base = dirs::data_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir);
     base.join("WebToExeLhm")
 }
 
@@ -430,7 +435,7 @@ impl ToolchainManager {
         if url.contains("gitee.com") {
             req_builder = req_builder.header(
                 reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", crate::gitee_tokens::BOT_MIRROR_TOKEN),
+                format!("Bearer {}", crate::gitee_tokens::bot_mirror_token()),
             );
         }
         let resp = req_builder

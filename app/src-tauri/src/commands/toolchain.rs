@@ -103,14 +103,14 @@ pub async fn install_toolchain(
 ) -> Result<InstallAccepted, AppError> {
     // 已在安装中则拒绝重复
     {
-        let installs = state.installs.lock().unwrap();
+        let installs = state.installs.lock().unwrap_or_else(|e| e.into_inner());
         if installs.contains_key(&id) {
             return Ok(InstallAccepted { accepted: false });
         }
     }
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        let mut installs = state.installs.lock().unwrap();
+        let mut installs = state.installs.lock().unwrap_or_else(|e| e.into_inner());
         installs.insert(id.clone(), cancel.clone());
     }
 
@@ -124,7 +124,7 @@ pub async fn install_toolchain(
             .install(&id, &manifest, cancel.clone(), &handle)
             .await;
         let installs = handle.state::<AppState>();
-        installs.installs.lock().unwrap().remove(&id);
+        installs.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     });
 
     Ok(InstallAccepted { accepted: true })
@@ -145,7 +145,7 @@ pub async fn uninstall_toolchain(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<UninstallResult, AppError> {
-    if state.installs.lock().unwrap().contains_key(&id) {
+    if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) {
         return Err(AppError::internal().with_detail("工具链安装进行中，暂不能卸载"));
     }
     let mgr = ToolchainManager::new();
@@ -159,7 +159,7 @@ pub async fn cancel_toolchain_install(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<SimpleOk, AppError> {
-    let installs = state.installs.lock().unwrap();
+    let installs = state.installs.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flag) = installs.get(&id) {
         flag.store(true, Ordering::Relaxed);
         Ok(SimpleOk { ok: true })
@@ -229,24 +229,24 @@ pub async fn ensure_runtime(
         return Ok(st);
     }
     // 去重：已在安装中则等待其完成（轮询状态，避免重复下载）
-    if state.installs.lock().unwrap().contains_key(&id) {
+    if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) {
         for _ in 0..600 {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             let s = mgr.status(&id, &state.manifest);
             if s.state == crate::toolchain::ToolchainState::Ready {
                 return Ok(s);
             }
-            if !state.installs.lock().unwrap().contains_key(&id) {
+            if !state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) {
                 break;
             }
         }
         return Ok(mgr.status(&id, &state.manifest));
     }
     let cancel = Arc::new(AtomicBool::new(false));
-    state.installs.lock().unwrap().insert(id.clone(), cancel.clone());
+    state.installs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), cancel.clone());
     let manifest = state.manifest.clone();
     let result = mgr.install(&id, &manifest, cancel.clone(), &app).await;
-    state.installs.lock().unwrap().remove(&id);
+    state.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     result?;
     Ok(mgr.status(&id, &state.manifest))
 }
@@ -268,17 +268,17 @@ pub async fn fix_all_env(
         if st.state == crate::toolchain::ToolchainState::Ready {
             continue;
         }
-        if state.installs.lock().unwrap().contains_key(id_str) {
+        if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id_str) {
             continue;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         state
             .installs
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id_str.to_string(), cancel.clone());
         let _ = mgr.install(id_str, &manifest, cancel.clone(), &app).await;
-        state.installs.lock().unwrap().remove(id_str);
+        state.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(id_str);
     }
     Ok(ids
         .iter()
@@ -307,17 +307,17 @@ pub async fn startup_auto_ensure(
         if st.state == crate::toolchain::ToolchainState::Ready {
             continue;
         }
-        if state.installs.lock().unwrap().contains_key(id) {
+        if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id) {
             continue;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         state
             .installs
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_string(), cancel.clone());
         let _ = mgr.install(id, &manifest, cancel.clone(), &app).await;
-        state.installs.lock().unwrap().remove(id);
+        state.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
     Ok(HEALTH_IDS
         .iter()

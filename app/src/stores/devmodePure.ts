@@ -1,4 +1,13 @@
-// 🚀 开发者模式的纯函数与常量（与 Pinia store 解耦，便于单测与复用）。
+// 🚀 开发者模式的核心逻辑（devmode store 的实现主体）。
+//
+// ⚠️ 本文件**不是纯函数模块**：它 import 了 defineStore 与 build/project/requirement
+// 等十余个 store，与 Pinia 运行时强耦合。devmode.ts 通过 `export * from "./devmodePure"`
+// 把这部分重新导出，二者合起来才是完整的开发者模式 store。
+// （旧注释误写为「纯函数与常量，与 Pinia store 解耦」，与实现不符，已纠正。
+//   真正的纯函数工具请见 utils/ 下各模块，如 devStream.ts、antiRedundancy.ts。）
+//
+// 拆分说明：本文件 + devmode.ts 合计约 8000 行，属于已知的大体量 store。
+// 进一步物理拆分（把流式缓冲等模块级状态抽独立文件）需单独规划，避免一次性大改引入回归。
 import { defineStore } from "pinia";
 import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/invoke";
 import type { BuildDone } from "../api/events";

@@ -80,7 +80,7 @@ impl RateLedger {
     /// 显式策略判断：窗口内计数 < limit 则放行并 +1，否则拒绝（不 +1）。
     pub fn allow_with(&self, key: &str, limit: u32, window: Duration) -> bool {
         let now = Instant::now();
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let c = states
             .entry(key.to_string())
             .or_insert_with(|| WindowCounter {
@@ -102,7 +102,7 @@ impl RateLedger {
 
     /// 该渠道本窗口已用次数（未记录 = 0）。
     pub fn used(&self, key: &str) -> u32 {
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         states.get(key).map(|c| c.count).unwrap_or(0)
     }
 
@@ -117,7 +117,7 @@ impl RateLedger {
         let now = Instant::now();
         let window = default_window();
         let limit = default_limit();
-        let states = self.states.lock().unwrap();
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         ids.iter()
             .map(|id| {
                 let (used, reset_in) = match states.get(id) {
@@ -142,7 +142,7 @@ impl RateLedger {
 
     /// 清空某渠道计数（测试/调试用）。
     pub fn reset(&self, key: &str) {
-        self.states.lock().unwrap().remove(key);
+        self.states.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
     }
 }
 
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn exhausted_flag_uses_default_limit() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("WTE_RATE_LIMIT_PER_WINDOW", "2");
         let l = RateLedger::new();
         // 用默认策略判断（读 env=2）

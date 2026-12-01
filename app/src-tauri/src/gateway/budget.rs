@@ -62,7 +62,7 @@ impl BudgetLedger {
             return;
         }
         let today = crate::gateway::quota::today_key();
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let st = states.entry(key.to_string()).or_insert_with(|| BudgetState {
             date: today.clone(),
             used: 0,
@@ -77,7 +77,7 @@ impl BudgetLedger {
     /// 该渠道今日已用 Token（跨天自动归零）。
     pub fn used(&self, key: &str) -> u64 {
         let today = crate::gateway::quota::today_key();
-        let mut states = self.states.lock().unwrap();
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         match states.get_mut(key) {
             Some(st) => {
                 if st.date != today {
@@ -97,7 +97,7 @@ impl BudgetLedger {
 
     /// 清空某渠道计数（测试/调试用）。
     pub fn reset(&self, key: &str) {
-        self.states.lock().unwrap().remove(key);
+        self.states.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
     }
 }
 
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn builtin_sources_have_expected_defaults() {
         // env 覆盖测试会改 WTE_BUDGET_OVH，读默认值必须与它串行
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(daily_budget("ovh"), DEFAULT_BUDGET_OVH);
         assert_eq!(daily_budget("kilo"), DEFAULT_BUDGET_KILO);
         assert_eq!(daily_budget("pollinations"), DEFAULT_BUDGET_POLLINATIONS);
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn env_override_changes_limit() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("WTE_BUDGET_OVH", "10");
         assert_eq!(daily_budget("ovh"), 10);
         let l = BudgetLedger::new();
@@ -248,7 +248,7 @@ mod tests {
     fn stale_date_resets_usage() {
         let l = BudgetLedger::new();
         // 手工塞一条「昨天」的计数，读取时应清零
-        l.states.lock().unwrap().insert(
+        l.states.lock().unwrap_or_else(|e| e.into_inner()).insert(
             "pollinations".into(),
             BudgetState {
                 date: "1970-01-01".into(),

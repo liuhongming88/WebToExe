@@ -683,7 +683,7 @@ pub async fn start_build(
 
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        let mut builds = state.builds.lock().unwrap();
+        let mut builds = state.builds.lock().unwrap_or_else(|e| e.into_inner());
         if builds.contains_key(&build_id) {
             return Err(AppError::internal().with_detail("构建 ID 冲突"));
         }
@@ -837,7 +837,7 @@ pub async fn start_build(
             }
         }
         let builds = handle.state::<AppState>();
-        builds.builds.lock().unwrap().remove(&bid);
+        builds.builds.lock().unwrap_or_else(|e| e.into_inner()).remove(&bid);
     });
 
     Ok(BuildStart { build_id })
@@ -858,7 +858,7 @@ pub async fn cancel_build(
     state: tauri::State<'_, AppState>,
     build_id: String,
 ) -> Result<SimpleOk, AppError> {
-    let builds = state.builds.lock().unwrap();
+    let builds = state.builds.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flag) = builds.get(&build_id) {
         flag.store(true, Ordering::Relaxed);
         Ok(SimpleOk { ok: true })

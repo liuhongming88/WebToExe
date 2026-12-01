@@ -65,7 +65,7 @@ pub fn gateway_quota_usage() -> serde_json::Value {
     let Some(state) = quota::global() else {
         return json!({ "ok": false, "note": "网关尚未启动" });
     };
-    let mut q = state.lock().unwrap();
+    let mut q = state.lock().unwrap_or_else(|e| e.into_inner());
     // check() 负责跨天归零；随后读取同一份计数
     let _ = q.check();
     let (requests, tokens, request_limit, token_limit) = q.usage();
@@ -730,7 +730,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
-        let _guard = PORT_LOCK.lock().unwrap();
+        let _guard = PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         // 尝试独占 8787：失败说明被占（网关在跑/其它服务），跳过
         let listener = match TcpListener::bind("127.0.0.1:8787") {
@@ -781,7 +781,7 @@ mod tests {
     /// 8787-8789 都不可达（网关没起）则跳过，不误报。
     #[test]
     fn proxy_gateway_get_real_pair_if_gateway_online() {
-        let _guard = PORT_LOCK.lock().unwrap();
+        let _guard = PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let r = rt.block_on(proxy_gateway_get("/v1/multimodal/pair".to_string(), None));
         match r {

@@ -8,9 +8,18 @@
 /// 弹出窗口而非 stdout 输出。因此搜索封装时应拦截并标记「No CLI」，避免装完点运行才报错。
 /// 返回 `true` = GUI（应拦截）；`false` = console / 非 PE / 无法判定（保守放行，交给 --help 探测）。
 pub fn is_gui_subsystem(file_path: &str) -> bool {
-    let Ok(bytes) = std::fs::read(file_path) else {
+    use std::io::Read;
+    // 只读文件头：Subsystem 字段位于 PE optional header（前 ~0x200 字节），
+    // 读前 64KB 足够 pelite 解析。旧逻辑 std::fs::read 把上百 MB 的安装包整份读进内存，
+    // 对大文件会造成明显的内存峰值。
+    const HEAD_LIMIT: u64 = 64 * 1024;
+    let Ok(f) = std::fs::File::open(file_path) else {
         return false;
     };
+    let mut bytes = Vec::new();
+    if f.take(HEAD_LIMIT).read_to_end(&mut bytes).is_err() {
+        return false;
+    }
     if let Ok(pe) = pelite::pe64::PeFile::from_bytes(&bytes) {
         use pelite::pe64::Pe;
         return pe.optional_header().Subsystem == pelite::image::IMAGE_SUBSYSTEM_WINDOWS_GUI;

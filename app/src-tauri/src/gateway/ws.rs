@@ -112,7 +112,7 @@ impl WsShared {
         let raw = uuid::Uuid::new_v4().simple().to_string();
         let token = raw[..8].to_uppercase();
         let expiry = now_secs() + PAIR_TTL_SECS;
-        self.pair_tokens.lock().unwrap().insert(token.clone(), PairToken { expiry, used: false });
+        self.pair_tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), PairToken { expiry, used: false });
         (token, expiry)
     }
 
@@ -137,7 +137,7 @@ impl WsShared {
         }
         // 防重放：已消费哈希窗口内 → 拒绝
         {
-            let consumed = self.consumed.lock().unwrap();
+            let consumed = self.consumed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ts) = consumed.get(&t) {
                 if now_secs().saturating_sub(*ts) < ANTI_REPLAY_WINDOW_SECS {
                     return Err(("bad_token".into(), "配对码已被使用（防重放）".into()));
@@ -146,7 +146,7 @@ impl WsShared {
         }
         // 一次性 + 过期校验
         {
-            let mut tokens = self.pair_tokens.lock().unwrap();
+            let mut tokens = self.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
             let Some(pt) = tokens.get_mut(&t) else {
                 return Err((
                     "bad_token".into(),
@@ -163,7 +163,7 @@ impl WsShared {
             pt.used = true;
         }
         // 记入防重放哈希
-        self.consumed.lock().unwrap().insert(t.clone(), now_secs());
+        self.consumed.lock().unwrap_or_else(|e| e.into_inner()).insert(t.clone(), now_secs());
         // 建会话
         let sid = format!("s-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let (tx, _rx) = broadcast::channel(128);
@@ -173,13 +173,13 @@ impl WsShared {
             rate_stamps: VecDeque::new(),
             tx,
         };
-        self.sessions.lock().unwrap().insert(sid.clone(), sess);
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), sess);
         Ok(sid)
     }
 
     /// 断线重连续接：sessionId 存活且未过期 → 复用会话（不新增）。
     fn resume_session(&self, sid: &str) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = sessions.get_mut(sid) else { return false };
         if now_secs().saturating_sub(s.created) > SESSION_TTL_SECS {
             sessions.remove(sid);
@@ -191,7 +191,7 @@ impl WsShared {
 
     /// 速率检查：task 帧限 5 次/分钟。
     fn rate_ok(&self, sid: &str) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = sessions.get_mut(sid) else { return false };
         let now = Instant::now();
         s.rate_stamps.retain(|t| now.duration_since(*t).as_secs() < RATE_LIMIT_WINDOW_SECS);
@@ -204,18 +204,18 @@ impl WsShared {
 
     /// 会话的推送通道（dispatcher 后台广播用）。
     fn session_tx(&self, sid: &str) -> Option<broadcast::Sender<Value>> {
-        self.sessions.lock().unwrap().get(sid).map(|s| s.tx.clone())
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|s| s.tx.clone())
     }
 
     /// 订阅会话后台推送（socket 循环转发 stream/done 给手机）。
     /// P5 联调修复：consume_pair_token 原先丢弃 rx，后台广播无人消费。
     pub fn subscribe_session(&self, sid: &str) -> Option<broadcast::Receiver<Value>> {
-        self.sessions.lock().unwrap().get(sid).map(|s| s.tx.subscribe())
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|s| s.tx.subscribe())
     }
 
     /// 清理过期会话（回收）。
     fn gc_sessions(&self) {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.retain(|_, s| {
             now_secs().saturating_sub(s.created) <= SESSION_TTL_SECS
                 && s.last_active.elapsed().as_secs() < HEARTBEAT_TIMEOUT_SECS
@@ -290,7 +290,7 @@ impl InMemoryDispatcher {
         let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let prompt = prompt.to_string();
         {
-            let mut guard = TASKS.lock().unwrap();
+            let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
             guard.get_or_insert_with(HashMap::new).insert(
                 task_id.clone(),
                 InMemoryTask { status: "compiling".into() },
@@ -354,7 +354,7 @@ impl InMemoryDispatcher {
                 }
                 match child.wait() {
                     Ok(st) if st.success() => {
-                        if let Some(g) = TASKS.lock().unwrap().as_mut() {
+                        if let Some(g) = TASKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                             if let Some(t) = g.get_mut(&tid) {
                                 t.status = "completed".into();
                             }
@@ -365,7 +365,7 @@ impl InMemoryDispatcher {
                         }}));
                     }
                     Ok(st) => {
-                        if let Some(g) = TASKS.lock().unwrap().as_mut() {
+                        if let Some(g) = TASKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                             if let Some(t) = g.get_mut(&tid) {
                                 t.status = "failed".into();
                             }
@@ -398,14 +398,14 @@ static ORCH_BRIDGE: Mutex<Option<Arc<dyn OrchestratorBridge>>> = Mutex::new(None
 
 /// 安装主脑桥（lib.rs 在启动阶段调用一次；重复调用会替换旧桥）。
 pub fn install_orchestrator_bridge(bridge: Arc<dyn OrchestratorBridge>) {
-    *ORCH_BRIDGE.lock().unwrap() = Some(bridge);
+    *ORCH_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(bridge);
     println!("[multimodal] 主脑桥已安装：多端协同 task:start 走真实 orchestrator 协议循环");
 }
 
 /// 清除主脑桥（调试/测试用，一般不需要）。
 #[allow(dead_code)]
 pub fn clear_orchestrator_bridge() {
-    *ORCH_BRIDGE.lock().unwrap() = None;
+    *ORCH_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 impl CommandDispatcher for InMemoryDispatcher {
@@ -417,7 +417,7 @@ impl CommandDispatcher for InMemoryDispatcher {
                 // 立即回 task_ack
                 let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
                 {
-                    let mut guard = TASKS.lock().unwrap();
+                    let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
                     guard.get_or_insert_with(HashMap::new).insert(
                         task_id.clone(),
                         InMemoryTask { status: "running".into() },
@@ -427,7 +427,7 @@ impl CommandDispatcher for InMemoryDispatcher {
                 //  1) 主脑桥已安装 → 走 OrchestratorBridge（真实主脑协议循环 + LLM 代码）
                 //  2) 否则 → 真实 g++ 编译（spawn_coder_build 无网络依赖，稳定）
                 //  3) 二者均不可用 → 诚实失败（不产出任何假数据 / 假进度 / 假成功）
-                if let Some(bridge) = ORCH_BRIDGE.lock().unwrap().as_ref() {
+                if let Some(bridge) = ORCH_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     bridge.spawn_orchestrator(sid, &task_id, &prompt, &employee);
                 } else if find_gpp_exe().is_some() {
                     self.spawn_coder_build(sid, &prompt);
@@ -444,7 +444,7 @@ impl CommandDispatcher for InMemoryDispatcher {
             }
             "task:status" => {
                 let task_id = payload.get("taskId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let guard = TASKS.lock().unwrap();
+                let guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
                 let status = guard.as_ref()
                     .and_then(|m| m.get(&task_id))
                     .map(|t| t.status.clone())
@@ -535,7 +535,7 @@ fn get_session_tx(sid: &str) -> Option<broadcast::Sender<Value>> {
     // 通过全局共享取（InMemoryDispatcher 无 WsShared 引用，走静态桥）
     GLOBAL_SHARED
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|s| s.session_tx(sid))
 }
@@ -545,14 +545,14 @@ static GLOBAL_SHARED: Mutex<Option<Arc<WsShared>>> = Mutex::new(None);
 
 /// 启动 WS 服务端（挂载到网关路由；与网关同生共死）。由 lib.rs 在网关 spawn 时一并调用。
 pub fn start_ws_server(shared: Arc<WsShared>) {
-    *GLOBAL_SHARED.lock().unwrap() = Some(shared.clone());
+    *GLOBAL_SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.clone());
     println!("[multimodal] 多端协同 WS 服务端已就绪（/v1/ws，协议 v{PROTOCOL_V}，配对 token 120s）");
 }
 
 /// 注册全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）。
 /// 由 `start_server_with_limits` 构造 GatewayState 后调用。
 pub fn register_global(shared: Arc<WsShared>) {
-    *GLOBAL_SHARED.lock().unwrap() = Some(shared);
+    *GLOBAL_SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared);
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,7 +1003,7 @@ mod tests {
     fn test_pair_token_expired() {
         let shared = WsShared::new();
         // 直接注入已过期 token
-        shared.pair_tokens.lock().unwrap().insert(
+        shared.pair_tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(
             "ZZZZZZ".into(),
             PairToken { expiry: now_secs() - 10, used: false },
         );

@@ -60,7 +60,7 @@ pub async fn get_app_info() -> Result<AppInfo, AppError> {
 /// 删除 `%APPDATA%/WebToExeLhm/cache`（下载包与解压中转），不影响已安装工具链。
 #[tauri::command]
 pub async fn clear_cache(state: tauri::State<'_, AppState>) -> Result<CacheClear, AppError> {
-    if !state.installs.lock().unwrap().is_empty() {
+    if !state.installs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         return Err(AppError::internal().with_detail("工具链安装进行中，暂不能清理缓存"));
     }
     let cache = crate::toolchain::manager::app_data_root().join("cache");
@@ -690,7 +690,7 @@ mod ghost_guard {
                 new_ones.len(),
                 new_ones
             );
-            *CONTAINERS.lock().unwrap() = new_ones;
+            *CONTAINERS.lock().unwrap_or_else(|e| e.into_inner()) = new_ones;
         }
     }
 

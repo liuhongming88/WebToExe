@@ -50,9 +50,16 @@
       "target/release/wte-evolve-launcher.exe"
     ],
     "resources": [
-      "resources/*",
-      "resources/mobile/*",
-      "resources/bin/*"
+      "resources/adapters.json",
+      "resources/apk-template.apk",
+      "resources/default_tokens.json",
+      "resources/skill-rank.json",
+      "resources/toolchain-manifest.json",
+      "resources/web-to-exe.sig",
+      "resources/gamedev/**/*",
+      "resources/kid-games/**/*",
+      "resources/mobile/**/*",
+      "resources/bin/**/*"
     ],
     "createUpdaterArtifacts": true,
     "icon": [

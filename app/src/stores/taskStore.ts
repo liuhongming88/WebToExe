@@ -9,7 +9,7 @@
 //   orchestrator://code_updated 代码落盘 / 打补丁后推送
 //   orchestrator://done         完成 / 报错
 import { defineStore } from 'pinia';
-import { listen } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { api, errMsg } from '../api/invoke';
 import { usePreviewStore } from './preview';
 import { useToastStore } from './toast';
@@ -53,6 +53,17 @@ export interface TaskContext {
 // 取值需明显大于单次模型调用的最坏耗时（15s×3 重试 + 流式 ≈ 90s），避免误伤慢但活着的流。
 const BRAIN_WATCHDOG_TOTAL_MS = 10 * 60 * 1000; // 单个主脑任务总时长上限（含多轮写码-编译-修复）
 const BRAIN_WATCHDOG_STALL_MS = 3 * 60 * 1000; // 任意连续无事件上限（事件通道死亡判据）
+
+// —— 事件监听句柄（P0 修复：热重载 / 重复绑定防护）——
+// 原实现直接用裸 listen() 丢弃返回的 UnlistenFn，热重载后旧监听仍挂在全局事件通道上，
+// 导致同一个 orchestrator://done 被处理多次（看门狗重复启停、toast 多弹、产物多刷）。
+// 这里统一收集句柄，提供 unbind() 一次性解绑。
+let taskUnlisteners: UnlistenFn[] = [];
+
+/** 绑定事件并在拿到句柄后登记，供 unbind() 统一清理。 */
+function track(event: string, handler: (ev: any) => void) {
+  void listen(event, handler).then((u) => taskUnlisteners.push(u));
+}
 
 export const useTaskStore = defineStore('task', {
   state: () => ({
@@ -222,7 +233,7 @@ export const useTaskStore = defineStore('task', {
     // 4. 接收后端的流式推流
     bindBackendEvents() {
       // 监听日志（包含主脑的 JSON 动作）
-      listen('orchestrator://log', (event: any) => {
+      track('orchestrator://log', (event: any) => {
         const { taskId, role, action, message, pluginId } = event.payload;
         const task = this.tasks[taskId];
         if (!task) return; // 忽略不属于当前任务的事件
@@ -256,7 +267,7 @@ export const useTaskStore = defineStore('task', {
       });
 
       // 监听任务清单（update_plan）：主脑自维护 todo，前端渲染清单面板
-      listen('orchestrator://plan_todo', (event: any) => {
+      track('orchestrator://plan_todo', (event: any) => {
         const { taskId, steps } = event.payload;
         const task = this.tasks[taskId];
         if (!task) return;
@@ -265,7 +276,7 @@ export const useTaskStore = defineStore('task', {
       });
 
       // 监听代码更新（write_file / apply_patch 落盘后）：Monaco 实时刷新 + 右侧「文件已更新」绿点
-      listen('orchestrator://code_updated', (event: any) => {
+      track('orchestrator://code_updated', (event: any) => {
         const { taskId, content, path } = event.payload;
         const task = this.tasks[taskId];
         if (!task) return;
@@ -280,7 +291,7 @@ export const useTaskStore = defineStore('task', {
       });
 
       // 监听插件唤醒（V6.3 按需加载）：主脑 load_tool / [技能:xxx] 加载全文后点亮呼吸灯
-      listen('plugin://wake', (event: any) => {
+      track('plugin://wake', (event: any) => {
         const { taskId, pluginId, name } = event.payload;
         if (!pluginId) return;
         useAgentStore().wakePlugin(pluginId, name || undefined);
@@ -298,7 +309,7 @@ export const useTaskStore = defineStore('task', {
       });
 
       // 监听完成或报错
-      listen('orchestrator://done', (event: any) => {
+      track('orchestrator://done', (event: any) => {
         const { taskId, success, outputPath, error } = event.payload;
         const task = this.tasks[taskId];
         if (!task) return;
@@ -332,6 +343,19 @@ export const useTaskStore = defineStore('task', {
       if (this.tasks[id]) {
         this.tasks[id].logs.push({ type, message, timestamp: Date.now() });
       }
+    },
+
+    /** 解绑全部后端事件监听（幂等）。应用卸载 / 切换执行引擎前调用，防止重复绑定。 */
+    unbind() {
+      for (const u of taskUnlisteners) {
+        try {
+          u();
+        } catch {
+          /* 已失效的句柄忽略 */
+        }
+      }
+      taskUnlisteners = [];
+      this.isBound = false;
     },
   },
 });

@@ -21,3 +21,11 @@ export function markDevStreamBeat(): void {
 export function lastDevStreamBeatAt(): number {
   return lastAt;
 }
+
+/**
+ * 重置心跳（新一轮任务 / 清空终端时调用）。
+ * 否则看门狗会读到上一个任务残留的旧时间戳，把「本轮卡死」误判为「仍在输出」。
+ */
+export function resetDevStreamBeat(): void {
+  lastAt = 0;
+}
