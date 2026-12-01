@@ -1446,6 +1446,115 @@ pub async fn read_snapshot_file(
     Ok(SnapshotFileContent { path: rel, present, code })
 }
 
+/// 全局搜索命中行
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrepHit {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+/// 全局搜索结果
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrepResult {
+    pub hits: Vec<GrepHit>,
+    pub files_scanned: usize,
+    /// 命中数达到上限提前停止
+    pub truncated: bool,
+}
+
+/// grep_project({ root, query, maxResults }) -> GrepResult
+///
+/// 命令面板「全局搜索」后端：对项目源码做大小写不敏感的字面量搜索。
+/// 不等同于 AI 的 grep 工具（那个带上下文预算），这里面向人，扫全量可读源码；
+/// 噪声目录与 `.wte-snapshots` 剪枝，单文件 >2MB 跳过，命中行文本截断到 300 字符。
+#[tauri::command]
+pub async fn grep_project(
+    root: String,
+    query: String,
+    max_results: Option<usize>,
+) -> Result<GrepResult, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(GrepResult {
+            hits: Vec::new(),
+            files_scanned: 0,
+            truncated: false,
+        });
+    }
+    let limit = max_results.unwrap_or(200).clamp(1, 500);
+    let mut hits: Vec<GrepHit> = Vec::new();
+    let mut files_scanned = 0usize;
+    let mut truncated = false;
+    let walker = walkdir::WalkDir::new(&root_path)
+        .follow_links(false)
+        .max_depth(8)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 || !e.file_type().is_dir() {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !(name == SNAPSHOT_DIR || is_noise_dir(&name))
+        })
+        .filter_map(|e| e.ok());
+    for f in walker {
+        if files_scanned >= MAX_STAT_FILES || hits.len() >= limit {
+            truncated = hits.len() >= limit;
+            break;
+        }
+        if !f.file_type().is_file() || !is_probe_source_ext(f.path()) {
+            continue;
+        }
+        // 超大生成物/数据文件跳过，避免整文件读入内存
+        if f.metadata()
+            .map(|m| m.len() as usize > MAX_FILE_READ_BYTES)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let rel = f
+            .path()
+            .strip_prefix(&root_path)
+            .unwrap_or(f.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_noise_file(&rel) {
+            continue;
+        }
+        let Ok(code) = std::fs::read_to_string(f.path()) else {
+            continue;
+        };
+        files_scanned += 1;
+        for (i, line) in code.lines().enumerate() {
+            if !line.to_lowercase().contains(&needle) {
+                continue;
+            }
+            hits.push(GrepHit {
+                path: rel.clone(),
+                line: (i + 1) as u32,
+                text: line.trim().chars().take(300).collect(),
+            });
+            if hits.len() >= limit {
+                truncated = true;
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    hits.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    Ok(GrepResult {
+        hits,
+        files_scanned,
+        truncated,
+    })
+}
+
 // ---------- MinGW 宽字符本地兜底 ----------
 
 /// 跳过以 `i` 处双引号开始的字符串字面量，返回结束引号后一位。
@@ -6052,6 +6161,27 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             .unwrap();
         assert!(!missing.present);
         assert_eq!(missing.code, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 全局搜索：大小写不敏感、行号正确、跳过快照副本与噪声目录。
+    #[tokio::test]
+    async fn grep_project_finds_lines_and_skips_snapshots() {
+        let dir = std::env::temp_dir().join(format!("wte_grep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".wte-snapshots/round-1/src")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.cpp"), "int main() {\n  return Hello;\n}\n").unwrap();
+        std::fs::write(dir.join(".wte-snapshots/round-1/src/a.cpp"), "Hello old\n").unwrap();
+
+        let root = dir.to_string_lossy().to_string();
+        let r = super::grep_project(root, "hello".to_string(), Some(10))
+            .await
+            .unwrap();
+        assert_eq!(r.hits.len(), 1, "只应命中当前源码：{:?}", r.hits);
+        assert_eq!(r.hits[0].path, "src/a.cpp");
+        assert_eq!(r.hits[0].line, 2);
+        assert!(r.hits[0].text.contains("Hello"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

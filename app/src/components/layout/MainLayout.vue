@@ -28,6 +28,7 @@ import ProjectListPopover from "./ProjectListPopover.vue";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
+import CommandPalette from "../code/CommandPalette.vue";
 import RiskGuard from "../common/RiskGuard.vue";
 import ClipboardImagePrompt from "../common/ClipboardImagePrompt.vue";
 import SecurityGate from "../common/SecurityGate.vue";
@@ -50,6 +51,7 @@ import { useWebchatStore } from "../../stores/webchat";
 import { useAssistantPhaseStore } from "../../stores/assistantPhase";
 import { usePreviewStore } from "../../stores/preview";
 import { useProblemsStore } from "../../stores/problems";
+import { useCommandPaletteStore } from "../../stores/commandPalette";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
@@ -76,6 +78,7 @@ const requirement = useRequirementStore();
 const project = useProjectStore();
 const preview = usePreviewStore();
 const problems = useProblemsStore();
+const palette = useCommandPaletteStore();
 const logs = useLogStore();
 const build = useBuildStore();
 const taskStore = useTaskStore();
@@ -1611,6 +1614,18 @@ onBeforeUnmount(() => {
               :title="`${problems.errorCount} 个错误 · ${problems.warningCount} 个警告`"
             >{{ problems.items.length }}</span>
           </button>
+          <!-- P0-3 全局搜索 / 命令面板（快捷键 Ctrl+Shift+F / Ctrl+Shift+P） -->
+          <button
+            class="rail-btn"
+            title="全局搜索项目源码（Ctrl+Shift+F）· 命令面板（Ctrl+Shift+P）"
+            @click="palette.show('search')"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="10.5" cy="10.5" r="6.5" />
+              <path d="M15.5 15.5L21 21" />
+            </svg>
+            <span class="txt">全局搜索</span>
+          </button>
           <button
             class="rail-btn"
             :class="{ active: layout.showLog }"
@@ -1945,6 +1960,7 @@ onBeforeUnmount(() => {
          Rust emit security://budget-cap，弹出琥珀色弹窗「是否继续？」，人类拍板后才放行/终止 -->
     <BudgetCapDialog />
     <ToastHost />
+    <CommandPalette />
     <!-- 🖼 全链路预览：聊天流路径 / 输入胶囊 / 产物列表共用图片 Lightbox 与文本只读面板 -->
     <FilePreviewHost />
     <!-- 🧩 扩展中心（Teleport to body 的居中大 Modal）：提到根级，专业/儿童模式共用一个实例。

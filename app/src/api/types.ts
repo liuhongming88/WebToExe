@@ -563,6 +563,20 @@ export interface SnapshotFileContent {
   code: string;
 }
 
+/** 全局搜索命中行（grep_project）：路径为项目相对路径 */
+export interface GrepHit {
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** 全局搜索结果（命令面板「全局搜索」） */
+export interface GrepResult {
+  hits: GrepHit[];
+  filesScanned: number;
+  truncated: boolean;
+}
+
 /** 项目目录体检结果：选完目录就知道它是不是真的「项目源码目录」 */
 export interface RootProbe {
   exists: boolean;
