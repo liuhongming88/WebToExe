@@ -211,9 +211,20 @@ fn alive_image_names() -> std::collections::HashMap<String, u32> {
 }
 
 // ---------------------------------------------------------------------------
-// CLI 版本探活（短超时，失败静默）
+// CLI 版本探活（短超时，失败静默）与命令解析
 // ---------------------------------------------------------------------------
 
+/// 读满一个管道（子进程输出）到字节缓冲，交给后台线程避免管道塞满阻塞。
+fn read_all<R: std::io::Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.read_to_end(&mut buf);
+        buf
+    })
+}
+
+/// CLI 版本探活：spawn + 轮询等待，**强制 2 秒超时**（此前用 `output()` 无超时，
+/// 若 CLI 挂起会阻塞 `detect_ends` 直到前端 `discovering` 永久卡住）。
 fn probe_version(cmd: &str) -> Option<String> {
     let mut parts = cmd.split_whitespace();
     let exe = parts.next()?;
@@ -226,16 +237,103 @@ fn probe_version(cmd: &str) -> Option<String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         c.creation_flags(CREATE_NO_WINDOW);
     }
-    if let Ok(out) = c.output() {
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let text2 = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let line = if !text.is_empty() { text } else { text2 };
-        let first = line.lines().next().unwrap_or("").trim().to_string();
-        if !first.is_empty() {
-            return Some(first.chars().take(64).collect());
+    c.stdout(std::process::Stdio::piped());
+    c.stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().ok()?;
+    let out_h = child.stdout.take().map(read_all);
+    let err_h = child.stderr.take().map(read_all);
+    let timeout = Duration::from_millis(2000);
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let join = |h: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
+        h.and_then(|t| t.join().ok()).unwrap_or_default()
+    };
+    let text = String::from_utf8_lossy(&join(out_h)).trim().to_string();
+    let text2 = String::from_utf8_lossy(&join(err_h)).trim().to_string();
+    let line = if !text.is_empty() { text } else { text2 };
+    let first = line.lines().next().unwrap_or("").trim().to_string();
+    if !first.is_empty() {
+        return Some(first.chars().take(64).collect());
+    }
+    None
+}
+
+/// agent 端注入 CLI 的可执行路径（相对端目录解析，解决 npm/.cmd 垫片与「资源目录里的
+/// opencode-cli.exe 不在 PATH」导致 `Command::new("opencode-cli")` 找不到的问题）。
+fn agent_cli_cmd(c: &CatalogEnd) -> Option<String> {
+    let cands: &[&str] = match c.id {
+        // 桌面版把 CLI 放在 resources\opencode-cli.exe，不在 PATH
+        "opencode" => &[
+            "%LOCALAPPDATA%\\Programs\\ai.opencode.desktop\\resources\\opencode-cli.exe",
+            "%LOCALAPPDATA%\\Programs\\opencode\\opencode.exe",
+        ],
+        // npm 全局装的是 .cmd/.ps1 垫片，Command::new("claude") 无法直接 spawn
+        "claude" => &["%APPDATA%\\npm\\claude.cmd"],
+        "codex" => &["%APPDATA%\\npm\\codex.cmd"],
+        _ => &[],
+    };
+    for cand in cands {
+        let p = expand_dir(cand);
+        if path_exists(&p) {
+            return Some(p);
         }
     }
     None
+}
+
+/// 解析「命令」为可执行路径，并标记是否需走 cmd.exe 垫片（.cmd/.bat 不能直接 CreateProcess）。
+/// 支持：绝对路径（含 %ENV% 展开）、PATH 搜索、自动补 .exe/.cmd/.bat。
+fn resolve_command(cmd: &str) -> (String, bool) {
+    let c = expand_dir(cmd);
+    let p = std::path::Path::new(&c);
+    let is_shim = |p: &std::path::Path| -> bool {
+        matches!(
+            p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+            Some("cmd") | Some("bat")
+        )
+    };
+    // 含分隔符：当绝对/相对路径处理
+    if c.contains('\\') || c.contains('/') {
+        let is_file = p.is_file();
+        if is_file {
+            let shim = is_shim(p);
+            return (c, shim);
+        }
+        for ext in ["exe", "cmd", "bat"] {
+            let cand = format!("{c}.{ext}");
+            let cp = std::path::Path::new(&cand);
+            if cp.is_file() {
+                let shim = is_shim(cp);
+                return (cand, shim);
+            }
+        }
+        return (c, false);
+    }
+    // 仅命令名：搜 PATH
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            for ext in ["exe", "cmd", "bat", ""] {
+                let cand = if ext.is_empty() {
+                    dir.join(&c)
+                } else {
+                    dir.join(format!("{c}.{ext}"))
+                };
+                if cand.is_file() {
+                    return (cand.to_string_lossy().to_string(), is_shim(&cand));
+                }
+            }
+        }
+    }
+    (c, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +508,15 @@ fn build_ends(
         } else {
             None
         };
+        // 注入命令：优先解析出可执行的 CLI 路径（含 opencode-cli.exe 与 npm .cmd 垫片），
+        // 回退到探活命令名；model/ide 端为 None。
+        let cli_cmd = if c.kind == "agent" {
+            agent_cli_cmd(c).or_else(|| {
+                c.cli_probe.map(|s| s.split(' ').next().unwrap_or(s).to_string())
+            })
+        } else {
+            None
+        };
         let found = process_alive || exe_path.is_some() || cli_version.is_some();
         ends.push(EndInfo {
             id: c.id.to_string(),
@@ -420,7 +527,7 @@ fn build_ends(
             process_alive,
             pid,
             exe_path,
-            cli_cmd: if c.kind == "agent" { c.cli_probe.map(|s| s.split(' ').next().unwrap_or(s).to_string()) } else { None },
+            cli_cmd,
             cli_version,
             provider_ref: c.provider_ref.map(|s| s.to_string()),
             specialty: c.specialty.iter().map(|s| s.to_string()).collect(),
@@ -433,9 +540,17 @@ fn build_ends(
 /// 纯执行：检测本机多端（无审批，只读）。`light=true` 跳过 CLI 探活，供实时轮询。
 #[tauri::command]
 pub async fn detect_ends(light: Option<bool>) -> Result<DetectResult, AppError> {
-    let alive = alive_image_names();
-    let ends = build_ends(&alive, light.unwrap_or(false));
-    Ok(DetectResult { ok: true, ends })
+    let light = light.unwrap_or(false);
+    // 进程快照 + CLI 探活可能耗时（探活已限 2s/端）；放到阻塞线程池，避免占用 async 运行时线程
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let alive = alive_image_names();
+        build_ends(&alive, light)
+    })
+    .await;
+    Ok(match r {
+        Ok(ends) => DetectResult { ok: true, ends },
+        Err(_) => DetectResult { ok: false, ends: vec![] },
+    })
 }
 
 /// 一键启动某端：detached spawn（不弹控制台窗口）。cmd 由前端适配器给出，支持 %ENV% 展开。
@@ -465,6 +580,8 @@ pub async fn spawn_end(cmd: String, args: Vec<String>) -> Result<SpawnResult, Ap
 }
 
 /// Agent 端任务注入：spawn cmd + args（如 `opencode run <任务>`），在 workdir 捕获输出。
+/// 同步阻塞最多 timeout_ms（最长 600s），故整体放阻塞线程池，避免占死 async 运行时线程
+/// （多端并行注入会同时占多个 worker，导致其它 IPC 卡顿）。
 #[tauri::command]
 pub async fn run_command(
     cmd: String,
@@ -472,16 +589,41 @@ pub async fn run_command(
     workdir: String,
     timeout_ms: u64,
 ) -> Result<RunResult, AppError> {
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        run_command_blocking(&cmd, &args, &workdir, timeout_ms)
+    })
+    .await;
+    Ok(r.unwrap_or_else(|_| RunResult {
+        ok: false,
+        exit_code: None,
+        stdout: String::new(),
+        stderr: "内部错误：任务线程异常".into(),
+        timed_out: false,
+    }))
+}
+
+/// run_command 的同步实现（供 spawn_blocking 复用，也便于单测）。
+fn run_command_blocking(cmd: &str, args: &[String], workdir: &str, timeout_ms: u64) -> RunResult {
     if cmd.trim().is_empty() {
-        return Ok(RunResult { ok: false, exit_code: None, stdout: String::new(), stderr: "命令为空".into(), timed_out: false });
+        return RunResult { ok: false, exit_code: None, stdout: String::new(), stderr: "命令为空".into(), timed_out: false };
     }
-    let cmd = expand_dir(&cmd);
-    let mut c = std::process::Command::new(&cmd);
-    c.args(&args);
+    // 解析命令：自动定位绝对/相对路径或在 PATH 里找（含 .exe/.cmd/.bat），
+    // npm .cmd 垫片与 opencode-cli.exe 不在 PATH 都能命中；.cmd/.bat 需走 cmd.exe。
+    let (resolved, use_shell) = resolve_command(cmd);
+    let mut c = if use_shell {
+        let mut c = std::process::Command::new("cmd.exe");
+        c.args(["/C", &resolved]);
+        c.args(args);
+        c
+    } else {
+        let mut c = std::process::Command::new(&resolved);
+        c.args(args);
+        c
+    };
     if !workdir.trim().is_empty() {
         // 确保子任务目录存在（各端独立 _multi/<endId>/<taskId>/，后端建目录避免前端依赖）
-        let _ = std::fs::create_dir_all(&workdir);
-        c.current_dir(&workdir);
+        let _ = std::fs::create_dir_all(workdir);
+        c.current_dir(workdir);
     }
     // 捕获输出（避免子进程阻塞管道）
     c.stdout(std::process::Stdio::piped());
@@ -495,33 +637,19 @@ pub async fn run_command(
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => {
-            return Ok(RunResult {
+            return RunResult {
                 ok: false,
                 exit_code: None,
                 stdout: String::new(),
                 stderr: format!("启动失败：{e}"),
                 timed_out: false,
-            });
+            };
         }
     };
 
     // 双读线程：避免子进程输出塞满管道而阻塞，同时让主线程能按超时轮询
-    let out_handle = child.stdout.take().map(|mut so| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            use std::io::Read;
-            let _ = so.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_handle = child.stderr.take().map(|mut se| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            use std::io::Read;
-            let _ = se.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let out_handle = child.stdout.take().map(read_all);
+    let err_handle = child.stderr.take().map(read_all);
 
     // 轮询等待，超时则杀
     let timeout = Duration::from_millis(timeout_ms.clamp(1000, 600_000));
@@ -543,13 +671,13 @@ pub async fn run_command(
     let stdout = join(out_handle);
     let stderr = join(err_handle);
 
-    Ok(RunResult {
+    RunResult {
         ok: exit_code.map(|c| c == 0).unwrap_or(false),
         exit_code,
         stdout: String::from_utf8_lossy(&stdout).to_string(),
         stderr: String::from_utf8_lossy(&stderr).to_string(),
         timed_out,
-    })
+    }
 }
 
 /// 协作开始：最小化给定 pids 的可见顶层窗口（SW_MINIMIZE），返回处理数。
@@ -716,5 +844,85 @@ mod tests {
             let e = ends.iter().find(|x| x.id == id);
             assert!(e.is_some(), "目录缺少 {id}");
         }
+    }
+
+    #[test]
+    fn resolve_command_finds_existing_abs() {
+        // 当前测试可执行文件一定存在 → 应原样命中且非 shell 垫片
+        let me = std::env::current_exe().unwrap();
+        let (p, shim) = resolve_command(&me.to_string_lossy());
+        assert!(p.to_lowercase().ends_with(".exe") || !shim);
+        assert!(!p.is_empty());
+    }
+
+    #[test]
+    fn resolve_command_preserves_missing() {
+        // 不存在也不抛错：回退原样 + 非 shell
+        let (p, shim) = resolve_command("C:\\__no_such_tool_xyz__\\tool.exe");
+        assert_eq!(p, "C:\\__no_such_tool_xyz__\\tool.exe");
+        assert!(!shim);
+    }
+
+    #[test]
+    fn agent_cli_resolves_npm_or_desktop() {
+        // 本机装了 claude 时，注入命令必须解析成绝对 .cmd/.exe（否则 Command::new("claude") 起不来）
+        let claude = CATALOG.iter().find(|c| c.id == "claude").unwrap();
+        if let Some(p) = agent_cli_cmd(claude) {
+            let lp = p.to_lowercase();
+            assert!(lp.contains("claude"), "claude 注入命令应含 claude，got {p}");
+            assert!(std::path::Path::new(&p).is_file(), "解析出的 CLI 路径必须存在：{p}");
+        }
+        let opencode = CATALOG.iter().find(|c| c.id == "opencode").unwrap();
+        if let Some(p) = agent_cli_cmd(opencode) {
+            assert!(std::path::Path::new(&p).is_file(), "opencode CLI 路径必须存在：{p}");
+        }
+    }
+
+    #[test]
+    fn build_ends_cli_cmd_prefers_resolved_path() {
+        // agent 端的 cli_cmd 不能是裸命令名（会导致 spawn 找不到 .cmd/.exe）
+        let alive = std::collections::HashMap::new();
+        let ends = build_ends(&alive, true);
+        for e in &ends {
+            if e.kind != "agent" {
+                continue;
+            }
+            if let Some(cmd) = &e.cli_cmd {
+                if cmd.contains('\\') || cmd.contains('/') {
+                    assert!(
+                        std::path::Path::new(cmd).is_file(),
+                        "{:?} 的 cli_cmd 应是已存在的文件：{}",
+                        e.id,
+                        cmd
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn run_command_via_cmd_shim_passes_args() {
+        // npm 垫片是 .cmd，不能直接 CreateProcess；验证走 cmd.exe /C 且参数能透传（含空格）。
+        let dir = std::env::temp_dir().join(format!("wte_multiend_shim_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let shim = dir.join("echo_shim.cmd");
+        let _ = std::fs::write(
+            &shim,
+            "@echo off\r\nrem WTE TEST SHIM\r\necho SHIM_OK %*\r\n",
+        );
+        let r = run_command_blocking(
+            &shim.to_string_lossy(),
+            &["alpha beta".to_string()],
+            &dir.to_string_lossy(),
+            5000,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.ok, "cmd 垫片应成功，stderr={}", r.stderr);
+        assert!(r.stdout.contains("SHIM_OK"), "stdout={}", r.stdout);
+        assert!(
+            r.stdout.contains("alpha beta"),
+            "参数应透传（含空格），stdout={}",
+            r.stdout
+        );
     }
 }

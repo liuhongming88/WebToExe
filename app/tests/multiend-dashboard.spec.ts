@@ -75,4 +75,48 @@ describe("多端总控 · 实时统计", () => {
     expect(st.stats.failed).toBe(1);
     expect(st.stats.pending).toBe(1);
   });
+
+  it("进程退出后清掉记录的 pid（防 pid 复用/永久在线），busy 保持", async () => {
+    detectEnds.mockResolvedValue({ ok: true, ends: [end("opencode", { processAlive: true, pid: 777 })] });
+    const st = useMultiEndStore();
+    await st.discover(true, true);
+    expect(st.runtime.opencode?.pid).toBe(777);
+    expect(st.stats.online).toBe(1);
+
+    // 端进程退出：detect 不再给 pid → 清 pid 并回离线
+    detectEnds.mockResolvedValue({ ok: true, ends: [end("opencode", { processAlive: false, pid: null })] });
+    await st.discover(true, true);
+    expect(st.runtime.opencode?.pid).toBeNull();
+    expect(st.runtime.opencode?.status).toBe("offline");
+    expect(st.stats.online).toBe(0);
+
+    // busy（注入中）不因进程瞬断而回离线
+    detectEnds.mockResolvedValue({ ok: true, ends: [end("opencode", { processAlive: true, pid: 778 })] });
+    await st.discover(true, true);
+    st.runtime.opencode = { ...st.runtime.opencode!, status: "busy" };
+    detectEnds.mockResolvedValue({ ok: true, ends: [end("opencode", { processAlive: false, pid: null })] });
+    await st.discover(true, true);
+    expect(st.runtime.opencode?.status).toBe("busy");
+  });
+
+  it("自定义端不受检测影响，保留平台启动 pid", async () => {
+    const st = useMultiEndStore();
+    st.addCustom({
+      id: "myapp",
+      name: "MyApp",
+      kind: "ide",
+      processAlive: false,
+      exePath: "C:\\x\\myapp.exe",
+      cliCmd: null,
+      cliVersion: null,
+      providerRef: null,
+      specialty: ["general"],
+      note: null,
+    });
+    st.runtime.myapp = { status: "idle", pid: 999, taskId: null, startedAt: null, finishedAt: null, lastOutput: "", exitCode: null };
+    detectEnds.mockResolvedValue({ ok: true, ends: [] });
+    await st.discover(true, true);
+    expect(st.runtime.myapp?.pid).toBe(999);
+    expect(st.runtime.myapp?.status).toBe("idle");
+  });
 });

@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-01 11:35",
-  "rustTests": 1194,
+  "generatedAt": "2026-12-01 12:36",
+  "rustTests": 1199,
   "rustIgnored": 32,
-  "frontendTests": 2541,
+  "frontendTests": 2543,
   "specFiles": 228,
   "ipcCommands": 375,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 211580,
-  "frontendLines": 105488,
-  "rustLines": 106092,
+  "codeLines": 212272,
+  "frontendLines": 105834,
+  "rustLines": 106438,
   "builtinSkills": 36,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,40 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 935,
-  "commitsLast7d": 247,
-  "commitsToday": 16,
+  "gitCommits": 941,
+  "commitsLast7d": 253,
+  "commitsToday": 22,
   "recentCommits": [
+    {
+      "hash": "0ca25c9",
+      "date": "2026-12-01",
+      "subject": "feat(hub): 工具调度台「部署」接入花生壳 Drop 发布页"
+    },
+    {
+      "hash": "40c0d33",
+      "date": "2026-12-01",
+      "subject": "feat(hub): 扩展中心新增「工具调度台」页签（九宫格直达工具）"
+    },
+    {
+      "hash": "1ab66ed",
+      "date": "2026-12-01",
+      "subject": "refactor(p3): devmode 流式缓冲拆分 + 熔断器 RwLock + 后台任务退出协调 + 启动降级"
+    },
+    {
+      "hash": "1b0e065",
+      "date": "2026-12-01",
+      "subject": "chore: 清理未使用导入（cargo warning 30->29）"
+    },
+    {
+      "hash": "386a11f",
+      "date": "2026-12-01",
+      "subject": "fix(quality): 修复 P0/P1/P2 审计问题"
+    },
+    {
+      "hash": "18a9c41",
+      "date": "2026-12-01",
+      "subject": "feat(html): HTML 产物三形态 —— 幻灯片 / 实时数据看板 / 指令调度台"
+    },
     {
       "hash": "5b257c7",
       "date": "2026-12-01",
@@ -41,42 +71,12 @@
       "hash": "8c31170",
       "date": "2026-12-01",
       "subject": "fix(skills): 测试技能目录线程级隔离，跑测试不再写脏用户真实技能库（体检#10）"
-    },
-    {
-      "hash": "79faeff",
-      "date": "2026-12-01",
-      "subject": "perf(uia): 桌面命令丢 spawn_blocking 不占 tokio worker；等待轮询前后双判帽守 wait_ms（体检#8）"
-    },
-    {
-      "hash": "11e3fb4",
-      "date": "2026-12-01",
-      "subject": "perf(uia): 动作前指纹仅 wait_ms>0 时计算，省无等待时的全树遍历（体检#7）"
-    },
-    {
-      "hash": "d39aebc",
-      "date": "2026-12-01",
-      "subject": "fix(uia): 钉窗加 IsWindow 校验，防 HWND 回收复用后误操作无关窗口（体检#4）"
-    },
-    {
-      "hash": "ba6e162",
-      "date": "2026-12-01",
-      "subject": "fix(uia): ComGuard 在 RPC_E_CHANGED_MODE 时不再多扣 COM 引用计数（体检#3）"
-    },
-    {
-      "hash": "d33fcab",
-      "date": "2026-12-01",
-      "subject": "fix(uia): 同名序计序对齐可交互口径+漂移改报STALE_REF，杜绝静默点错控件（体检#2）"
-    },
-    {
-      "hash": "174b260",
-      "date": "2026-12-01",
-      "subject": "fix(matrix): 修首渲染 TDZ 崩溃——watch immediate 移到 embeddingModel 声明之后（体检#1）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-18",
-      "n": 29
+      "n": 26
     },
     {
       "date": "11-19",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-01",
-      "n": 16
+      "n": 22
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-12-01",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 342 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 348 次提交",
       "untagged": true
     },
     {
@@ -180,7 +180,7 @@
     }
   ],
   "rustFiles": 140,
-  "stores": 97,
+  "stores": 98,
   "components": 91,
   "apiModules": 20,
   "source": {

@@ -282,6 +282,12 @@ async function handleAction(action?: string) {
   pushLiveData();
 }
 function onDeckMessage(ev: MessageEvent) {
+  // 只信任本面板自己渲染的 deck iframe，拒绝其它窗口/iframe 伪造的 {__wte:true} 指令，
+  // 防止任意内嵌内容冒充调度台下发任务或触发协作/合并。
+  const src = ev.source;
+  const isDeck =
+    src === previewFrame.value?.contentWindow || src === fullFrame.value?.contentWindow;
+  if (!isDeck) return;
   const d = ev.data as Record<string, unknown> | null;
   if (!d || d.__wte !== true) return;
   if (d.type === "ready") pushLiveData();

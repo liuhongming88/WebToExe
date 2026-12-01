@@ -204,10 +204,24 @@ export const useMultiEndStore = defineStore("multiEnd", {
               exitCode: null,
             };
           } else {
-            // 仅当没有平台启动记录时，才用外部进程 pid 填充（平台 spawn 的 pid 优先）
-            if (!cur.pid && livePid) cur.pid = livePid;
-            if (cur.status === "offline" && (e.processAlive || livePid)) cur.status = "idle";
-            if (cur.status === "idle" && !e.processAlive && !cur.pid) cur.status = "offline";
+            // 自动发现的端（source != custom）：以检测到的进程为准——
+            // - 进程活着 → 刷新 pid（供窗口最小化/聚焦），并唤醒离线态；
+            // - 进程不在 → 清掉记录的 pid（防止 pid 复用导致最小化错窗口、或永远显示在线），
+            //   但 busy（注入中，CLI 可能已退出但结果未回）保持 busy 不变。
+            // 自定义端无进程快照，保留平台记录，不在此清 pid。
+            const trustDetect = e.source !== "custom";
+            if (trustDetect) {
+              if (livePid) {
+                cur.pid = livePid;
+                if (cur.status === "offline") cur.status = "idle";
+              } else {
+                cur.pid = null;
+                if (cur.status === "idle") cur.status = "offline";
+              }
+            } else {
+              if (!cur.pid && livePid) cur.pid = livePid;
+              if (cur.status === "offline" && (e.processAlive || livePid)) cur.status = "idle";
+            }
           }
         }
         this.detectedAt = Date.now();
@@ -323,7 +337,10 @@ export const useMultiEndStore = defineStore("multiEnd", {
       }
       this.log(`${end.name} 注入子任务 ${taskId}（${workdir}）`);
       try {
-        const r = await api.runCommand(a.inject.cmd, args, workdir, 600_000);
+        // 优先用 Rust 解析出的可执行 CLI 路径（含 opencode-cli.exe 与 npm .cmd 垫片），
+        // 回退适配器命令名（Rust 端还会再解析 .cmd/.exe）。
+        const cmd = end.cliCmd || a.inject.cmd;
+        const r = await api.runCommand(cmd, args, workdir, 600_000);
         const output = r.stdout || r.stderr;
         this.runtime[id] = {
           ...this.runtime[id],
