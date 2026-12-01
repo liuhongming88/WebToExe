@@ -1152,6 +1152,7 @@ const toolCards: ToolCard[] = [
   { id: "agents", label: "智能体", icon: "users", tip: "专家 / 团队办公室：名册、召唤、协作室" },
   { id: "mcp", label: "MCP", icon: "link", tip: "MCP 推荐：内置 codegraph / Graphify" },
   { id: "figma", label: "Figma", icon: "palette", tip: "在系统浏览器打开 Figma（外部设计工具，非本平台内置）" },
+  { id: "video", label: "视频生成", icon: "play", tip: "视频生成终端：分镜质量门 + 外部 hyperframes CLI 出片" },
 ];
 
 const router = useRouter();
@@ -1242,6 +1243,12 @@ async function runToolCard(id: string) {
         toast.push(`打开 Figma 失败：${errMsg(e)}`);
       }
       closeModal();
+      return;
+    case "video":
+      // 视频生成终端（V9.2 独立板块）：与左侧 rail「视频生成」按钮同款，跳 /video 路由，
+      // 复用 VideoView → videoApi.videoRender → invoke video_render(hyperframes CLI) 整条链路。
+      closeModal();
+      void router.push("/video");
       return;
     case "settings":
       closeModal();
