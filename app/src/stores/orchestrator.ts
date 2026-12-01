@@ -910,13 +910,33 @@ export const useOrchestratorStore = defineStore("orchestrator", {
             `👑 已接收 ${drafts.length} 个真实结构化步骤：串行执行、紧凑交棒、逐步独立验收`,
             "info",
           );
+          // 【analyze 只读勘察不带 create 需求契约】动作是 analyze（分析/调研项目）时，
+          // domain/target/features/constraints 这套「必须实现」的需求契约无意义——它们是
+          // create/build 任务才用的。若照传，模型在意图阶段从被分析项目源码串台猜出的
+          // 功能点（如「网页对话框、消息发送」）会被当成 analyze 步骤的需求契约透传，
+          // 把只读勘察带偏、甚至卡在工具步数上限（max_turns）而颗粒无收。
+          // 这里强制清空契约，让 analyze 回归「只读读源码 → 出结构说明」，不产出功能。
+          const isAnalyzeAction = requirement.intentAction?.action === "analyze";
+          const contractDomain = isAnalyzeAction ? undefined : requirement.intentAction?.domain;
+          const contractTarget = isAnalyzeAction ? undefined : requirement.intentAction?.target;
+          const contractFeatures = isAnalyzeAction ? undefined : requirement.intentAction?.features;
+          const contractConstraints = isAnalyzeAction
+            ? undefined
+            : requirement.intentAction?.constraints;
+          if (isAnalyzeAction) {
+            log.push(
+              "ORCHESTRATOR",
+              "👑 只读分析任务：已剥离 create 需求契约（domain/产物/功能点/约束），仅做源码勘察不出码",
+              "info",
+            );
+          }
           const pending = this.startStructuredRun(
             drafts,
             effectiveText,
-            requirement.intentAction?.domain,
-            requirement.intentAction?.target,
-            requirement.intentAction?.features,
-            requirement.intentAction?.constraints,
+            contractDomain,
+            contractTarget,
+            contractFeatures,
+            contractConstraints,
           );
           if (wait) return await pending;
           void pending;
