@@ -16,6 +16,8 @@ mod evolve;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
 mod gamedev_skills;
 mod gitee_tokens;
+/// V9.2 Hindsight 蒸馏：四层记忆内核（事实/经历/观测/心智模型），心智模型固化须人类批准
+mod hindsight;
 pub mod gateway;
 /// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
 mod kernel;
@@ -764,6 +766,14 @@ pub fn run() {
             memory::memory_remove_fix,
             memory::memory_remove_env,
             memory::memory_clear,
+            // V9.2 Hindsight 四层记忆：hs_approve_model 仅前端审批入口，不进主脑 toolRegistry
+            hindsight::hs_retain,
+            hindsight::hs_recall,
+            hindsight::hs_reflect,
+            hindsight::hs_amend,
+            hindsight::hs_invalidate,
+            hindsight::hs_pending_models,
+            hindsight::hs_approve_model,
             // V8.0 用户增长：Token 福利聚合（本地 JSON 落盘 + 福利源抓取 + 自动核实）
             commands::welfare::welfare_load,
             commands::welfare::welfare_save,

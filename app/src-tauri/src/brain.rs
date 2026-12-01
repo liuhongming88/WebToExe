@@ -4894,6 +4894,12 @@ where
             Some(fix) => format!("【历史修复经验】\n{fix}\n\n{user_prompt}"),
             None => user_prompt,
         };
+        // V9.2 Hindsight：跨会话沉淀的观测/已批准心智模型按特征 overlap 注入，
+        // 让主脑失败重试时先看到平台级经验，而不只是单条修复记忆。
+        let user_prompt = match crate::hindsight::recall_for_prompt(&feedback, None) {
+            Some(exp) => format!("{exp}\n\n{user_prompt}"),
+            None => user_prompt,
+        };
         let (t, usage) = call_brain(
             root,
             &cfg,
@@ -5240,6 +5246,15 @@ fn ledger_write_to(
         (g.tier, g.snap.clone())
     };
     record_kernel_ledger_at(path, cfg, req, snap, root, ok, stop_reason, tier);
+    // V9.2 Hindsight：任务收尾自动 retain 经历 + 节流反思（后台线程，不占 worker）。
+    // 单测落账路径也走这里，但 hindsight 测试目录隔离保证不写用户真实记忆。
+    crate::hindsight::on_task_end(
+        &root.to_string_lossy(),
+        req,
+        ok,
+        stop_reason,
+        &format!("ledger:{}", unix_secs()),
+    );
 }
 
 /// 记一条任务账本（`%APPDATA%/WebToExeLhm/ledger/tasks.jsonl`）。
