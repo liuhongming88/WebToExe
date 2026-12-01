@@ -21,6 +21,8 @@ pub mod desktop_look;
 pub mod dsh_market;
 pub mod env;
 pub mod fetch_url;
+/// 文件树 CRUD：新建目录 / 删除 / 重命名（移动）
+pub mod file_ops;
 pub mod fs;
 pub mod gateway;
 pub mod gui_probe;

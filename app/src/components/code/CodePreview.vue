@@ -17,6 +17,7 @@ import KebabMenu from "./KebabMenu.vue";
 import { usePreviewStore } from "../../stores/preview";
 import { useProblemsStore } from "../../stores/problems";
 import { useProjectStore } from "../../stores/project";
+import { useEditorTabsStore } from "../../stores/editorTabs";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
 import { useToastStore } from "../../stores/toast";
@@ -52,6 +53,7 @@ const log = useLogStore();
 const skills = useSkillsStore();
 const theme = useThemeStore();
 const toast = useToastStore();
+const tabsStore = useEditorTabsStore();
 
 /** 「文件已更新」绿点：主脑 write_file/apply_patch 落盘后显示 3 秒 */
 const fileUpdatedVisible = ref(false);
@@ -154,6 +156,22 @@ const editorEl = ref<HTMLDivElement | null>(null);
 let editor: Monaco.editor.IStandaloneCodeEditor | null = null;
 let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
 const savingCode = ref(false);
+/** 「保存当前文件」独立忙碌态：只写当前文件、不触发编译 */
+const savingFile = ref(false);
+/** 多标签：路径 → 独立 ITextModel（切换保留内容；卸载时统一 dispose） */
+const models = new Map<string, Monaco.editor.ITextModel>();
+/** 路径 → 视图状态（光标/滚动），切走时保存、切回时恢复 */
+const viewStates = new Map<string, Monaco.editor.ICodeEditorViewState | null>();
+/** 路径 → 最近一次保存/加载的代码（脏状态判定基准） */
+const savedCode = new Map<string, string>();
+/** 路径 → 最近一次已知磁盘 sha256（CAS 防覆盖；未知时不传） */
+const savedSha = new Map<string, string>();
+/** 当前模型对应路径（空 = AI 预览态） */
+let activeModelPath = "";
+/** 程序化写入（setValue/setModel）期间置 true，避免 onDidChangeContent 误标脏 */
+let switching = false;
+/** AI 预览态专用模型（不对应磁盘文件） */
+let previewModel: Monaco.editor.ITextModel | null = null;
 /** 最近一次保存/编译失败的报错：用于展示错误条并提供「强制请求 AI 重写」入口 */
 const lastSaveError = ref("");
 /** monaco 动态加载中：代码区先显示加载提示，避免短暂空白 */
@@ -191,7 +209,9 @@ function loadFull() {
 // 切换截断/全文：立即刷新编辑器值并同步只读与软换行（不经过防抖，用户显式操作）
 watch(showFull, () => {
   if (!editor) return;
+  switching = true;
   editor.setValue(resolveEditorValue());
+  switching = false;
   syncDecorations();
   syncProblemMarkers();
   editor.updateOptions({
@@ -208,18 +228,120 @@ watch(isLargeFile, () => {
   });
 });
 
-function monacoLanguage(): string {
-  // 文件树打开的具体文件优先按扩展名判定，避免 .py 被当成 C++ 高亮
-  const p = preview.activePath.toLowerCase();
+function languageForPath(path: string): string {
+  const p = String(path || "").toLowerCase();
   if (p) {
     if (/\.(c|cpp|cc|cxx|h|hpp|hh|hxx)$/.test(p)) return "cpp";
     if (/\.(py|pyw)$/.test(p)) return "python";
-    if (/\.html?$/.test(p)) return "html";
+    if (/\.(html?)$/.test(p)) return "html";
     return "plaintext";
   }
   if (skills.language === "python") return "python";
   if (skills.language === "html") return "html";
   return "cpp";
+}
+function monacoLanguage(): string {
+  return languageForPath(preview.activePath);
+}
+/** 模型 Map 的键：统一分隔符 + 小写，避免 Windows 路径大小写/斜杠差异 */
+function modelKey(path: string): string {
+  return String(path || "").replace(/\\/g, "/").toLowerCase();
+}
+/** 取/建某路径的 ITextModel（内容变更时自动同步标签脏状态） */
+function ensureModel(path: string, code: string): Monaco.editor.ITextModel | null {
+  const m = monaco;
+  if (!m) return null;
+  const key = modelKey(path);
+  const existed = models.get(key);
+  if (existed && !existed.isDisposed()) return existed;
+  const model = m.editor.createModel(code, languageForPath(path));
+  models.set(key, model);
+  savedCode.set(key, code);
+  model.onDidChangeContent(() => {
+    if (switching) return;
+    const tab = tabsStore.tabs.find((t) => modelKey(t.path) === key);
+    if (!tab) return;
+    tabsStore.setDirty(tab.path, model.getValue() !== (savedCode.get(key) ?? ""));
+  });
+  return model;
+}
+/** AI 预览态专用模型：无磁盘文件，切文件时不会参与多标签 */
+function ensurePreviewModel(code: string): Monaco.editor.ITextModel | null {
+  if (!monaco) return null;
+  if (!previewModel || previewModel.isDisposed()) {
+    previewModel = monaco.editor.createModel(code, languageForPath(""));
+  }
+  return previewModel;
+}
+
+/** 切换到某个文件标签：保存旧视图状态、恢复新模型视图状态并同步 preview 兼容字段 */
+function switchToTab(path: string, code: string) {
+  if (!editor || !monaco) return;
+  const key = modelKey(path);
+  if (activeModelPath) viewStates.set(modelKey(activeModelPath), editor.saveViewState());
+  const model = ensureModel(path, code);
+  if (!model) return;
+  switching = true;
+  editor.setModel(model);
+  switching = false;
+  activeModelPath = path;
+  const vs = viewStates.get(key);
+  if (vs) editor.restoreViewState(vs);
+  preview.code = model.getValue();
+  preview.activePath = path;
+  preview.viewing = -1;
+  preview.patch = null;
+  syncDecorations();
+  syncProblemMarkers();
+}
+
+/** 切回 AI 预览态（无磁盘文件） */
+function switchToPreview() {
+  if (!editor || !monaco) return;
+  if (activeModelPath) viewStates.set(modelKey(activeModelPath), editor.saveViewState());
+  const model = ensurePreviewModel(preview.code);
+  if (!model) return;
+  switching = true;
+  editor.setModel(model);
+  switching = false;
+  activeModelPath = "";
+  const vs = viewStates.get(modelKey(""));
+  if (vs) editor.restoreViewState(vs);
+  syncDecorations();
+  syncProblemMarkers();
+}
+
+/** 保存当前标签文件：只写盘、不编译；带 CAS 防覆盖 */
+async function saveCurrentFile() {
+  if (!editor || savingFile.value) return;
+  const path = activeModelPath;
+  if (!path) {
+    toast.push("当前是 AI 预览态，没有可保存的文件；请从文件树打开一个文件", 3200);
+    return;
+  }
+  if (!project.root) {
+    toast.push("请先选择项目目录", 3200);
+    return;
+  }
+  if (isLargeFile.value && !showFull.value) {
+    toast.push(`文件过大（${lineCountOf(preview.code)} 行），请先点「加载全文」再保存`, 4200);
+    return;
+  }
+  const key = modelKey(path);
+  const model = models.get(key);
+  const code = model && !model.isDisposed() ? model.getValue() : editor.getValue();
+  savingFile.value = true;
+  try {
+    const r = await api.writeTextFile(project.root, path, code, false, [path], savedSha.get(key));
+    savedCode.set(key, code);
+    if (r.sha) savedSha.set(key, r.sha);
+    tabsStore.setDirty(path, false);
+    toast.push(`✅ 已保存 ${path}`, 2400);
+  } catch (e) {
+    toast.push(`❌ 保存失败：${errMsg(e)}`, 4200);
+  } finally {
+    savingFile.value = false;
+  }
 }
 
 /** Diff 补丁绿色高亮：逐行比对 patch.addedLines */
@@ -281,7 +403,9 @@ function applyJump(j: { path: string; line: number; column: number }) {
   if (!editor || !samePath(preview.activePath, j.path)) return;
   const value = resolveEditorValue();
   if (editor.getValue() !== value) {
+    switching = true;
     editor.setValue(value);
+    switching = false;
     syncDecorations();
   }
   const model = editor.getModel();
@@ -461,8 +585,14 @@ watch(() => preview.code, (code) => {
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   setValueTimer = setTimeout(() => {
     setValueTimer = null;
-    if (!editor || editor.getValue() === resolveEditorValue()) return;
+    if (!editor) return;
+    // 多标签串台守卫：正在看具体文件时，外部预览内容不得覆盖该文件模型
+    if (activeModelPath && modelKey(preview.activePath) !== modelKey(activeModelPath)) return;
+    if (!activeModelPath && preview.activePath) return;
+    if (editor.getValue() === resolveEditorValue()) return;
+    switching = true;
     editor.setValue(resolveEditorValue());
+    switching = false;
     syncDecorations();
     syncProblemMarkers();
     // 新代码落盘后自动滚到末尾（API 生成/修复完成时，用户最关心的是最新代码）。
@@ -479,13 +609,71 @@ watch(() => skills.language, () => {
   const model = editor?.getModel();
   if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
 });
-// 文件树切换文件 → 按扩展名换高亮，并刷新该文件的问题标记
-watch(() => preview.activePath, () => {
-  if (monaco) {
-    const model = editor?.getModel();
-    if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
+// 文件树切换文件 → 切到对应 ITextModel（保留各文件内容/光标），并刷新问题标记
+watch(() => preview.activePath, (path) => {
+  if (!editor || !monaco) return;
+  if (!path) {
+    if (activeModelPath !== "") switchToPreview();
+    syncProblemMarkers();
+    return;
   }
+  if (modelKey(path) === modelKey(activeModelPath)) {
+    const model = editor.getModel();
+    if (model) monaco.editor.setModelLanguage(model, languageForPath(path));
+    syncProblemMarkers();
+    return;
+  }
+  tabsStore.open(path, preview.code);
+  switchToTab(path, preview.code);
+});
+// 标签点击/打开 → store 发切换信号，CodePreview 真正切模型
+watch(() => tabsStore.switchSeq, () => {
+  if (!tabsStore.active) return;
+  switchToTab(tabsStore.active, tabsStore.pendingCode);
+});
+// 标签「重新读取」→ 用磁盘内容覆盖当前模型并清脏
+watch(() => tabsStore.reloadSeq, () => {
+  const path = tabsStore.active;
+  if (!path) return;
+  const key = modelKey(path);
+  const model = models.get(key);
+  if (!model || model.isDisposed()) return;
+  switching = true;
+  model.setValue(tabsStore.pendingCode);
+  switching = false;
+  const code = model.getValue();
+  savedCode.set(key, code);
+  savedSha.delete(key);
+  tabsStore.setDirty(path, false);
+  if (modelKey(activeModelPath) === key) {
+    preview.code = code;
+    preview.activePath = path;
+  }
+  syncDecorations();
   syncProblemMarkers();
+});
+// 重命名/移动 → 重键四个 Map 并同步激活路径，避免点标签新建空模型丢内容
+watch(() => tabsStore.remapSeq, () => {
+  const fromKey = modelKey(tabsStore.remapFrom);
+  const toKey = modelKey(tabsStore.remapTo);
+  if (!fromKey || !toKey) return;
+  const isDir = tabsStore.remapIsDir;
+  const remapKey = (k: string): string => {
+    if (k === fromKey) return toKey;
+    if (isDir && k.startsWith(`${fromKey}/`)) return toKey + k.slice(fromKey.length);
+    return k;
+  };
+  const rekey = <V>(src: Map<string, V>) => {
+    const entries = Array.from(src.entries());
+    src.clear();
+    for (const [k, v] of entries) src.set(remapKey(k), v);
+  };
+  rekey(models);
+  rekey(viewStates);
+  rekey(savedCode);
+  rekey(savedSha);
+  activeModelPath = remapKey(modelKey(activeModelPath));
+  preview.activePath = tabsStore.active;
 });
 // 新诊断到达 → 重刷当前文件波浪线
 watch(() => problems.items, () => syncProblemMarkers());
@@ -516,9 +704,11 @@ onMounted(() => {
     // await 期间组件可能已被卸载（比如切到聊天模式）：此时放弃创建
     if (!editorEl.value) return;
     ensureMonacoThemes(m);
+    const initialModel = preview.activePath
+      ? ensureModel(preview.activePath, preview.code)
+      : ensurePreviewModel(preview.code);
     editor = m.editor.create(editorEl.value, {
-      value: resolveEditorValue(),
-      language: monacoLanguage(),
+      model: initialModel ?? undefined,
       theme: monacoTheme(),
       automaticLayout: true,
       fontSize: 12.5,
@@ -536,6 +726,8 @@ onMounted(() => {
       renderValidationDecorations: "on",
     });
     decorations = editor.createDecorationsCollection();
+    activeModelPath = preview.activePath;
+    if (preview.activePath) tabsStore.open(preview.activePath, editor.getValue());
     syncDecorations();
     syncProblemMarkers();
     if (preview.jump) applyJump(preview.jump);
@@ -554,6 +746,13 @@ onUnmounted(() => {
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   editor?.dispose();
   editor = null;
+  for (const m of models.values()) if (!m.isDisposed()) m.dispose();
+  models.clear();
+  viewStates.clear();
+  savedCode.clear();
+  savedSha.clear();
+  previewModel?.dispose();
+  previewModel = null;
 });
 </script>
 
@@ -637,6 +836,23 @@ onUnmounted(() => {
           <rect x="3" y="3" width="18" height="18" rx="2" />
           <circle cx="8.5" cy="8.5" r="1.5" />
           <path d="M21 15l-5-5L5 21" />
+        </svg>
+      </button>
+      <button
+        class="tool icon-only"
+        :class="{ busy: savingFile }"
+        :disabled="savingFile || build.busy || !tabsStore.active || (isLargeFile && !showFull)"
+        :title="tabsStore.active
+          ? `保存当前文件：只写盘，不触发编译（${tabsStore.active}）`
+          : '当前没有打开的文件标签'"
+        @click="saveCurrentFile"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z" />
+          <path d="M17 21v-8H7v8" />
+          <path d="M7 3v5h8" />
+          <path d="M12 12v6" />
+          <path d="M9.5 15.5L12 18l2.5-2.5" />
         </svg>
       </button>
       <button

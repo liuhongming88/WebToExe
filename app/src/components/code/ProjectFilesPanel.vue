@@ -10,6 +10,7 @@ import { useLogStore } from "../../stores/log";
 import { diffSummary, usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
 import { useProblemsStore, type ProblemItem } from "../../stores/problems";
+import { useEditorTabsStore, type EditorTab } from "../../stores/editorTabs";
 import DiffReviewModal from "./DiffReviewModal.vue";
 
 interface FileNode {
@@ -17,10 +18,6 @@ interface FileNode {
   path: string;
   isDir: boolean;
   children: FileNode[];
-}
-interface OpenTab {
-  path: string;
-  code: string;
 }
 interface SnapshotInfo {
   round: number;
@@ -39,6 +36,7 @@ const preview = usePreviewStore();
 const log = useLogStore();
 const build = useBuildStore();
 const problems = useProblemsStore();
+const tabsStore = useEditorTabsStore();
 
 const tab = ref<"files" | "changes" | "problems">("files");
 const filter = ref("");
@@ -47,8 +45,6 @@ const opening = ref("");
 const files = ref<string[]>([]);
 const tree = ref<FileNode[]>([]);
 const collapsedDirs = ref<Set<string>>(new Set());
-const tabs = ref<OpenTab[]>([]);
-const activePath = ref("");
 
 // ---------- 变更 / Diff 审阅 ----------
 const snapshots = ref<SnapshotInfo[]>([]);
@@ -121,8 +117,6 @@ const rows = computed<Row[]>(() => {
   return out;
 });
 
-const activeTab = computed(() => tabs.value.find((t) => t.path === activePath.value) ?? null);
-
 async function refreshFiles() {
   if (!project.root) {
     files.value = [];
@@ -149,10 +143,10 @@ function toggleDir(node: FileNode) {
   collapsedDirs.value = next;
 }
 
-function activate(t: OpenTab) {
-  activePath.value = t.path;
+function activate(t: EditorTab) {
+  tabsStore.activate(t.path);
   layout.showCode = true;
-  preview.setActive(t.code, t.path, `文件 · ${t.path.split("/").pop() ?? t.path}`);
+  preview.activePath = t.path;
 }
 
 /** 问题面板点击：打开对应文件并定位到报错行列 */
@@ -172,7 +166,7 @@ function problemIcon(s: string): string {
 /** 点击文件：已开标签直接切换，否则读源码后新开标签 */
 async function openFile(path: string) {
   if (!project.root || opening.value) return;
-  const exist = tabs.value.find((t) => t.path === path);
+  const exist = tabsStore.tabs.find((t) => t.path === path);
   if (exist) {
     activate(exist);
     return;
@@ -185,9 +179,9 @@ async function openFile(path: string) {
       log.push("SYS", `文件读取失败：${path}`, "warn");
       return;
     }
-    const t: OpenTab = { path, code: f.code };
-    tabs.value.push(t);
-    activate(t);
+    tabsStore.open(path, f.code);
+    layout.showCode = true;
+    preview.setActive(f.code, path, `文件 · ${path.split("/").pop() ?? path}`);
   } catch (e) {
     log.push("SYS", `文件读取失败：${errMsg(e)}`, "err");
   } finally {
@@ -196,27 +190,94 @@ async function openFile(path: string) {
 }
 
 function closeTab(path: string) {
-  const i = tabs.value.findIndex((t) => t.path === path);
-  if (i < 0) return;
-  tabs.value.splice(i, 1);
-  if (activePath.value !== path) return;
-  const next = tabs.value[i] ?? tabs.value[i - 1];
-  if (next) activate(next);
-  else activePath.value = "";
+  if (tabsStore.isDirty(path)) {
+    const ok = window.confirm(`「${path}」有未保存的修改，确定关闭？`);
+    if (!ok) return;
+  }
+  const next = tabsStore.close(path);
+  preview.activePath = next;
+  if (next) layout.showCode = true;
 }
 
 /** 重新读取当前标签内容（文件被主脑改过后手动刷新） */
 async function reloadActive() {
-  const t = activeTab.value;
+  const t = tabsStore.activeTab;
   if (!t || !project.root) return;
   try {
     const bundle = await api.readProjectFiles(project.root, [t.path]);
     const f = bundle.files.find((x) => x.path === t.path);
     if (!f) return;
-    t.code = f.code;
-    activate(t);
+    tabsStore.reload(t.path, f.code);
   } catch (e) {
     log.push("SYS", `刷新文件失败：${errMsg(e)}`, "err");
+  }
+}
+
+function joinPath(base: string, name: string): string {
+  const b = base.replace(/\/+$/, "");
+  const n = name.replace(/^\/+/, "");
+  return b ? `${b}/${n}` : n;
+}
+
+/** 新建文件：先写空文件再打开；父目录由 write_text_file 自动创建 */
+async function newFile(dirPath: string) {
+  if (!project.root) return;
+  const name = window.prompt("新建文件名（含扩展名，如 main.cpp）", "");
+  if (!name) return;
+  const rel = joinPath(dirPath, name);
+  try {
+    await api.writeTextFile(project.root, rel, "", false);
+    await refreshFiles();
+    await openFile(rel);
+    log.push("SYS", `已新建文件 ${rel}`, "ok");
+  } catch (e) {
+    log.push("SYS", `新建文件失败：${errMsg(e)}`, "err");
+  }
+}
+
+/** 新建目录（可多级） */
+async function newDir(dirPath: string) {
+  if (!project.root) return;
+  const name = window.prompt("新建文件夹名（可用 / 表示多级）", "");
+  if (!name) return;
+  const rel = joinPath(dirPath, name);
+  try {
+    await api.createProjectDir(project.root, rel);
+    await refreshFiles();
+    log.push("SYS", `已新建目录 ${rel}`, "ok");
+  } catch (e) {
+    log.push("SYS", `新建目录失败：${errMsg(e)}`, "err");
+  }
+}
+
+/** 重命名 / 移动（输入完整新路径，可直接改目录） */
+async function renamePath(node: FileNode) {
+  if (!project.root) return;
+  const to = window.prompt("重命名为（项目内相对路径）", node.path);
+  if (!to || to === node.path) return;
+  try {
+    await api.renameProjectPath(project.root, node.path, to);
+    tabsStore.remap(node.path, to, node.isDir);
+    await refreshFiles();
+    log.push("SYS", `已重命名 ${node.path} → ${to}`, "ok");
+  } catch (e) {
+    log.push("SYS", `重命名失败：${errMsg(e)}`, "err");
+  }
+}
+
+/** 删除文件或目录（递归） */
+async function removePath(node: FileNode) {
+  if (!project.root) return;
+  const ok = window.confirm(`确定删除${node.isDir ? "目录" : "文件"}「${node.path}」吗？此操作不可撤销。`);
+  if (!ok) return;
+  try {
+    await api.deleteProjectPath(project.root, node.path);
+    tabsStore.closeUnder(node.path, node.isDir);
+    preview.activePath = tabsStore.active;
+    await refreshFiles();
+    log.push("SYS", `已删除 ${node.path}`, "ok");
+  } catch (e) {
+    log.push("SYS", `删除失败：${errMsg(e)}`, "err");
   }
 }
 
@@ -325,8 +386,7 @@ watch(round, () => {
 watch(
   () => project.root,
   () => {
-    tabs.value = [];
-    activePath.value = "";
+    tabsStore.reset();
     round.value = null;
     diffPath.value = null;
     problems.clear();
@@ -401,20 +461,23 @@ onMounted(() => {
           placeholder="搜索文件…"
           spellcheck="false"
         />
+        <button class="fp-icon" title="新建文件（项目根）" :disabled="loading || !project.root" @click="newFile('')">📄＋</button>
+        <button class="fp-icon" title="新建文件夹（项目根）" :disabled="loading || !project.root" @click="newDir('')">📁＋</button>
         <button class="fp-icon" title="刷新文件树" :disabled="loading" @click="refreshFiles">⟳</button>
       </div>
 
       <!-- 已打开的标签（多标签保留） -->
-      <div v-if="tabs.length" class="fp-tabs">
+      <div v-if="tabsStore.tabs.length" class="fp-tabs">
         <div
-          v-for="t in tabs"
+          v-for="t in tabsStore.tabs"
           :key="t.path"
           class="fp-tabitem"
-          :class="{ active: t.path === activePath }"
+          :class="{ active: t.path === tabsStore.active }"
           :title="t.path"
           @click="activate(t)"
         >
           <span class="fpt-name">{{ t.path.split("/").pop() }}</span>
+          <span v-if="t.dirty" class="fpt-dirty" title="未保存">●</span>
           <button class="fpt-x" title="关闭标签" @click.stop="closeTab(t.path)">✕</button>
         </div>
         <button class="fp-icon reload" title="重新读取当前文件" @click="reloadActive">⟳</button>
@@ -428,7 +491,7 @@ onMounted(() => {
           v-for="row in rows"
           :key="row.node.path"
           class="fp-row"
-          :class="{ dir: row.node.isDir, active: row.node.path === activePath }"
+          :class="{ dir: row.node.isDir, active: row.node.path === tabsStore.active }"
           :style="{ paddingLeft: `${row.depth * 12 + 8}px` }"
           :title="row.node.path"
           @click="row.node.isDir ? toggleDir(row.node) : openFile(row.node.path)"
@@ -439,6 +502,14 @@ onMounted(() => {
           <span v-else class="fp-dot">·</span>
           <span class="fp-name">{{ row.node.name }}</span>
           <span v-if="opening === row.node.path" class="fp-open">…</span>
+          <span class="fp-ops">
+            <template v-if="row.node.isDir">
+              <button class="fp-op" title="在此新建文件" @click.stop="newFile(row.node.path)">📄＋</button>
+              <button class="fp-op" title="在此新建文件夹" @click.stop="newDir(row.node.path)">📁＋</button>
+            </template>
+            <button class="fp-op" title="重命名 / 移动" @click.stop="renamePath(row.node)">✎</button>
+            <button class="fp-op danger" title="删除" @click.stop="removePath(row.node)">🗑</button>
+          </span>
         </div>
       </div>
     </template>
@@ -670,6 +741,7 @@ onMounted(() => {
   line-height: 1;
 }
 .fpt-x:hover { color: var(--c-alert); }
+.fpt-dirty { color: var(--c-alert); font-size: 10px; line-height: 1; }
 .fp-icon.reload { margin-left: auto; }
 .fp-tree {
   flex: 1;
@@ -710,6 +782,27 @@ onMounted(() => {
 .fp-stat .add { color: var(--c-ok, #3fb950); }
 .fp-stat .del { color: var(--c-alert); }
 .fp-open { color: var(--accent); font-size: 11px; }
+.fp-ops {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity .12s;
+}
+.fp-row:hover .fp-ops { opacity: 1; }
+.fp-op {
+  background: transparent;
+  border: none;
+  color: var(--t2);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 1px 3px;
+  border-radius: 4px;
+  line-height: 1;
+}
+.fp-op:hover { color: var(--t1); background: var(--ink-1); }
+.fp-op.danger:hover { color: var(--c-alert); }
 .fp-changes-head {
   display: flex;
   align-items: center;

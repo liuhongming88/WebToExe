@@ -391,6 +391,10 @@ pub fn run() {
             commands::project::clear_snapshots,
             commands::project::read_snapshot_file,
             commands::project::list_project_files,
+            // 文件树 CRUD：新建目录 / 删除 / 重命名（移动）
+            commands::file_ops::create_project_dir,
+            commands::file_ops::delete_project_path,
+            commands::file_ops::rename_project_path,
             commands::project::grep_project,
             commands::project::analyze_project,
             commands::project::audit_project_stats,

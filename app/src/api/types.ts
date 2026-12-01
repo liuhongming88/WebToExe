@@ -556,6 +556,13 @@ export interface ProjectFileEntry {
   bytes: number;
 }
 
+/** 文件树 CRUD 结果（create_project_dir / delete_project_path / rename_project_path） */
+export interface PathOpResult {
+  path: string;
+  /** "file" | "dir" */
+  kind: string;
+}
+
 /** 快照文件内容（read_snapshot_file）：Diff 审阅左栏，present=false 表示该轮还没有此文件 */
 export interface SnapshotFileContent {
   path: string;

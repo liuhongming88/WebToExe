@@ -1,6 +1,6 @@
 // project 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { AnalyzeResult, AuditStats, ExternalToolStatus, GrepResult, HistoryEntry, HistoryMeta, ProjectFileEntry, ProjectMeta, RecentProject, RootProbe, SelectFilesResult, SourceBundle, SquashResult, UiStyleOutcome, WindowPixels } from "../types";
+import type { AnalyzeResult, AuditStats, ExternalToolStatus, GrepResult, HistoryEntry, HistoryMeta, PathOpResult, ProjectFileEntry, ProjectMeta, RecentProject, RootProbe, SelectFilesResult, SourceBundle, SquashResult, UiStyleOutcome, WindowPixels } from "../types";
 export const projectApi = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
 /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回英文物理目录名 */
@@ -72,6 +72,15 @@ export const projectApi = {
     invoke<SourceBundle>("read_project_files", { root, paths }),
 /** 右栏「项目文件」树：列出项目全部源码/文本文件（跳过噪声目录与快照目录，不读内容） */
   listProjectFiles: (root: string) => invoke<ProjectFileEntry[]>("list_project_files", { root }),
+/** 文件树 CRUD：新建目录（可多级） */
+  createProjectDir: (root: string, path: string) =>
+    invoke<PathOpResult>("create_project_dir", { root, path }),
+/** 文件树 CRUD：删除文件或目录（递归） */
+  deleteProjectPath: (root: string, path: string) =>
+    invoke<PathOpResult>("delete_project_path", { root, path }),
+/** 文件树 CRUD：重命名 / 移动（自动创建目标父目录） */
+  renameProjectPath: (root: string, from: string, to: string) =>
+    invoke<PathOpResult>("rename_project_path", { root, from, to }),
 /** 命令面板全局搜索：大小写不敏感地扫全项目源码，返回命中行 */
   grepProject: (root: string, query: string, maxResults?: number) =>
     invoke<GrepResult>("grep_project", { root, query, maxResults: maxResults ?? null }),
