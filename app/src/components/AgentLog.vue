@@ -6,7 +6,12 @@
       <div v-for="bubble in chatBubbles" :key="bubble.id" :class="['bubble-row', bubble.role]">
         <div class="bubble-avatar">{{ bubble.role === 'user' ? '👤' : '🤖' }}</div>
         <div class="bubble-content">
-          <div class="bubble-text">{{ bubble.text }}</div>
+          <div class="bubble-header" v-if="bubble.role === 'ai'">
+            <button class="collapse-btn" @click="toggleCollapse(bubble.id)" :title="collapsedMessages.has(bubble.id) ? '展开消息' : '折叠消息'">
+              💡
+            </button>
+          </div>
+          <div class="bubble-text" v-show="!collapsedMessages.has(bubble.id)">{{ bubble.text }}</div>
           <div class="bubble-time">{{ formatTime(bubble.ts) }}</div>
         </div>
       </div>
@@ -58,14 +63,34 @@ const logStore = useLogStore();
 const chat = useChatStore();
 const layout = useLayoutStore();
 const task = computed(() => taskStore.activeTask);
-// 主脑 update_plan 维护的任务清单（orchestrator://plan_todo 驱动），日志流顶部渲染
-const plan = computed(() => task.value?.plan ?? []);
-const planMark = (status: string) => (status === 'done' ? '✅' : status === 'in_progress' ? '▶️' : '○');
 
 const formatTime = (ts: number) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
 
-// 对话气泡
-const chatBubbles = computed(() => chat.bubbles);
+// 对话气泡（去重：连续相同 AI 消息只保留一条）
+const chatBubbles = computed(() => {
+  const result: typeof chat.bubbles = [];
+  let lastAiText = '';
+  for (const bubble of chat.bubbles) {
+    if (bubble.role === 'ai') {
+      if (bubble.text === lastAiText) continue; // 跳过重复的 AI 消息
+      lastAiText = bubble.text;
+    } else {
+      lastAiText = ''; // 用户消息后重置
+    }
+    result.push(bubble);
+  }
+  return result;
+});
+
+// 折叠状态（AI 消息可折叠）
+const collapsedMessages = ref(new Set<number>());
+function toggleCollapse(id: number) {
+  if (collapsedMessages.value.has(id)) {
+    collapsedMessages.value.delete(id);
+  } else {
+    collapsedMessages.value.add(id);
+  }
+}
 
 // 系统日志
 const logOpen = computed({
@@ -213,6 +238,37 @@ watch(
   margin-top: 4px;
   font-size: 11px;
   color: #888;
+}
+
+/* AI 消息折叠按钮（💡 图标） */
+.bubble-header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.collapse-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 16px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: background 0.2s ease;
+}
+.collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* AI 消息文字用绿色（代码也一样） */
+.bubble-row.ai .bubble-text {
+  color: #4caf50;
+}
+.bubble-row.ai .bubble-text pre,
+.bubble-row.ai .bubble-text code {
+  color: #4caf50;
+  background: rgba(0, 0, 0, 0.3);
+  padding: 2px 4px;
+  border-radius: 3px;
 }
 
 /* 系统日志区（下半，可折叠，占 40% 高度） */

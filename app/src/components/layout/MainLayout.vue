@@ -91,12 +91,10 @@ const router = useRouter();
 // 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
 const assistant = useAssistantPhaseStore();
 /** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
-const assistantCollapsed = ref(true);
 
 // ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
 const voiceStore = useVoiceStore();
 /** 3D 助手组件 ref（喂 TTS 声波给极客形象口型） */
-const assistantRef = ref<InstanceType<typeof Assistant3D> | null>(null);
 /** 助手形象：true 程序化极客小人（默认，零 glb），false 切回 KayKit glb */
 const geekMode = ref(true);
 /** 助手语音对话进行中（防重入） */
@@ -107,10 +105,6 @@ let assistantHintTimer: ReturnType<typeof setTimeout> | null = null;
 /** 右键菜单位置（null = 关闭） */
 const assistantMenu = ref<{ x: number; y: number } | null>(null);
 
-/** 喂给极客形象的声波强度（0..1）：TTS 播报时随音量波动，否则 0 */
-function assistantPulse(): number {
-  return voice.speaking ? 0.45 + 0.35 * Math.sin(Date.now() / 80) : 0;
-}
 
 function showAssistantHint(msg: string, ms = 2600) {
   assistantHint.value = msg;
@@ -169,14 +163,11 @@ function closeAssistantMenu() {
   assistantMenu.value = null;
 }
 /** 菜单项：打开设置 / 收起·展开 / 语音播报开关 / 切换形象 */
-function assistantMenuAction(action: "settings" | "toggleCollapse" | "toggleVoice" | "toggleGeek") {
+function assistantMenuAction(action: "settings" | "toggleVoice" | "toggleGeek") {
   assistantMenu.value = null;
   switch (action) {
     case "settings":
       void router.push("/settings");
-      break;
-    case "toggleCollapse":
-      assistantCollapsed.value = !assistantCollapsed.value;
       break;
     case "toggleVoice":
       voiceStore.toggleTtsReply();
@@ -203,10 +194,6 @@ function greetOnce() {
   }
 }
 
-// 组件挂载/形象切换后重新喂声波 getter（极客形象口型跟随 TTS 音量）
-watch(assistantRef, (el) => {
-  el?.setPulseGetter(assistantPulse);
-});
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
 const showExtension = ref(false);
@@ -1979,9 +1966,6 @@ onBeforeUnmount(() => {
       <div class="assistant-menu" :style="{ left: assistantMenu.x + 'px', top: assistantMenu.y + 'px' }">
         <div class="assistant-menu-title">🤖 3D 助手</div>
         <button class="assistant-menu-item" @click="assistantMenuAction('settings')">⚙️ 打开设置</button>
-        <button class="assistant-menu-item" @click="assistantMenuAction('toggleCollapse')">
-          {{ assistantCollapsed ? "🔽 展开助手" : "🔼 收起助手" }}
-        </button>
         <button class="assistant-menu-item" @click="assistantMenuAction('toggleVoice')">
           {{ voiceStore.ttsReplyOn ? "🔇 关闭回复播报" : "🔊 开启回复播报" }}
         </button>
