@@ -1307,6 +1307,15 @@ export const useAgentStore = defineStore("agent", {
      *          caller 拿到非 null 后自行 routeSkill 并继续流水线。
      */
     async clarifyGate(text: string): Promise<string | null> {
+      // 🚦 需求澄清弹窗只在开发者模式生效。专业/儿童模式按用户约定「网页对话直接输入 →
+      //    网页出结果 → 平台抓到代码就编译」，全程不弹澄清卡打断：直接放行原文。
+      //    （开发者模式走 routeAndSend 的 generate() 分支，本就不经此闸门。）
+      if (!useDevmodeStore().enabled) {
+        this.clarifyText = "";
+        this.clarifyHint = "";
+        this.clarifySlot = null;
+        return text;
+      }
       const requirement = useRequirementStore();
       const memory = useMemoryStore();
       const root = useProjectStore().root ?? undefined;
@@ -2214,56 +2223,13 @@ export const useAgentStore = defineStore("agent", {
         // 参谋是旁路，绝不能因它影响主流程
         log.push("SCOUT", `情境判定失败（已忽略，不影响发送）：${errMsg(e)}`, "warn");
       }
-      // 🧭 参谋结论落地（专业/儿童模式）：mustClarify 不再只写日志，而是真的先问用户。
-      // 复用主流程已有的 clarifyPayload/ClarifyModal，避免两套澄清机制各管各的。
-      if (
-        !useDevmodeStore().enabled &&
-        this.lastScoutClarify &&
-        !this.clarifyPending &&
-        this.scoutClarifiedFor !== text &&
-        this.scoutClarifiedFor !== this.originalRequirement
-      ) {
-        this.clarifyPayload = {
-          id: "",
-          question: this.lastScoutClarify,
-          dims: [{ label: "情境参谋", val: 70 }],
-        };
-        this.clarifyPending = true;
-        const choice = await new Promise<string | null>((resolve) => {
-          this.clarifyResolve = resolve;
-        });
-        this.clarifyPending = false;
-        this.clarifyResolve = null;
-        this.clarifyPayload = null;
-        if (!choice) return false;
-        this.scoutClarifiedFor = `${choice}\n原始需求：${text}`;
-        text = `${choice}\n原始需求：${text}`;
-        this.originalRequirement = text;
-        useRequirementStore().setIntentContract(clarifyContract(choice, text));
-        log.push("SCOUT", "已按参谋建议补齐关键要素，继续本轮", "ok");
-      }
-      // 🚀 参谋路线落地（#20）：专业模式的复杂需求不再只提示「可升级」，
-      // 而是征询用户后真的切到开发者团队（dev-team）执行。
-      if (
-        !useDevmodeStore().enabled &&
-        this.lastScoutBrief?.route === "dev-team" &&
-        this.scoutUpgradeAskedFor !== text &&
-        this.scoutUpgradeAskedFor !== this.originalRequirement
-      ) {
-        this.scoutUpgradeAskedFor = text;
-        const upgrade = await dialogConfirm(
-          "这是复杂需求（多模块/带业务/带界面体系）。\n\n是否升级到开发者团队，用网关 API 走「需求→编码→质检→修复」？\n选择「否」将继续用网页 AI 出方案（不消耗 API）。",
-          { title: "升级开发者团队", kind: "info" },
-        ).catch(() => false);
-        if (upgrade) {
-          const dev = useDevmodeStore();
-          dev.enabled = true;
-          log.push("SCOUT", "已按参谋路线升级到开发者团队（dev-team）", "ok");
-          void dev.generate(text, this.lastScoutBrief);
-          return true;
-        }
-        log.push("SCOUT", "用户选择保持专业模式：继续网页通道出方案", "info");
-      }
+      // 🧭 参谋结论落地：专业/儿童模式不再弹「mustClarify」澄清卡、不再弹「升级开发者团队」
+      //    确认框（按用户约定：这两个弹窗只在开发者模式用）。专业/儿童模式网页对话直接
+      //    输入 → 网页出结果 → 平台抓到代码就编译，全程不打断。开发者模式走下方 generate()
+      //    分支，由团队自己决定是否先澄清（scoutClarifiedFor / scoutUpgradeAskedFor 状态保留，
+      //    供将来按模式选择性启用）。
+      void this.lastScoutClarify;
+      void this.lastScoutBrief;
       // 🚀 开发者模式：平台输入框直接转纯 API 流水线，绝不走网页注入（sendCorrection）
       if (useDevmodeStore().enabled) {
         // 参谋结论随需求一起交给团队：它说「必须先澄清」时，团队会先把问题抛回用户
