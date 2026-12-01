@@ -1959,42 +1959,18 @@ onBeforeUnmount(() => {
     <!-- 🤖 3D 助手挂件（右下角，接入中枢总控 Agent 状态机）：
          展开态显示 3D 形象（实时随 orchestrator.phase 换形态/动画），收起态缩成角落小圆钮。
          点形象 = 直接语音直连总控；右键 = 打开设置/收起/播报开关/切换形象 -->
-    <div class="assistant-float" :class="{ 'is-collapsed': assistantCollapsed }" @contextmenu="openAssistantMenu">
+    <div class="assistant-float" @contextmenu="openAssistantMenu">
       <button
-        v-if="assistantCollapsed"
         class="assistant-mini"
-        :title="`单击：语音对话 · 双击：展开助手（${assistant.emotion.label}）`"
-        :aria-label="`单击：语音对话 · 双击：展开助手（${assistant.emotion.label}）`"
+        :title="`单击：语音对话 · 右键：菜单（${assistant.emotion.label}）`"
+        :aria-label="`单击：语音对话 · 右键：菜单（${assistant.emotion.label}）`"
         @click="startAssistantTalk"
-        @dblclick="assistantCollapsed = false"
       >
         {{ assistant.emotion.emoji }}
       </button>
-      <template v-else>
-        <button
-          class="assistant-close"
-          title="收起 3D 助手"
-          aria-label="收起 3D 助手"
-          @click="assistantCollapsed = true"
-        >
-          ×
-        </button>
-        <Assistant3D
-          ref="assistantRef"
-          :key="geekMode ? 'geek' : 'glb'"
-          :phase="assistant.phase"
-          :height="180"
-          :show-badge="true"
-          :geek="geekMode"
-          :clickable="true"
-          :context-menu="true"
-          @click="startAssistantTalk"
-          @contextmenu="openAssistantMenu"
-        />
-        <transition name="fade">
-          <div v-if="assistantHint" class="assistant-hint">{{ assistantHint }}</div>
-        </transition>
-      </template>
+      <transition name="fade">
+        <div v-if="assistantHint" class="assistant-hint">{{ assistantHint }}</div>
+      </transition>
     </div>
 
     <!-- 3D 助手右键菜单（点开设置 / 收起展开 / 语音播报开关 / 切换形象） -->
@@ -2721,29 +2697,27 @@ onBeforeUnmount(() => {
   right: 18px;
   bottom: 18px;
   z-index: 900; /* 高于内容与坞，但低于弹窗/Toast（ExtensionHub/Modal z-index 更高） */
-  width: 200px; /* 约 5cm 宽；高度由 Assistant3D :height 定（180px ≈ 4.8cm） */
-}
-.assistant-float.is-collapsed {
   width: auto;
 }
 .assistant-mini {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 72px;
+  height: 72px;
   margin-left: auto;
   border: 1px solid rgba(120, 170, 255, 0.28);
-  border-radius: 50%;
+  border-radius: 18px; /* 圆角矩形悬浮样式，不是圆形 */
   background: rgba(14, 20, 32, 0.82);
-  font-size: 20px;
+  font-size: 36px; /* 放大 emoji */
   cursor: pointer;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4);
-  transition: transform 0.2s ease, background 0.2s ease;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 .assistant-mini:hover {
-  transform: scale(1.08);
+  transform: scale(1.08) translateY(-2px);
   background: rgba(30, 42, 62, 0.9);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 .assistant-close {
   position: absolute;
