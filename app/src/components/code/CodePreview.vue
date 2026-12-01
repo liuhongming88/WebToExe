@@ -335,6 +335,7 @@ async function saveCurrentFile() {
     const r = await api.writeTextFile(project.root, path, code, false, [path], savedSha.get(key));
     savedCode.set(key, code);
     if (r.sha) savedSha.set(key, r.sha);
+    tabsStore.setDiskBytes(path, r.bytes);
     tabsStore.setDirty(path, false);
     toast.push(`✅ 已保存 ${path}`, 2400);
   } catch (e) {
@@ -623,13 +624,17 @@ watch(() => preview.activePath, (path) => {
     syncProblemMarkers();
     return;
   }
-  tabsStore.open(path, preview.code);
-  switchToTab(path, preview.code);
+  const has = Object.prototype.hasOwnProperty.call(tabsStore.codes, path);
+  const code = has ? tabsStore.codes[path] : preview.code;
+  tabsStore.open(path, code);
+  switchToTab(path, code);
 });
 // 标签点击/打开 → store 发切换信号，CodePreview 真正切模型
 watch(() => tabsStore.switchSeq, () => {
-  if (!tabsStore.active) return;
-  switchToTab(tabsStore.active, tabsStore.pendingCode);
+  const p = tabsStore.active;
+  if (!p) return;
+  const has = Object.prototype.hasOwnProperty.call(tabsStore.codes, p);
+  switchToTab(p, has ? tabsStore.codes[p] : tabsStore.pendingCode);
 });
 // 标签「重新读取」→ 用磁盘内容覆盖当前模型并清脏
 watch(() => tabsStore.reloadSeq, () => {
@@ -675,6 +680,28 @@ watch(() => tabsStore.remapSeq, () => {
   activeModelPath = remapKey(modelKey(activeModelPath));
   preview.activePath = tabsStore.active;
 });
+// 标签关闭/删除 → 释放对应 ITextModel 与缓存，避免内存泄漏与重开后串内容
+watch(() => tabsStore.pruneSeq, () => {
+  const prefix = modelKey(tabsStore.prunePrefix);
+  const isDir = tabsStore.pruneIsDir;
+  const keep = tabsStore.pruneKeep ? modelKey(tabsStore.pruneKeep) : "";
+  const hit = (k: string): boolean => {
+    if (keep && k === keep) return false;
+    if (!prefix) return true;
+    return k === prefix || (isDir && k.startsWith(`${prefix}/`));
+  };
+  for (const [k, m] of Array.from(models.entries())) {
+    if (!hit(k)) continue;
+    if (!m.isDisposed()) m.dispose();
+    models.delete(k);
+    viewStates.delete(k);
+    savedCode.delete(k);
+    savedSha.delete(k);
+  }
+  if (activeModelPath && hit(modelKey(activeModelPath))) {
+    activeModelPath = "";
+  }
+});
 // 新诊断到达 → 重刷当前文件波浪线
 watch(() => problems.items, () => syncProblemMarkers());
 // 问题面板点击 → 定位到报错行列（openFile 已同步 preview.code）
@@ -696,8 +723,47 @@ watch(
   },
 );
 
+/** 关闭当前激活标签（含未保存确认），并同步预览态 */
+function closeActiveTab() {
+  const path = tabsStore.active;
+  if (!path) return;
+  if (tabsStore.isDirty(path)) {
+    const ok = window.confirm(`「${path}」有未保存的修改，确定关闭？`);
+    if (!ok) return;
+  }
+  const next = tabsStore.close(path);
+  preview.activePath = next;
+}
+
+/** 全局快捷键：Ctrl+S 保存当前文件 / Ctrl+W 关闭标签 / Ctrl+Tab 切换标签 */
+function onGlobalKey(e: KeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (e.key === "s" || e.key === "S") {
+    if (!tabsStore.active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void saveCurrentFile();
+    return;
+  }
+  if (e.key === "w" || e.key === "W") {
+    if (!tabsStore.active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeActiveTab();
+    return;
+  }
+  if (e.key === "Tab") {
+    if (tabsStore.tabs.length < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tabsStore.cycle(e.shiftKey ? -1 : 1);
+    preview.activePath = tabsStore.active;
+  }
+}
+
 onMounted(() => {
   document.addEventListener("mousedown", onDocPointer);
+  window.addEventListener("keydown", onGlobalKey, true);
   void (async () => {
     if (!editorEl.value) return;
     const m = await loadMonaco();
@@ -743,6 +809,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   document.removeEventListener("mousedown", onDocPointer);
+  window.removeEventListener("keydown", onGlobalKey, true);
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   editor?.dispose();
   editor = null;

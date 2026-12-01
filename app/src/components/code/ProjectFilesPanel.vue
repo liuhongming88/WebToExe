@@ -2,7 +2,7 @@
 // P0-1 右栏「项目文件」侧栏：文件树 + 检查点 Diff 审阅。
 // 文件树点击 → 读源码写入 preview（复用右栏 Monaco），并保留多标签；
 // 变更页按快照轮次列出改动文件，点击打开 Monaco DiffEditor，支持一键回滚。
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, errMsg } from "../../api/invoke";
 import { useBuildStore } from "../../stores/build";
 import { useLayoutStore } from "../../stores/layout";
@@ -45,6 +45,18 @@ const opening = ref("");
 const files = ref<string[]>([]);
 const tree = ref<FileNode[]>([]);
 const collapsedDirs = ref<Set<string>>(new Set());
+/** 文件树右键菜单 */
+const nodeMenu = ref<{ x: number; y: number; node: FileNode } | null>(null);
+/** 标签右键菜单 */
+const tabMenu = ref<{ x: number; y: number; path: string } | null>(null);
+/** 键盘导航当前聚焦行下标 */
+const focusIdx = ref(-1);
+/** 文件树拖拽源路径 */
+const dragSrc = ref("");
+/** 标签拖拽源路径 */
+const dragTab = ref("");
+/** 外部变更轮询定时器 */
+let watchTimer: ReturnType<typeof setInterval> | null = null;
 
 // ---------- 变更 / Diff 审阅 ----------
 const snapshots = ref<SnapshotInfo[]>([]);
@@ -179,7 +191,7 @@ async function openFile(path: string) {
       log.push("SYS", `文件读取失败：${path}`, "warn");
       return;
     }
-    tabsStore.open(path, f.code);
+    tabsStore.open(path, f.code, f.bytes);
     layout.showCode = true;
     preview.setActive(f.code, path, `文件 · ${path.split("/").pop() ?? path}`);
   } catch (e) {
@@ -207,7 +219,7 @@ async function reloadActive() {
     const bundle = await api.readProjectFiles(project.root, [t.path]);
     const f = bundle.files.find((x) => x.path === t.path);
     if (!f) return;
-    tabsStore.reload(t.path, f.code);
+    tabsStore.reload(t.path, f.code, f.bytes);
   } catch (e) {
     log.push("SYS", `刷新文件失败：${errMsg(e)}`, "err");
   }
@@ -278,6 +290,220 @@ async function removePath(node: FileNode) {
     log.push("SYS", `已删除 ${node.path}`, "ok");
   } catch (e) {
     log.push("SYS", `删除失败：${errMsg(e)}`, "err");
+  }
+}
+
+// ---------- 右键菜单 / 拖拽 / 键盘导航 ----------
+function parentOf(p: string): string {
+  const i = p.lastIndexOf("/");
+  return i < 0 ? "" : p.slice(0, i);
+}
+function openNodeMenu(e: MouseEvent, node: FileNode) {
+  e.preventDefault();
+  e.stopPropagation();
+  tabMenu.value = null;
+  nodeMenu.value = { x: e.clientX, y: e.clientY, node };
+}
+function openTabMenu(e: MouseEvent, path: string) {
+  e.preventDefault();
+  e.stopPropagation();
+  nodeMenu.value = null;
+  tabMenu.value = { x: e.clientX, y: e.clientY, path };
+}
+function closeMenus() {
+  nodeMenu.value = null;
+  tabMenu.value = null;
+}
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // 剪贴板不可用时不阻断，仅提示
+  }
+  log.push("SYS", `已复制路径：${text}`, "ok");
+}
+
+// ---------- 文件树拖拽移动 ----------
+function onDragStart(e: DragEvent, node: FileNode) {
+  dragSrc.value = node.path;
+  if (e.dataTransfer) {
+    e.dataTransfer.setData("text/plain", node.path);
+    e.dataTransfer.effectAllowed = "move";
+  }
+}
+async function onDrop(e: DragEvent, node: FileNode) {
+  e.preventDefault();
+  const src = dragSrc.value || e.dataTransfer?.getData("text/plain") || "";
+  dragSrc.value = "";
+  if (!src || !project.root) return;
+  // 目录 → 移入该目录；文件 → 移入其父目录
+  const targetDir = node.isDir ? node.path : parentOf(node.path);
+  if (!targetDir) return;
+  const base = src.split("/").pop() ?? "";
+  if (!base) return;
+  const dest = joinPath(targetDir, base);
+  if (dest === src || dest.startsWith(`${src}/`)) return;
+  const isDir = !files.value.includes(src);
+  try {
+    await api.renameProjectPath(project.root, src, dest);
+    tabsStore.remap(src, dest, isDir);
+    await refreshFiles();
+    log.push("SYS", `已移动 ${src} → ${dest}`, "ok");
+  } catch (err) {
+    log.push("SYS", `移动失败：${errMsg(err)}`, "err");
+  }
+}
+
+// ---------- 标签拖拽 / 关闭集合 ----------
+function onTabDragStart(e: DragEvent, path: string) {
+  dragTab.value = path;
+  if (e.dataTransfer) e.dataTransfer.setData("text/plain", path);
+}
+function onTabDrop(e: DragEvent, path: string) {
+  e.preventDefault();
+  const src = dragTab.value;
+  dragTab.value = "";
+  if (src && src !== path) tabsStore.reorder(src, path);
+}
+function onTabAux(e: MouseEvent, path: string) {
+  if (e.button === 1) {
+    e.preventDefault();
+    closeTab(path);
+  }
+}
+function closeOtherTabs(path: string) {
+  const others = tabsStore.tabs.filter((t) => t.path !== path);
+  if (others.some((t) => t.dirty) && !window.confirm("其他标签有未保存修改，确定全部关闭？")) return;
+  tabsStore.closeOthers(path);
+  preview.activePath = tabsStore.active;
+}
+function closeAllTabs() {
+  if (tabsStore.tabs.some((t) => t.dirty) && !window.confirm("有未保存修改，确定关闭全部标签？")) return;
+  tabsStore.closeAll();
+  preview.activePath = "";
+}
+
+// ---------- 文件树键盘导航 ----------
+function onTreeKey(e: KeyboardEvent) {
+  const list = rows.value;
+  if (!list.length) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    focusIdx.value = Math.min(list.length - 1, focusIdx.value + 1);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    focusIdx.value = Math.max(0, focusIdx.value - 1);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const r = list[focusIdx.value];
+    if (!r) return;
+    if (r.node.isDir) toggleDir(r.node);
+    else void openFile(r.node.path);
+  } else if (e.key === "F2") {
+    e.preventDefault();
+    const r = list[focusIdx.value];
+    if (r) void renamePath(r.node);
+  } else if (e.key === "Delete") {
+    e.preventDefault();
+    const r = list[focusIdx.value];
+    if (r) void removePath(r.node);
+  }
+}
+
+// ---------- 状态持久化（按项目 root） ----------
+const tabsKey = (root: string) => `wte.editorTabs:${root}`;
+const dirsKey = (root: string) => `wte.collapsedDirs:${root}`;
+
+function saveTabs() {
+  const root = project.root;
+  if (!root) return;
+  try {
+    localStorage.setItem(
+      tabsKey(root),
+      JSON.stringify({ tabs: tabsStore.tabs.map((t) => t.path), active: tabsStore.active }),
+    );
+  } catch {
+    // 持久化失败不影响功能
+  }
+}
+function saveCollapsed() {
+  const root = project.root;
+  if (!root) return;
+  try {
+    localStorage.setItem(dirsKey(root), JSON.stringify([...collapsedDirs.value]));
+  } catch {
+    // ignore
+  }
+}
+function restoreCollapsed() {
+  const root = project.root;
+  if (!root) return;
+  try {
+    const raw = localStorage.getItem(dirsKey(root));
+    if (raw) collapsedDirs.value = new Set(JSON.parse(raw) as string[]);
+  } catch {
+    // ignore
+  }
+}
+async function restoreTabs() {
+  const root = project.root;
+  if (!root) return;
+  let saved: { tabs: string[]; active: string } | null = null;
+  try {
+    const raw = localStorage.getItem(tabsKey(root));
+    if (raw) saved = JSON.parse(raw) as { tabs: string[]; active: string };
+  } catch {
+    saved = null;
+  }
+  if (!saved || !Array.isArray(saved.tabs) || !saved.tabs.length) return;
+  try {
+    const bundle = await api.readProjectFiles(root, saved.tabs);
+    const byPath = new Map(bundle.files.map((f) => [f.path, f]));
+    const entries: Array<{ path: string; code: string; bytes: number }> = [];
+    for (const p of saved.tabs) {
+      const f = byPath.get(p);
+      if (f) entries.push({ path: f.path, code: f.code, bytes: f.bytes });
+    }
+    if (!entries.length) return;
+    tabsStore.restore(entries, saved.active);
+    layout.showCode = true;
+    preview.activePath = tabsStore.active;
+  } catch (e) {
+    log.push("SYS", `恢复标签失败：${errMsg(e)}`, "warn");
+  }
+}
+// 标签或折叠态变化 → 落 localStorage
+watch(
+  () => `${tabsStore.tabs.map((t) => t.path).join("|")}\u0000${tabsStore.active}`,
+  () => saveTabs(),
+);
+watch(collapsedDirs, () => saveCollapsed());
+
+// ---------- 外部变更轮询 ----------
+function sameList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+async function tickWatch() {
+  const root = project.root;
+  if (!root) return;
+  try {
+    const list = await api.listProjectFiles(root);
+    const paths = list.map((f) => f.path);
+    if (!sameList(paths, files.value)) {
+      files.value = paths;
+      tree.value = buildTree(paths);
+    }
+    const byPath = new Map(list.map((f) => [f.path, f.bytes]));
+    for (const t of tabsStore.tabs) {
+      const b = byPath.get(t.path);
+      if (b == null) continue;
+      const base = tabsStore.diskBytes[t.path];
+      if (typeof base === "number" && b !== base) tabsStore.setStale(t.path, true);
+    }
+  } catch {
+    // 轮询失败静默，不打扰用户
   }
 }
 
@@ -386,10 +612,16 @@ watch(round, () => {
 watch(
   () => project.root,
   () => {
+    closeMenus();
     tabsStore.reset();
+    collapsedDirs.value = new Set();
     round.value = null;
     diffPath.value = null;
     problems.clear();
+    if (project.root) {
+      restoreCollapsed();
+      void restoreTabs();
+    }
     void refreshFiles();
     if (tab.value === "changes") void loadSnapshots();
   },
@@ -413,7 +645,17 @@ watch(
 
 onMounted(() => {
   if (problems.errorCount > 0) tab.value = "problems";
+  if (project.root) {
+    restoreCollapsed();
+    void restoreTabs();
+  }
   void refreshFiles();
+  watchTimer = setInterval(() => void tickWatch(), 4000);
+});
+onUnmounted(() => {
+  closeMenus();
+  if (watchTimer !== null) clearInterval(watchTimer);
+  watchTimer = null;
 });
 </script>
 
@@ -474,10 +716,17 @@ onMounted(() => {
           class="fp-tabitem"
           :class="{ active: t.path === tabsStore.active }"
           :title="t.path"
+          draggable="true"
           @click="activate(t)"
+          @auxclick="onTabAux($event, t.path)"
+          @contextmenu="openTabMenu($event, t.path)"
+          @dragstart="onTabDragStart($event, t.path)"
+          @dragover.prevent
+          @drop="onTabDrop($event, t.path)"
         >
           <span class="fpt-name">{{ t.path.split("/").pop() }}</span>
           <span v-if="t.dirty" class="fpt-dirty" title="未保存">●</span>
+          <span v-if="t.stale" class="fpt-stale" title="磁盘文件已被外部修改，点 ⟳ 重新读取">⚠</span>
           <button class="fpt-x" title="关闭标签" @click.stop="closeTab(t.path)">✕</button>
         </div>
         <button class="fp-icon reload" title="重新读取当前文件" @click="reloadActive">⟳</button>
@@ -488,13 +737,20 @@ onMounted(() => {
         <div v-else-if="loading && !rows.length" class="fp-empty">正在读取文件…</div>
         <div v-else-if="!rows.length" class="fp-empty">没有可显示的文件</div>
         <div
-          v-for="row in rows"
+          v-for="(row, ri) in rows"
           :key="row.node.path"
           class="fp-row"
-          :class="{ dir: row.node.isDir, active: row.node.path === tabsStore.active }"
+          :class="{ dir: row.node.isDir, active: row.node.path === tabsStore.active, focused: ri === focusIdx }"
           :style="{ paddingLeft: `${row.depth * 12 + 8}px` }"
           :title="row.node.path"
-          @click="row.node.isDir ? toggleDir(row.node) : openFile(row.node.path)"
+          tabindex="0"
+          draggable="true"
+          @click="focusIdx = ri; row.node.isDir ? toggleDir(row.node) : openFile(row.node.path)"
+          @keydown="onTreeKey"
+          @contextmenu="openNodeMenu($event, row.node)"
+          @dragstart="onDragStart($event, row.node)"
+          @dragover.prevent
+          @drop="onDrop($event, row.node)"
         >
           <span v-if="row.node.isDir" class="fp-caret">
             {{ collapsedDirs.has(row.node.path) && !filter.trim() ? "▸" : "▾" }}
@@ -604,6 +860,30 @@ onMounted(() => {
         </div>
       </div>
     </template>
+
+    <!-- 右键菜单（文件树 / 标签）：点击遮罩关闭 -->
+    <div v-if="nodeMenu || tabMenu" class="fp-menu-mask" @click="closeMenus" @contextmenu.prevent="closeMenus"></div>
+    <div
+      v-if="nodeMenu"
+      class="fp-menu"
+      :style="{ left: `${nodeMenu.x}px`, top: `${nodeMenu.y}px` }"
+    >
+      <button class="fp-menu-item" @click="newFile(nodeMenu.node.isDir ? nodeMenu.node.path : parentOf(nodeMenu.node.path)); closeMenus()">📄 新建文件</button>
+      <button class="fp-menu-item" @click="newDir(nodeMenu.node.isDir ? nodeMenu.node.path : parentOf(nodeMenu.node.path)); closeMenus()">📁 新建文件夹</button>
+      <button class="fp-menu-item" @click="renamePath(nodeMenu.node); closeMenus()">✎ 重命名 / 移动</button>
+      <button class="fp-menu-item" @click="copyText(nodeMenu.node.path); closeMenus()">⧉ 复制路径</button>
+      <button class="fp-menu-item danger" @click="removePath(nodeMenu.node); closeMenus()">🗑 删除</button>
+    </div>
+    <div
+      v-if="tabMenu"
+      class="fp-menu"
+      :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
+    >
+      <button class="fp-menu-item" @click="closeTab(tabMenu.path); closeMenus()">✕ 关闭</button>
+      <button class="fp-menu-item" @click="closeOtherTabs(tabMenu.path); closeMenus()">关闭其他</button>
+      <button class="fp-menu-item" @click="closeAllTabs(); closeMenus()">关闭全部</button>
+      <button class="fp-menu-item" @click="copyText(tabMenu.path); closeMenus()">⧉ 复制路径</button>
+    </div>
 
     <DiffReviewModal
       v-if="diffPath && round != null && project.root"
@@ -742,6 +1022,7 @@ onMounted(() => {
 }
 .fpt-x:hover { color: var(--c-alert); }
 .fpt-dirty { color: var(--c-alert); font-size: 10px; line-height: 1; }
+.fpt-stale { color: var(--c-warn, #d29922); font-size: 10px; line-height: 1; }
 .fp-icon.reload { margin-left: auto; }
 .fp-tree {
   flex: 1;
@@ -803,6 +1084,35 @@ onMounted(() => {
 }
 .fp-op:hover { color: var(--t1); background: var(--ink-1); }
 .fp-op.danger:hover { color: var(--c-alert); }
+.fp-row.focused { outline: 1px solid var(--accent); outline-offset: -1px; }
+/* 右键菜单 */
+.fp-menu-mask { position: fixed; inset: 0; z-index: 900; }
+.fp-menu {
+  position: fixed;
+  z-index: 901;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+.fp-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--t1);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fp-menu-item:hover { background: var(--ink-1); }
+.fp-menu-item.danger:hover { color: var(--c-alert); }
 .fp-changes-head {
   display: flex;
   align-items: center;

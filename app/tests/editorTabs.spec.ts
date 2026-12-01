@@ -115,4 +115,64 @@ describe("editorTabs · P0-4 多标签", () => {
     expect(s.remapSeq).toBe(0);
     expect(s.pendingCode).toBe("");
   });
+
+  it("reorder：拖拽调整标签顺序", () => {
+    const s = useEditorTabsStore();
+    s.open("a.cpp", "A");
+    s.open("b.cpp", "B");
+    s.open("c.cpp", "C");
+    s.reorder("a.cpp", "c.cpp");
+    expect(s.tabs.map((t) => t.path)).toEqual(["b.cpp", "c.cpp", "a.cpp"]);
+  });
+
+  it("cycle：在标签间循环切换", () => {
+    const s = useEditorTabsStore();
+    s.open("a.cpp", "A");
+    s.open("b.cpp", "B");
+    s.active = "a.cpp";
+    s.cycle(1);
+    expect(s.active).toBe("b.cpp");
+    s.cycle(1);
+    expect(s.active).toBe("a.cpp");
+    s.cycle(-1);
+    expect(s.active).toBe("b.cpp");
+  });
+
+  it("closeOthers / closeAll：批量关闭并保留目标", () => {
+    const s = useEditorTabsStore();
+    s.open("a.cpp", "A");
+    s.open("b.cpp", "B");
+    s.open("c.cpp", "C");
+    s.closeOthers("b.cpp");
+    expect(s.tabs.map((t) => t.path)).toEqual(["b.cpp"]);
+    expect(s.active).toBe("b.cpp");
+    s.closeAll();
+    expect(s.tabs).toHaveLength(0);
+    expect(s.active).toBe("");
+  });
+
+  it("stale / diskBytes：外部变更标记与清除", () => {
+    const s = useEditorTabsStore();
+    s.open("a.cpp", "A", 10);
+    expect(s.diskBytes["a.cpp"]).toBe(10);
+    s.setStale("a.cpp", true);
+    expect(s.staleCount).toBe(1);
+    s.setDiskBytes("a.cpp", 12);
+    expect(s.staleCount).toBe(0);
+  });
+
+  it("restore：从持久化恢复标签与内容", () => {
+    const s = useEditorTabsStore();
+    s.restore(
+      [
+        { path: "a.cpp", code: "A", bytes: 1 },
+        { path: "b.cpp", code: "B" },
+      ],
+      "b.cpp",
+    );
+    expect(s.tabs.map((t) => t.path)).toEqual(["a.cpp", "b.cpp"]);
+    expect(s.active).toBe("b.cpp");
+    expect(s.codeFor("a.cpp")).toBe("A");
+    expect(s.pendingCode).toBe("B");
+  });
 });
