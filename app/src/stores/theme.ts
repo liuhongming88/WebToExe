@@ -13,10 +13,10 @@ const STORAGE_KEY = "webtoexe.theme";
  *  下限锁到 105%：100% 档等于「布局完全不放」，设置页高度取满 `100vh` 后最容易把
  *  头部按钮顶出可视区（用户实测「调到最小反而整个界面爆了、点不了关不掉」），故不再提供。 */
 const SCALE_KEY = "webtoexe.uiScale";
-const SCALE_MIN = 1.05;
-const SCALE_MAX = 1.25;
+export const SCALE_MIN = 1.05;
+export const SCALE_MAX = 1.25;
 /** 标准档：旧版存过 140% / 100% 的用户一律回落到这里或下限 */
-const SCALE_DEFAULT = 1.1;
+export const SCALE_DEFAULT = 1.1;
 
 function readStoredScale(): number {
   try {
@@ -189,6 +189,11 @@ export const useThemeStore = defineStore("theme", {
       // 缩放会改变右栏网页容器的布局尺寸：等一帧后重新下发原生 Webview 矩形，
       // 避免「界面放大了、网页区还停在旧位置」。
       void import("./webchat").then((m) => m.useWebchatStore().updateBounds(true)).catch(() => null);
+    },
+    /** 恢复默认外观：界面字号回到标准档、主题色回到默认亮蓝 */
+    resetAppearance() {
+      this.setAccent("azure");
+      this.setUiScale(SCALE_DEFAULT);
     },
     /** 蒙层/引导结束、模式切换完成后强制重新挂一遍主题，
      *  避免覆盖层存在期间的 CSS 变量残留导致"花屏"；无过渡动画，静默完成 */

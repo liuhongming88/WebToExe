@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { useLayoutStore } from "../stores/layout";
 import { useThemeStore } from "../stores/theme";
@@ -80,6 +80,61 @@ const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: strin
 const geekTabs = computed(() => settingsTabs.filter((t) => t.id !== "general"));
 const settingsGroup = ref<SettingsGroupId>("normal");
 const activeTab = ref<SettingsTabId>("general");
+
+// ---------- 设置项搜索：按关键字过滤静态索引，点击直达对应分组 / 分页 / 面板 ----------
+interface SettingsSearchEntry {
+  title: string;
+  keywords: string;
+  group: SettingsGroupId;
+  tab: SettingsTabId;
+  /** 普通设置里的 <details> 面板锚点；缺省表示只切到分页 */
+  anchor?: string;
+}
+const SEARCH_ENTRIES: SettingsSearchEntry[] = [
+  { title: "界面字号 / 界面缩放", keywords: "字体 大小 放大 缩小 缩放 显示", group: "normal", tab: "general", anchor: "set-interface" },
+  { title: "主题色 / 强调色", keywords: "颜色 配色 accent 按钮", group: "normal", tab: "general", anchor: "set-interface" },
+  { title: "网页跟随平台深色", keywords: "网页 主题 深浅 换肤", group: "normal", tab: "general", anchor: "set-interface" },
+  { title: "剪贴板侦测", keywords: "剪贴板 复制 截图 ocr 通知 范围", group: "normal", tab: "general", anchor: "set-interface" },
+  { title: "代码编辑器", keywords: "编辑器 字号 行高 tab 缩进 自动换行 折行", group: "normal", tab: "general", anchor: "set-editor" },
+  { title: "挂机安全协议", keywords: "托盘 挂机 后台 通知策略 运行", group: "normal", tab: "general", anchor: "set-idle" },
+  { title: "圆桌辩论", keywords: "多专家 审查 交叉质询", group: "normal", tab: "general", anchor: "set-debate" },
+  { title: "语音内核", keywords: "语音 播报 tts 朗读 麦克风", group: "normal", tab: "general", anchor: "set-voice" },
+  { title: "配置导入 / 导出", keywords: "备份 迁移 还原 恢复 json 设置", group: "normal", tab: "general", anchor: "set-config-io" },
+  { title: "模型与 API", keywords: "模型 api key 免费 额度 副脑", group: "geek", tab: "models" },
+  { title: "生成与编译", keywords: "技术栈 依赖 编译 ccache 技能库", group: "geek", tab: "build" },
+  { title: "环境与工具", keywords: "第三方 环境 采集 体检 工具链", group: "geek", tab: "env" },
+  { title: "打包与发布", keywords: "图标 启动屏 发布 打包 exe", group: "geek", tab: "ship" },
+  { title: "运行与维护", keywords: "循环 记忆 缓存 安装目录 更新", group: "geek", tab: "maintain" },
+  { title: "极客调试", keywords: "开发者 自举 核心 工具 调试", group: "geek", tab: "advanced" },
+];
+const searchQuery = ref("");
+const searchResults = computed(() => {
+  const terms = searchQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  return SEARCH_ENTRIES.filter((e) =>
+    terms.every((t) => `${e.title} ${e.keywords}`.toLowerCase().includes(t)),
+  ).slice(0, 8);
+});
+const searchGroupLabel = (g: SettingsGroupId) => (g === "geek" ? "极客高级设置" : "普通设置");
+
+/** 点击搜索结果：切到对应分组与分页，展开并滚动到目标面板 */
+async function gotoSearchResult(entry: SettingsSearchEntry) {
+  settingsGroup.value = entry.group;
+  if (entry.group === "geek" && !vaultUnlocked.value) {
+    // 极客分页锁在保险箱里：不清空搜索词，方便解锁后再点一次
+    toast.push("该设置在极客保险箱内：双击锁卡 6 次解锁后即可进入", 4200);
+    return;
+  }
+  activeTab.value = entry.tab;
+  searchQuery.value = "";
+  await nextTick();
+  if (!entry.anchor) return;
+  const el = document.getElementById(entry.anchor);
+  if (!el) return;
+  if (el instanceof HTMLDetailsElement) el.open = true;
+  el.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
 /** 切换顶层分组：普通组只有通用一栏；极客组解锁后默认落在模型与 API */
 function switchGroup(g: SettingsGroupId) {
   settingsGroup.value = g;
@@ -210,6 +265,26 @@ onMounted(() => {
     <!-- 主体：左侧导航 + 右侧内容，两栏各自滚动。窗口太窄时导航回到顶部横排（见 settings.css） -->
     <div class="settings-frame">
       <aside class="settings-side">
+        <!-- 设置项搜索：输入关键字直达对应分组 / 分页 / 面板 -->
+        <div class="settings-search">
+          <input
+            v-model="searchQuery"
+            type="search"
+            placeholder="搜索设置…"
+            aria-label="搜索设置项"
+            @keydown.esc="searchQuery = ''"
+          />
+          <ul v-if="searchQuery.trim()" class="settings-search-results">
+            <li v-for="r in searchResults" :key="`${r.group}-${r.tab}-${r.title}`">
+              <button @click="gotoSearchResult(r)">
+                <span>{{ r.title }}</span>
+                <small>{{ searchGroupLabel(r.group) }}</small>
+              </button>
+            </li>
+            <li v-if="!searchResults.length" class="ss-empty">没有匹配的设置项</li>
+          </ul>
+        </div>
+
         <!-- 顶层分组：功能引导打头（与分组按钮同样式），其后「普通设置 / 极客高级设置」，极客锁挂在高级组上 -->
         <nav class="settings-groups" aria-label="设置分组">
           <button

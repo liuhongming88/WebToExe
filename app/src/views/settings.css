@@ -64,6 +64,35 @@
 }
 .settings .settings-body { flex: 1; min-width: 0; padding: 14px 4px 14px 20px; overflow-y: auto; }
 
+/* ===== 设置项搜索：输入关键字直达对应分组 / 分页 / 面板 ===== */
+.settings .settings-search { position: relative; }
+.settings .settings-search input {
+  width: 100%; height: 30px; padding: 0 10px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: transparent; color: var(--t1);
+  font-size: var(--fs-13); outline: none;
+  transition: border-color var(--dur), background var(--dur);
+}
+.settings .settings-search input::placeholder { color: var(--t3); }
+.settings .settings-search input:focus { border-color: var(--accent); background: var(--ink-1); }
+.settings .settings-search-results {
+  position: absolute; z-index: 20; left: 0; right: 0; top: 36px;
+  max-height: 240px; overflow-y: auto;
+  margin: 0; padding: 4px; list-style: none;
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  box-shadow: var(--shadow-panel);
+}
+.settings .settings-search-results button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 7px 9px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--t1); font-size: var(--fs-13); text-align: left; cursor: pointer;
+}
+.settings .settings-search-results button:hover { background: var(--ink-1); color: var(--accent); }
+.settings .settings-search-results small { flex-shrink: 0; font-size: var(--fs-12); color: var(--t3); }
+.settings .settings-search-results .ss-empty { padding: 7px 9px; font-size: var(--fs-12); color: var(--t3); }
+
 /* ===== 顶层分组：功能引导 / 普通设置 / 极客高级设置，竖排在左侧 ===== */
 .settings .settings-groups { display: flex; flex-direction: column; gap: 4px; }
 .settings .settings-group-btn {
@@ -117,6 +146,8 @@
   }
   .settings .settings-groups, .settings .settings-tabs { flex-direction: row; flex-wrap: wrap; padding-top: 0; border-top: none; }
   .settings .settings-group-btn, .settings .settings-tab { width: auto; }
+  .settings .settings-search { flex: 1 1 100%; }
+  .settings .settings-search-results { right: auto; width: min(320px, 100%); }
   .settings .settings-body { padding-left: 4px; }
 }
 /* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */

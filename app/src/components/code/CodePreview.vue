@@ -18,6 +18,7 @@ import { usePreviewStore } from "../../stores/preview";
 import { useProblemsStore } from "../../stores/problems";
 import { useProjectStore } from "../../stores/project";
 import { useEditorTabsStore } from "../../stores/editorTabs";
+import { useEditorPrefsStore } from "../../stores/editorPrefs";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
 import { useToastStore } from "../../stores/toast";
@@ -54,6 +55,8 @@ const skills = useSkillsStore();
 const theme = useThemeStore();
 const toast = useToastStore();
 const tabsStore = useEditorTabsStore();
+/** 编辑器偏好（字号 / 行高 / Tab / 自动换行）：设置页改动实时同步到 Monaco */
+const editorPrefs = useEditorPrefsStore();
 
 /** 「文件已更新」绿点：主脑 write_file/apply_patch 落盘后显示 3 秒 */
 const fileUpdatedVisible = ref(false);
@@ -216,7 +219,7 @@ watch(showFull, () => {
   syncProblemMarkers();
   editor.updateOptions({
     readOnly: editorReadOnly.value,
-    wordWrap: isLargeFile.value ? "off" : "on",
+    wordWrap: editorPrefs.wordWrap && !isLargeFile.value ? "on" : "off",
   });
 });
 // 大文件状态变化（如新代码涌入）：同步只读与软换行配置
@@ -224,9 +227,31 @@ watch(isLargeFile, () => {
   if (!editor) return;
   editor.updateOptions({
     readOnly: editorReadOnly.value,
-    wordWrap: isLargeFile.value ? "off" : "on",
+    wordWrap: editorPrefs.wordWrap && !isLargeFile.value ? "on" : "off",
   });
 });
+
+/** 编辑器偏好落到 Monaco：字号 / 行高 / Tab / 自动换行。
+ *  大文件仍强制关软换行，避免超长行全量重排卡顿。 */
+function syncEditorOptions() {
+  if (!editor) return;
+  editor.updateOptions({
+    fontSize: editorPrefs.fontSize,
+    lineHeight: Math.round(editorPrefs.fontSize * editorPrefs.lineHeightRatio),
+    tabSize: editorPrefs.tabSize,
+    wordWrap: editorPrefs.wordWrap && !isLargeFile.value ? "on" : "off",
+  });
+}
+// 设置页调整编辑器偏好 → 立即应用，不重建 Monaco 实例
+watch(
+  () => [
+    editorPrefs.fontSize,
+    editorPrefs.lineHeightRatio,
+    editorPrefs.tabSize,
+    editorPrefs.wordWrap,
+  ],
+  () => syncEditorOptions(),
+);
 
 function languageForPath(path: string): string {
   const p = String(path || "").toLowerCase();
@@ -788,12 +813,13 @@ onMounted(() => {
       model: initialModel ?? undefined,
       theme: monacoTheme(),
       automaticLayout: true,
-      fontSize: 12.5,
+      fontSize: editorPrefs.fontSize,
+      lineHeight: Math.round(editorPrefs.fontSize * editorPrefs.lineHeightRatio),
       fontFamily: "Consolas, monospace",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
-      tabSize: 4,
-      wordWrap: "on",
+      tabSize: editorPrefs.tabSize,
+      wordWrap: editorPrefs.wordWrap && !isLargeFile.value ? "on" : "off",
       padding: { top: 8 },
       // 大文件防卡顿：只读 + 强制大文件优化 + 超长行 tokenize 上限 + 关校验装饰
       readOnly: editorReadOnly.value,

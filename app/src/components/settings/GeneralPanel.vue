@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { ACCENT_PRESETS, useThemeStore } from "../../stores/theme";
+import {
+  EDITOR_LINE_HEIGHT_PRESETS,
+  EDITOR_TAB_SIZES,
+  useEditorPrefsStore,
+} from "../../stores/editorPrefs";
 import { useWebchatStore } from "../../stores/webchat";
 import { useTrayQueueStore } from "../../stores/trayQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useVoiceStore } from "../../stores/voice";
+import { useToastStore } from "../../stores/toast";
+import { buildSettingsConfig, parseSettingsConfig } from "../../utils/settingsConfig";
 import { api } from "../../api/invoke";
 
 const theme = useThemeStore();
+const editorPrefs = useEditorPrefsStore();
+const toast = useToastStore();
 const webchat = useWebchatStore();
 const tray = useTrayQueueStore();
 const agent = useAgentStore();
@@ -81,6 +90,64 @@ const FONT_SCALES: { label: string; hint: string; value: number }[] = [
   { label: "大", hint: "125%", value: 1.25 },
 ];
 
+/** 编辑器字号三档：与默认 12.5 对齐，保证「标准」在默认状态下高亮 */
+const EDITOR_FONT_PRESETS: { label: string; hint: string; value: number }[] = [
+  { label: "小", hint: "11px", value: 11 },
+  { label: "标准", hint: "12.5px", value: 12.5 },
+  { label: "大", hint: "14px", value: 14 },
+];
+/** 行高倍数 → 文案 */
+const LINE_HEIGHT_LABELS: Record<number, string> = { 1.2: "紧凑", 1.5: "标准", 1.8: "宽松" };
+
+// ---------- 配置导入 / 导出（只含外观 + 编辑器偏好，不含 Key / 项目文件） ----------
+const importInput = ref<HTMLInputElement | null>(null);
+
+function exportConfig() {
+  const payload = buildSettingsConfig({
+    theme: { mode: theme.mode, accent: theme.accent, uiScale: theme.uiScale },
+    editor: {
+      fontSize: editorPrefs.fontSize,
+      lineHeightRatio: editorPrefs.lineHeightRatio,
+      tabSize: editorPrefs.tabSize,
+      wordWrap: editorPrefs.wordWrap,
+    },
+  });
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: "application/json;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `WebToExeLhm-设置-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast.push("已导出配置文件到下载目录", 3000);
+}
+
+function pickImport() {
+  importInput.value?.click();
+}
+
+/** 读取用户选择的 JSON；字段全部经过 parseSettingsConfig 清洗后才应用 */
+async function onImportFile(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  // 清空 value：连续导入同一个文件也能再次触发 change
+  input.value = "";
+  if (!file) return;
+  const result = parseSettingsConfig(await file.text());
+  if (!result.ok) {
+    toast.push(`❌ 导入失败：${result.error}`, 4200);
+    return;
+  }
+  const { theme: t, editor } = result.settings;
+  theme.setMode(t.mode);
+  theme.setAccent(t.accent);
+  theme.setUiScale(t.uiScale);
+  editorPrefs.apply(editor);
+  toast.push("✅ 配置已导入并生效", 3200);
+}
+
 /** 剪贴板侦测开关（V9 功能③）：默认关，只有用户显式打开才让后端启动侦测线程 */
 const CLIP_WATCH_KEY = "wte.clipboardWatch";
 const clipWatchOn = ref(localStorage.getItem(CLIP_WATCH_KEY) === "1");
@@ -150,7 +217,7 @@ function toggleIdleEnabled() {
     </details>
 
     <!-- D7 · 界面与字号：默认折叠（普通设置统一收起，用户点开哪项看哪项） -->
-    <details class="panel">
+    <details id="set-interface" class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
         界面与字号
@@ -262,11 +329,114 @@ function toggleIdleEnabled() {
           </button>
         </div>
       </div>
+
+      <!-- 恢复默认外观：只重置字号与主题色，不动剪贴板 / 挂机等行为开关 -->
+      <div class="font-row theme-color-row">
+        <div class="font-label">
+          恢复默认外观
+          <small>界面字号回到标准 110%，主题色回到默认亮蓝</small>
+        </div>
+        <button class="font-btn" title="恢复默认界面字号与主题色" @click="theme.resetAppearance()">
+          <b>恢复默认</b>
+        </button>
+      </div>
+      </div>
+    </details>
+
+    <!-- 代码编辑器：字号 / 行高 / Tab / 自动换行，改动实时同步到右侧 Monaco -->
+    <details id="set-editor" class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        代码编辑器
+      </summary>
+      <div class="panel-body font-panel">
+        <div class="font-row">
+          <div class="font-label">
+            编辑器字号
+            <small>只影响代码编辑区，不影响界面整体缩放</small>
+          </div>
+          <div class="font-btns" role="group" aria-label="编辑器字号">
+            <button
+              v-for="opt in EDITOR_FONT_PRESETS"
+              :key="opt.value"
+              :class="['font-btn', { active: Math.abs(editorPrefs.fontSize - opt.value) < 0.01 }]"
+              :title="`${opt.label}（${opt.hint}）`"
+              @click="editorPrefs.setFontSize(opt.value)"
+            >
+              <b>{{ opt.label }}</b>
+              <span>{{ opt.hint }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            行高
+            <small>行与行之间的距离，宽松更易读</small>
+          </div>
+          <div class="font-btns" role="group" aria-label="编辑器行高">
+            <button
+              v-for="r in EDITOR_LINE_HEIGHT_PRESETS"
+              :key="r"
+              :class="['font-btn', { active: editorPrefs.lineHeightRatio === r }]"
+              :title="`行高 ${Math.round(r * 100)}%`"
+              @click="editorPrefs.setLineHeightRatio(r)"
+            >
+              <b>{{ LINE_HEIGHT_LABELS[r] }}</b>
+              <span>{{ Math.round(r * 100) }}%</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            Tab 宽度
+            <small>按 Tab 键插入的空格数</small>
+          </div>
+          <div class="font-btns" role="group" aria-label="Tab 宽度">
+            <button
+              v-for="n in EDITOR_TAB_SIZES"
+              :key="n"
+              :class="['font-btn', { active: editorPrefs.tabSize === n }]"
+              @click="editorPrefs.setTabSize(n)"
+            >
+              <b>{{ n }}</b>
+            </button>
+          </div>
+        </div>
+
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            自动换行
+            <small>关闭后长代码行横向滚动，不折行</small>
+          </div>
+          <button
+            class="clip-watch-btn"
+            :class="{ on: editorPrefs.wordWrap }"
+            role="switch"
+            :aria-checked="editorPrefs.wordWrap ? 'true' : 'false'"
+            :title="editorPrefs.wordWrap ? '当前：开启（点一下关闭）' : '当前：关闭（点一下开启）'"
+            @click="editorPrefs.setWordWrap(!editorPrefs.wordWrap)"
+          >
+            {{ editorPrefs.wordWrap ? "已开启" : "已关闭" }}
+          </button>
+        </div>
+
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            恢复默认编辑器设置
+            <small>字号 12.5px / 行高 150% / Tab 4 / 自动换行开启</small>
+          </div>
+          <button class="font-btn" title="恢复默认编辑器设置" @click="editorPrefs.reset()">
+            <b>恢复默认</b>
+          </button>
+        </div>
+        <p class="font-tip">以上设置立即生效并保存到本机，重启后仍保留。</p>
       </div>
     </details>
 
     <!-- L7 安全红线·挂机授权边界（防线一/四）：开启「托盘挂机」必须先勾选安全协议 -->
-    <details class="panel">
+    <details id="set-idle" class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
         挂机安全协议（L7 红线）
@@ -350,7 +520,7 @@ function toggleIdleEnabled() {
     </details>
 
     <!-- V9.0 圆桌辩论开关（原仅在中栏 ⚔️ 小按钮，入口过深；此处与它状态一致） -->
-    <details open class="panel">
+    <details id="set-debate" open class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
         圆桌辩论（多专家交叉质询）
@@ -378,7 +548,7 @@ function toggleIdleEnabled() {
       </div>
     </details>
 
-    <details open class="panel">
+    <details id="set-voice" open class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
         L7 语音内核（能听 + 能说）
@@ -405,10 +575,47 @@ function toggleIdleEnabled() {
         </p>
       </div>
     </details>
+
+    <!-- 配置导入 / 导出：换机迁移外观与编辑器偏好；不含 API Key / 项目文件 -->
+    <details id="set-config-io" class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        配置导入 / 导出
+      </summary>
+      <div class="panel-body font-panel">
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            备份或迁移外观配置
+            <small>包含主题模式 / 主题色 / 界面字号 / 编辑器字号与换行</small>
+          </div>
+          <div class="font-btns" role="group" aria-label="配置导入导出">
+            <button class="font-btn" title="导出为 JSON 文件" @click="exportConfig">
+              <b>导出 JSON</b>
+            </button>
+            <button class="font-btn" title="从 JSON 文件导入" @click="pickImport">
+              <b>导入配置</b>
+            </button>
+          </div>
+        </div>
+        <input
+          ref="importInput"
+          class="cfg-file-input"
+          type="file"
+          accept="application/json,.json"
+          @change="onImportFile"
+        />
+        <p class="font-tip">
+          导入会覆盖当前外观与编辑器设置，不会触碰 API Key、项目文件或系统环境变量；格式不符会在应用前拦下。
+        </p>
+      </div>
+    </details>
   </div>
 </template>
 
 <style scoped>
+/* 配置导入用的隐藏文件选择框：只由「导入配置」按钮触发 */
+.cfg-file-input { display: none; }
+
 /* L7 安全红线·挂机授权协议 checkbox */
 .idle-contract {
   display: flex; align-items: flex-start; gap: 8px;
