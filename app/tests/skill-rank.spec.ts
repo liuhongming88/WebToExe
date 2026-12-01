@@ -139,9 +139,9 @@ describe("skillRank store（三源聚合热榜）", () => {
     expect(store.error).toBe("");
   });
 
-  it("内置兜底榜文件合法：20 条、rank 连续、全部标 builtin、star 为 0", () => {
+  it("内置兜底榜文件合法：15 条、rank 连续、全部标 builtin、star 为 0", () => {
     const skills = BUILTIN_FILE.skills as { rank: number; source: string; stars: number }[];
-    expect(skills.length).toBe(20);
+    expect(skills.length).toBe(15);
     expect(skills.every((s, i) => s.rank === i + 1)).toBe(true);
     expect(skills.every((s) => s.source === "builtin")).toBe(true);
     expect(skills.every((s) => s.stars === 0)).toBe(true);

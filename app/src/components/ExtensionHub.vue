@@ -46,12 +46,12 @@ import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
 import EndpointCrawlerPanel from "./hub/EndpointCrawlerPanel.vue";
 import GatewaySourcesPanel from "./GatewaySourcesPanel.vue";
 import TeamOfficePanel from "./hub/TeamOfficePanel.vue";
+import MultiEndPanel from "./hub/MultiEndPanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import CruiseConsole from "./hub/CruiseConsole.vue";
 import RoundtableLog from "./hub/RoundtableLog.vue";
 import McpHubPanel from "./hub/McpHubPanel.vue";
 import ConnectorPanel from "./hub/ConnectorPanel.vue";
-import ProcManagerPanel from "./hub/ProcManagerPanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -1007,7 +1007,7 @@ async function editPrivateNode(channelId: string) {
 // - 「发现技能 + 天梯热榜」合并为一个【技能天梯热榜】：热榜置顶 + 发现技能 + 已安装 + 添加本地同页折叠；
 //   旧 id "rank" / "installed" / "addlocal" 别名直达，不破坏既有入口。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "toolbox";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "multiend";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   team: "office",
@@ -1045,8 +1045,9 @@ function goBack() {
   closeModal();
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group: string }> = [
-  // ① 组织与协作：专家办公室（含圆桌日志折叠区）
+  // ① 组织与协作：专家办公室（含圆桌日志折叠区）+ 多端协同
   { id: "office", label: "专家/团队办公室", icon: "users", group: "协作", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活 + 圆桌日志，全部板块可折叠" },
+  { id: "multiend", label: "多端协同", icon: "git-merge", group: "协作", tip: "平台=总控，把本机同类型 AI 编译软件（WorkBuddy/Trae/豆包/千问/DeepSeek/OpenCode…）接成多端：发现→侧重派活/人工勾选→自定义添加→一键启动→并行干活→合并→统一编译，多端协同时自动最小化其他端窗口" },
 
   // ② 能力扩展：MCP → 连接器 → 技能天梯热榜（热榜/发现/已安装/添加本地四区折叠）
   { id: "mcp", label: "MCP 推荐", icon: "link", group: "能力", tip: "内置 codegraph / Graphify MCP" },
@@ -1060,8 +1061,6 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group:
 
   // ④ 提示词放最右
   { id: "prompts", label: "提示词", icon: "sparkle", group: "工具", tip: "prompts.chat 搜索 · 一键存为技能" },
-  // ⑤ 工具箱：系统自查 / 进程管理（L7 自我管理——AI 调 MCP 或长任务卡死时清僵尸进程）
-  { id: "toolbox", label: "工具箱", icon: "wrench", group: "工具", tip: "进程管理（枚举 / 按名终止，走安全审批）：清理卡死的 MCP 或长任务进程，不必重启平台" },
 ];
 
 /** 左侧分组导航：按 tabs 原顺序归组（协作 / 能力 / 资源 / 工具），组内顺序 = 页签顺序，一个都不丢 */
@@ -1791,12 +1790,6 @@ watch(
             <ConnectorPanel />
           </div>
 
-          <!-- ---- Tab · 工具箱（V9.1：进程管理 · L7 自我管理）---- -->
-          <div v-show="activeTab === 'toolbox'" class="ext-section">
-            <div class="ext-section-title">工具箱 · 进程管理</div>
-            <ProcManagerPanel />
-          </div>
-
           <!-- ---- 折叠区 · ✨ 添加本地技能（并入「技能天梯热榜」Tab，默认收起） ---- -->
           <div v-show="activeTab === 'discover'" class="ext-section ext-fold" :style="{ order: 3 }">
             <button
@@ -2337,6 +2330,11 @@ watch(
                 <RoundtableLog embedded />
               </div>
             </section>
+          </div>
+
+          <!-- ---- Tab · 🤝 多端协同（平台=总控，本机 AI 工具接成多端） ---- -->
+          <div v-show="activeTab === 'multiend'" class="ext-section">
+            <MultiEndPanel />
           </div>
 
           <!-- ---- Tab · 🔥 技能天梯热榜（热榜 + 发现技能 + 已安装 + 添加本地，四区可折叠） ---- -->

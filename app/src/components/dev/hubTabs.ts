@@ -15,4 +15,5 @@ export type HubTab =
   | "prompts"
   | "token"
   | "cruise"
-  | "roundtable";
+  | "roundtable"
+  | "multiend";

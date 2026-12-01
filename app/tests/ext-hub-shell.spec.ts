@@ -19,9 +19,9 @@ const E = /[\uD800-\uDBFF][\uDC00-\uDFFF]/;
 describe("扩展中心 · 左侧分组导航", () => {
   const tabsSrc = HUB.slice(HUB.indexOf("const tabs:"), HUB.indexOf("const tabGroups"));
 
-  it("恰好 8 个页签，每个都有分组，图标名都已登记（不是 emoji）", () => {
+  it("恰好 9 个页签，每个都有分组，图标名都已登记（不是 emoji）", () => {
     const rows = [...tabsSrc.matchAll(/\{ id: "([a-z-]+)", label: "([^"]+)", icon: "([a-z-]+)", group: "([^"]+)",/g)];
-    expect(rows.map((m) => m[1])).toEqual(["office", "mcp", "connectors", "discover", "models", "token", "mobile", "prompts", "toolbox"]);
+    expect(rows.map((m) => m[1])).toEqual(["office", "multiend", "mcp", "connectors", "discover", "models", "token", "mobile", "prompts"]);
     for (const m of rows) {
       expect(E.test(m[3]), `${m[1]} 的图标还是 emoji`).toBe(false);
       expect(mount(LineIcon, { props: { name: m[3] } }).find("svg").html(), `图标「${m[3]}」没有登记`).not.toBe(fallback);
@@ -31,7 +31,7 @@ describe("扩展中心 · 左侧分组导航", () => {
   it("四组固定：协作 / 能力 / 资源 / 工具，组内顺序 = 页签顺序", () => {
     const order = [...tabsSrc.matchAll(/group: "([^"]+)"/g)].map((m) => m[1]);
     expect([...new Set(order)]).toEqual(["协作", "能力", "资源", "工具"]);
-    expect(order).toEqual(["协作", "能力", "能力", "能力", "资源", "资源", "资源", "工具", "工具"]);
+    expect(order).toEqual(["协作", "协作", "能力", "能力", "能力", "资源", "资源", "资源", "工具"]);
   });
 
   it("模板按分组渲染，分组标题单独一行", () => {

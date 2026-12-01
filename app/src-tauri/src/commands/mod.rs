@@ -13,6 +13,8 @@ pub mod cruise;
 pub mod computer_use;
 pub mod computer_use_os;
 pub mod computer_use_probe;
+/// V9.1 多端协同：本机 AI 工具发现/启动/任务注入/窗口管理
+pub mod multiend;
 pub mod craft;
 pub mod debate;
 pub mod desktop_look;

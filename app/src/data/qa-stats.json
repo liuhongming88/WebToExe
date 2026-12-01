@@ -1,86 +1,82 @@
 {
-  "generatedAt": "2026-11-30 20:25",
-  "rustTests": 1165,
+  "generatedAt": "2026-12-01 10:13",
+  "rustTests": 1193,
   "rustIgnored": 32,
-  "frontendTests": 2524,
+  "frontendTests": 2528,
   "specFiles": 226,
-  "ipcCommands": 360,
+  "ipcCommands": 375,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 202475,
-  "frontendLines": 99852,
-  "rustLines": 102623,
-  "builtinSkills": 35,
+  "codeLines": 208636,
+  "frontendLines": 102585,
+  "rustLines": 106051,
+  "builtinSkills": 36,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 911,
-  "commitsLast7d": 269,
-  "commitsToday": 42,
+  "gitCommits": 933,
+  "commitsLast7d": 245,
+  "commitsToday": 14,
   "recentCommits": [
     {
-      "hash": "b3389aa",
-      "date": "2026-11-30",
-      "subject": "feat(sysdiag): 系统排查轻量入口——进程列表/终止 + 注册表只读查看（ps/reg 打通）"
+      "hash": "e56b222",
+      "date": "2026-12-01",
+      "subject": "fix(uia): ref 注册表改 LRU 淘汰+上限 256，长任务在用 ref 不被挤掉（体检#11）"
     },
     {
-      "hash": "f27658f",
-      "date": "2026-11-30",
-      "subject": "fix(integrate): 打通三处按钮/功能断线——扩展包导入·回到第N轮·环境基线"
+      "hash": "8c31170",
+      "date": "2026-12-01",
+      "subject": "fix(skills): 测试技能目录线程级隔离，跑测试不再写脏用户真实技能库（体检#10）"
     },
     {
-      "hash": "37ef20a",
-      "date": "2026-11-30",
-      "subject": "feat(skill): 内置 ui_design_intelligence（ui-ux-pro-max-skill MIT 蒸馏：17 行业真实配色映射+字体"
+      "hash": "79faeff",
+      "date": "2026-12-01",
+      "subject": "perf(uia): 桌面命令丢 spawn_blocking 不占 tokio worker；等待轮询前后双判帽守 wait_ms（体检#8）"
     },
     {
-      "hash": "4ce9f8c",
-      "date": "2026-11-30",
-      "subject": "feat(intent): 任务级语义透传 + 置信度校准（②④⑤）"
+      "hash": "11e3fb4",
+      "date": "2026-12-01",
+      "subject": "perf(uia): 动作前指纹仅 wait_ms>0 时计算，省无等待时的全树遍历（体检#7）"
     },
     {
-      "hash": "6fcd143",
-      "date": "2026-11-30",
-      "subject": "feat(intent): 执行侧语义接住——RequirementSpec 补 features/constraints/target"
+      "hash": "d39aebc",
+      "date": "2026-12-01",
+      "subject": "fix(uia): 钉窗加 IsWindow 校验，防 HWND 回收复用后误操作无关窗口（体检#4）"
     },
     {
-      "hash": "b591b24",
-      "date": "2026-11-30",
-      "subject": "feat(gamedev): 路由器并入 CCGS 生产流程纪律蒸馏版（提问→brief→首建→对账→交棒/成长loop/流程预算/收尾，MIT 只取流程不引 "
+      "hash": "ba6e162",
+      "date": "2026-12-01",
+      "subject": "fix(uia): ComGuard 在 RPC_E_CHANGED_MODE 时不再多扣 COM 引用计数（体检#3）"
     },
     {
-      "hash": "586177f",
-      "date": "2026-11-30",
-      "subject": "feat(intent): 主脑100%理解意图 + 意图洞察员进链 + 领域执行员工池"
+      "hash": "d33fcab",
+      "date": "2026-12-01",
+      "subject": "fix(uia): 同名序计序对齐可交互口径+漂移改报STALE_REF，杜绝静默点错控件（体检#2）"
     },
     {
-      "hash": "1716fd8",
-      "date": "2026-11-30",
-      "subject": "fix(gateway): 探测超时不再缩短长冷却（6h硬冷宫不被30s覆盖）"
+      "hash": "174b260",
+      "date": "2026-12-01",
+      "subject": "fix(matrix): 修首渲染 TDZ 崩溃——watch immediate 移到 embeddingModel 声明之后（体检#1）"
     },
     {
-      "hash": "02e0ab9",
-      "date": "2026-11-30",
-      "subject": "feat(skill): 内置 seedance_director 视频提示词导演工艺（seedance-2.0 Skill OS MIT 蒸馏改写版，只取功能"
+      "hash": "82bbafc",
+      "date": "2026-12-01",
+      "subject": "视频生成：分镜自动生成合成工程（build_project + /video/build-project），出片不再依赖手搭工程"
     },
     {
-      "hash": "6572d9d",
-      "date": "2026-11-30",
-      "subject": "fix(gateway): 5xx 不再冷却整台主机——单模型 503 不连累同源轻量模型"
+      "hash": "60c14fc",
+      "date": "2026-12-01",
+      "subject": "feat(guide): 功能引导新增「桌面操作（开发者模式）」组——说人话指令/看做核验闭环/多窗口钉窗/黄框批准四条新手教学"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-17",
-      "n": 3
-    },
-    {
       "date": "11-18",
-      "n": 44
+      "n": 35
     },
     {
       "date": "11-19",
@@ -128,14 +124,18 @@
     },
     {
       "date": "11-30",
-      "n": 42
+      "n": 50
+    },
+    {
+      "date": "12-01",
+      "n": 14
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
-      "date": "2026-11-30",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 318 次提交",
+      "date": "2026-12-01",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 340 次提交",
       "untagged": true
     },
     {
@@ -179,12 +179,12 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 137,
-  "stores": 95,
-  "components": 87,
-  "apiModules": 18,
+  "rustFiles": 140,
+  "stores": 96,
+  "components": 89,
+  "apiModules": 20,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（137 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（140 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（226 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",

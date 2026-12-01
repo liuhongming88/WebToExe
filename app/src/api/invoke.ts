@@ -12,9 +12,11 @@ import { systemApi } from "./modules/system";
 import { miscApi } from "./modules/misc";
 import { runStateApi } from "./modules/runState";
 import { evolveApi } from "./modules/evolve";
+import { multiendApi } from "./modules/multiend";
 
 export * from "./base";
 export * from "./types";
+export type { MultiEndInfo } from "./modules/multiend";
 import type { Artifact } from "./types";
 
 export const api = {
@@ -31,6 +33,7 @@ export const api = {
   ...miscApi,
   ...runStateApi,
   ...evolveApi,
+  ...multiendApi,
 };
 
 /**

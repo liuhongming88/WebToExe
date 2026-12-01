@@ -1260,6 +1260,14 @@ onUnmounted(() => {
               🧹
             </button>
             <button
+              class="icon multi"
+              title="多端协同：平台=总控，把本机同类型 AI 编译软件接成多端（发现/派活/一键启动/合并）"
+              aria-label="多端协同"
+              @click.stop="layout.requestOpenHubTab('multiend')"
+            >
+              📡
+            </button>
+            <button
               class="icon shot"
               title="截图：抓一张当前屏幕，路径自动填进输入框"
               aria-label="截图到输入框"
@@ -1764,6 +1772,8 @@ onUnmounted(() => {
 .icon.tools.free { color: #7fe3aa; border-color: rgba(52, 199, 123, 0.35); }
 .icon.clear { font-size: 14px; color: #9fb3d1; }
 .icon.shot { font-size: 15px; color: #9fb3d1; }
+.icon.multi { font-size: 14px; color: #7fd1a8; }
+.icon.multi:hover { color: #b7f0d2; }
 .mini-head { padding: 4px 8px 6px; font-size: 11px; color: #6e7d91; }
 .mini-item {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;

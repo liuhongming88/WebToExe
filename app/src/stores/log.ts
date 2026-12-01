@@ -27,7 +27,8 @@ export type LogTag =
   | "ORCHESTRATOR"
   | "MCP"
   | "ENV"
-  | "SCOUT";
+  | "SCOUT"
+  | "MULTIEND";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {

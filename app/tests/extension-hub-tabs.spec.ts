@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(9); // 已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室，工具箱 V9.1 新增
+    expect(labels.length).toBe(9); // 已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室，多端协同为 V9.1 新增
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -50,11 +50,12 @@ describe("扩展中心顶部 Tab", () => {
     wrapper.unmount();
   });
 
-  it("同类项相邻：专家/团队办公室（含圆桌） → MCP/连接器/技能天梯热榜 → 算力/福利/手机 → 提示词最右", () => {
+  it("同类项相邻：专家/团队办公室（含圆桌）+多端协同 → MCP/连接器/技能天梯热榜 → 算力/福利/手机 → 提示词最右", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
     expect(labels).toEqual([
       "专家/团队办公室",
+      "多端协同",
       "MCP 推荐",
       "连接器",
       "技能天梯热榜",
@@ -62,7 +63,6 @@ describe("扩展中心顶部 Tab", () => {
       "Token 福利",
       "手机遥控",
       "提示词",
-      "工具箱",
     ]);
     wrapper.unmount();
   });
