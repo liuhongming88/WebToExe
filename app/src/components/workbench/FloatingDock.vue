@@ -32,6 +32,7 @@ import UsagePanel from "../common/UsagePanel.vue";
 import SiteManager from "../webchat/SiteManager.vue";
 import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPicker";
 import { DOCK_FIT_MAX, dockOverflows, measureDock, type DockBox } from "../../utils/dockFit";
+import { useCommandPaletteStore } from "../../stores/commandPalette";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
@@ -48,6 +49,7 @@ const pluginStore = usePluginStore();
 const dev = useDevmodeStore();
 const security = useSecurityStore();
 const router = useRouter();
+const palette = useCommandPaletteStore();
 
 /** 🌐 网页站点管理面板（常驻按钮直接打开，不再只能从「⋯」里翻） */
 const siteOpen = ref(false);
@@ -529,6 +531,11 @@ onUnmounted(() => {
       <LineIcon name="camera" />
     </button>
     </template>
+    <span class="dk-sep"></span>
+    <!-- 🔍 全局搜索 / 命令面板（Ctrl+Shift+F / Ctrl+Shift+P） -->
+    <button class="dk-btn" title="全局搜索项目源码（Ctrl+Shift+F）· 命令面板（Ctrl+Shift+P）" @click="palette.show('search')">
+      <LineIcon name="search" />
+    </button>
     <span class="dk-sep"></span>
     <!-- 自动编译：只在编程模式出现（聊天不编译） -->
     <button

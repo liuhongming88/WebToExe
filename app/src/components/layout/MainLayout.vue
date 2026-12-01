@@ -7,7 +7,6 @@ import AgentLog from "../AgentLog.vue";
 import PlanPipeline from "../plan/PlanPipeline.vue";
 import TraceTimeline from "../trace/TraceTimeline.vue";
 import CodePreview from "../code/CodePreview.vue";
-import LogDrawer from "../code/LogDrawer.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
 import ProjectFilesPanel from "../code/ProjectFilesPanel.vue";
 import RightPanel from "../workbench/RightPanel.vue";
@@ -18,7 +17,6 @@ import EnvDeployModal from "../workbench/EnvDeployModal.vue";
 import ClarifyModal from "../workbench/ClarifyModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
-import RequirementCard from "../workbench/RequirementCard.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import ExtensionHub from "../ExtensionHub.vue";
 import TitleBar from "./TitleBar.vue";
@@ -93,7 +91,7 @@ const router = useRouter();
 // 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
 const assistant = useAssistantPhaseStore();
 /** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
-const assistantCollapsed = ref(false);
+const assistantCollapsed = ref(true);
 
 // ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
 const voiceStore = useVoiceStore();
@@ -304,8 +302,8 @@ if (
   localStorage.setItem(LS_GUIDE_SEEN, "1");
 }
 
-// 右栏不能停留在「代码预览 + 日志都关」的死状态：真到这一步就没有任何入口能把它撑开
-if (!layout.showCode && !layout.showLog) layout.showCode = true;
+// 右栏不能停留在「代码预览关闭」的死状态：真到这一步就没有任何入口能把它撑开
+if (!layout.showCode) layout.showCode = true;
 
 // 冷启动固定进入专业模式（不恢复上次的开发者/儿童模式）
 
@@ -1202,12 +1200,12 @@ function startBrainResize(e: PointerEvent) {
   window.addEventListener("pointerup", up);
 }
 
-/** 左栏视图开关：代码预览 / 执行日志 */
+/** 左栏视图开关：代码预览 */
 function toggleView(kind: "code" | "log") {
   if (kind === "code") layout.toggleCode();
-  else layout.toggleLog();
+  else layout.toggleCode(); // 日志已合并到中栏，log 开关也指向代码预览
   // 面板打开后右栏必须真的有宽度：若被折叠或拖成 0 宽，顺手恢复，否则点了也看不见
-  if (layout.showCode || layout.showLog) {
+  if (layout.showCode) {
     if (rightCollapsed.value) {
       rightCollapsed.value = false;
       rightW.value = rightPrevW.value ?? null;
@@ -1216,8 +1214,8 @@ function toggleView(kind: "code" | "log") {
   }
 }
 
-/** 代码预览与日志都关掉时，右栏不再占 38% 空白，直接折叠把宽度还给中栏。 */
-const rightEmpty = computed(() => !layout.showCode && !layout.showLog);
+/** 代码预览关掉时，右栏不再占 38% 空白，直接折叠把宽度还给中栏。 */
+const rightEmpty = computed(() => !layout.showCode);
 /** 左右栏是否是被儿童模式自动折叠的（退出时据此恢复，避免抢走用户的手动折叠） */
 const kidAutoCollapsed = ref(false);
 
@@ -1591,17 +1589,6 @@ onBeforeUnmount(() => {
              项目列表（当前 + 已编译项目，点开可切换/新建）放在最上面一个 -->
         <div class="rail-bottom">
           <button
-            ref="newProjBtn"
-            class="rail-btn new"
-            :class="{ active: showProjectList }"
-            :title="project.root ? `项目列表（当前：${project.root}）` : '项目列表：新建或切换项目'"
-            @click="showProjectList = !showProjectList; showNewProject = false"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            <span class="txt">项目列表</span>
-          </button>          <button
             class="rail-btn"
             :class="{ active: layout.showCode }"
             :title="layout.showCode ? '关闭上方代码区，让下方对话框变大' : '显示上方代码预览'"
@@ -1612,12 +1599,14 @@ onBeforeUnmount(() => {
             </svg>
             <span class="txt">代码预览</span>
           </button>
-          <!-- P0-1 项目文件：右栏文件树 + 检查点 Diff 审阅侧栏（打开时自动展开代码区） -->
+          <!-- P0-1 项目文件：右栏文件树 + 检查点 Diff 审阅侧栏（打开时自动展开代码区）；右键：切换/新建项目 -->
           <button
+            ref="newProjBtn"
             class="rail-btn"
             :class="{ active: layout.showFiles }"
-            :title="layout.showFiles ? '收起项目文件侧栏' : '显示项目文件树 / Diff 审阅'"
+            :title="layout.showFiles ? '收起项目文件侧栏（右键：切换/新建项目）' : '显示项目文件树 / Diff 审阅（右键：切换/新建项目）'"
             @click="layout.toggleFiles()"
+            @contextmenu.prevent="showProjectList = !showProjectList; showNewProject = false"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
@@ -1631,45 +1620,10 @@ onBeforeUnmount(() => {
               :title="`${problems.errorCount} 个错误 · ${problems.warningCount} 个警告`"
             >{{ problems.items.length }}</span>
           </button>
-          <!-- P0-3 全局搜索 / 命令面板（快捷键 Ctrl+Shift+F / Ctrl+Shift+P） -->
-          <button
-            class="rail-btn"
-            title="全局搜索项目源码（Ctrl+Shift+F）· 命令面板（Ctrl+Shift+P）"
-            @click="palette.show('search')"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="10.5" cy="10.5" r="6.5" />
-              <path d="M15.5 15.5L21 21" />
-            </svg>
-            <span class="txt">全局搜索</span>
-          </button>
-          <button
-            class="rail-btn"
-            :class="{ active: layout.showLog }"
-            :title="layout.showLog ? '关闭下方执行日志，让对话框变大' : '显示下方执行日志'"
-            @click="toggleView('log')"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 6h16M4 12h11M4 18h7" />
-            </svg>
-            <span class="txt">执行日志</span>
-          </button>
           <!-- 主题切换已移入中栏控制坞「更多」菜单，左下角不再占位 -->
           <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点。
                注：ExtensionHub 实例本身已提到根级（儿童模式也要能直达 Token 福利 Tab，
                而 rail 在儿童模式下 v-if 不渲染） -->
-          <!-- 视频生成终端（V9.2 独立板块）：分镜质量门 + 外部 CLI 出片 -->
-          <button
-            class="rail-btn"
-            title="视频生成终端：分镜质量门 + 外部 CLI 出片"
-            @click="router.push('/video')"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="6" width="12" height="12" rx="2" />
-              <path d="M15 10l6 3-6 3v-6z" />
-            </svg>
-            <span class="txt">视频生成</span>
-          </button>
           <div class="ext-anchor">
             <button
               class="rail-btn"
@@ -1731,8 +1685,6 @@ onBeforeUnmount(() => {
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接）。
                  编程只有这一套：终端流里包含需求 / 思考 / 动作 / 结果，右栏仍是代码预览 + 日志。 -->
             <section v-else-if="dev.enabled" class="dev-center">
-              <!-- 「我理解的需求」卡属于需求对话：归中间栏，不再挂右栏代码预览 -->
-              <RequirementCard />
               <DevTerminal @open-hub="openHubFromDev" />
             </section>
             <div v-show="!kid.enabled && !dev.enabled && mode.isChat" class="center-web">
@@ -1939,7 +1891,6 @@ onBeforeUnmount(() => {
           <div v-show="layout.showCode" class="right-code">
             <CodePreview />
           </div>
-          <LogDrawer v-show="layout.showLog" />
         </section>
       </div>
     </div>
@@ -2012,9 +1963,10 @@ onBeforeUnmount(() => {
       <button
         v-if="assistantCollapsed"
         class="assistant-mini"
-        :title="`打开 3D 助手（${assistant.emotion.label}）`"
-        :aria-label="`打开 3D 助手（${assistant.emotion.label}）`"
-        @click="assistantCollapsed = false"
+        :title="`单击：语音对话 · 双击：展开助手（${assistant.emotion.label}）`"
+        :aria-label="`单击：语音对话 · 双击：展开助手（${assistant.emotion.label}）`"
+        @click="startAssistantTalk"
+        @dblclick="assistantCollapsed = false"
       >
         {{ assistant.emotion.emoji }}
       </button>
