@@ -81,3 +81,52 @@ describe("HTML 演示 · 生成与兜底", () => {
     expect(chatWithTools).not.toHaveBeenCalled();
   });
 });
+
+describe("HTML 产物 · 实时看板与指令调度", () => {
+  it("实时看板：确定性模板，含实时数据槽与平台消息桥", async () => {
+    const st = useHtmlDeckStore();
+    await st.generate("产线监控", "cyber", 8, "dashboard");
+    expect(st.generating).toBe(false);
+    expect(st.fallbackUsed).toBe(false);
+    expect(st.kind).toBe("dashboard");
+    expect(st.needsLiveData).toBe(true);
+    expect(st.html).toContain("实时数据看板");
+    expect(st.html).toContain('id="ends"');
+    expect(st.html).toContain('id="events"');
+    expect(st.html).toContain("WTE.update");
+    expect(st.html).toContain("parent.postMessage");
+    expect(st.html).toContain("type:'ready'");
+    // 实时形态不消耗模型
+    expect(chatWithTools).not.toHaveBeenCalled();
+    expect(st.history[0]?.kind).toBe("dashboard");
+  });
+
+  it("指令调度台：含下发输入、模式选择与动作按钮，指令经消息桥上行", async () => {
+    const st = useHtmlDeckStore();
+    await st.generate("多端调度", "cockpit", 8, "console");
+    expect(st.kind).toBe("console");
+    expect(st.needsLiveData).toBe(true);
+    expect(st.html).toContain("指令调度台");
+    expect(st.html).toContain('id="cmd"');
+    expect(st.html).toContain('<option value="ends">拆给多端</option>');
+    expect(st.html).toContain('id="mode"');
+    expect(st.html).toContain("type:'dispatch'");
+    expect(st.html).toContain('data-act="collab"');
+    expect(st.html).toContain('data-act="merge"');
+    expect(chatWithTools).not.toHaveBeenCalled();
+  });
+
+  it("切换形态后重新生成：幻灯片仍走 AI，实时形态不调用模型", async () => {
+    chatWithTools.mockResolvedValue({
+      ok: true,
+      content: "<!DOCTYPE html><html><body>SLIDES</body></html>",
+      note: "",
+    });
+    const st = useHtmlDeckStore();
+    await st.generate("主题A", "cyber", 6, "slides");
+    expect(chatWithTools).toHaveBeenCalledTimes(1);
+    await st.generate("主题B", "cyber", 6, "dashboard");
+    expect(chatWithTools).toHaveBeenCalledTimes(1); // 未新增调用
+    expect(st.html).toContain("实时数据看板");
+  });
+});

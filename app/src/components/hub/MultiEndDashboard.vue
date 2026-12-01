@@ -405,10 +405,9 @@ async function send() {
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean);
-      const unmatched = st.assignBySpecialty(
-        lines.map((t, i) => ({ id: `st-${Date.now()}-${i}`, title: t })),
-      );
-      const pending = st.subtasks.filter((s) => s.status === "pending");
+      const ids = lines.map((_, i) => `st-${Date.now()}-${i}`);
+      const unmatched = st.assignBySpecialty(lines.map((t, i) => ({ id: ids[i], title: t })));
+      const pending = st.subtasks.filter((s) => ids.includes(s.id) && s.status === "pending");
       for (const s of pending) await runSubtask(s);
       st.log(`已下发 ${lines.length} 个子任务（未匹配 ${unmatched}）`, "ok");
       toast.push(`已拆给多端：${lines.length} 个子任务`, 2800);

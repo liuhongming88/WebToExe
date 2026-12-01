@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-01 10:35",
+  "generatedAt": "2026-12-01 11:35",
   "rustTests": 1194,
   "rustIgnored": 32,
-  "frontendTests": 2538,
+  "frontendTests": 2541,
   "specFiles": 228,
   "ipcCommands": 375,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 210995,
-  "frontendLines": 104903,
+  "codeLines": 211580,
+  "frontendLines": 105488,
   "rustLines": 106092,
   "builtinSkills": 36,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 934,
-  "commitsLast7d": 246,
-  "commitsToday": 15,
+  "gitCommits": 935,
+  "commitsLast7d": 247,
+  "commitsToday": 16,
   "recentCommits": [
+    {
+      "hash": "5b257c7",
+      "date": "2026-12-01",
+      "subject": "feat(multiend): 总控实时监控大屏 + HTML 演示（网页幻灯片）"
+    },
     {
       "hash": "5fd48f2",
       "date": "2026-12-01",
@@ -66,17 +71,12 @@
       "hash": "174b260",
       "date": "2026-12-01",
       "subject": "fix(matrix): 修首渲染 TDZ 崩溃——watch immediate 移到 embeddingModel 声明之后（体检#1）"
-    },
-    {
-      "hash": "82bbafc",
-      "date": "2026-12-01",
-      "subject": "视频生成：分镜自动生成合成工程（build_project + /video/build-project），出片不再依赖手搭工程"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-18",
-      "n": 33
+      "n": 29
     },
     {
       "date": "11-19",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-01",
-      "n": 15
+      "n": 16
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-12-01",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 341 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 342 次提交",
       "untagged": true
     },
     {

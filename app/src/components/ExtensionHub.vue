@@ -1061,7 +1061,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group:
   { id: "mobile", label: "手机遥控", icon: "phone", group: "资源", tip: "同一 WiFi 扫码直连；两端都登录 Tailscale 可 4G/5G 跨网；支持一键生成直连 APK" },
 
   // ④ 提示词放最右；HTML 演示紧邻其左
-  { id: "deck", label: "HTML 演示", icon: "presentation", group: "工具", tip: "输入主题 → AI 生成整套单文件网页幻灯片：可交互、可全屏放映、可保存/下载，把幻灯片做成网页体验" },
+  { id: "deck", label: "HTML 演示", icon: "presentation", group: "工具", tip: "输入主题 → 生成整套单文件 HTML：幻灯片 / 实时数据看板 / 指令调度台，可交互、可全屏、可保存/下载" },
   { id: "prompts", label: "提示词", icon: "sparkle", group: "工具", tip: "prompts.chat 搜索 · 一键存为技能" },
 ];
 

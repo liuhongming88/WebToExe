@@ -14,6 +14,37 @@ import { useLogStore } from "./log";
 
 export type DeckStyle = "cyber" | "cinema" | "minimal" | "cockpit";
 
+/** HTML 产物形态：幻灯片 / 实时数据看板 / 指令调度台 */
+export type DeckKind = "slides" | "dashboard" | "console";
+
+export interface DeckKindDef {
+  id: DeckKind;
+  name: string;
+  desc: string;
+  icon: string;
+}
+
+export const DECK_KINDS: DeckKindDef[] = [
+  {
+    id: "slides",
+    name: "幻灯片",
+    desc: "整套单文件网页幻灯片，键盘翻页、可交互、可全屏",
+    icon: "◧",
+  },
+  {
+    id: "dashboard",
+    name: "实时看板",
+    desc: "接平台实时数据：端在线/忙闲/PID、任务水位、事件流",
+    icon: "◎",
+  },
+  {
+    id: "console",
+    name: "指令调度",
+    desc: "在 HTML 里直接下发任务、派给多端、协作/合并",
+    icon: "⌘",
+  },
+];
+
 export interface DeckStyleDef {
   id: DeckStyle;
   name: string;
@@ -59,6 +90,7 @@ export interface DeckHistoryItem {
   topic: string;
   style: DeckStyle;
   slides: number;
+  kind?: DeckKind;
   ts: number;
 }
 
@@ -107,10 +139,322 @@ function slugOf(topic: string): string {
   return s || "html-deck";
 }
 
+function escHtml(s: string): string {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
+}
+
+function liveAccent(style: DeckStyle): { ac: string; ac2: string } {
+  const map: Record<DeckStyle, { ac: string; ac2: string }> = {
+    cyber: { ac: "#00f3ff", ac2: "#e879f9" },
+    cinema: { ac: "#f5c542", ac2: "#f472b6" },
+    minimal: { ac: "#38bdf8", ac2: "#818cf8" },
+    cockpit: { ac: "#34f5c5", ac2: "#00f3ff" },
+  };
+  return map[style] ?? map.cyber;
+}
+
+/** 平台双向消息桥：iframe → 平台（ready/dispatch/action），平台 → iframe（data/event） */
+function liveBridge(): string {
+  return `<script>
+(function(){
+  var post=function(m){ try{ parent.postMessage(Object.assign({__wte:true}, m), '*'); }catch(e){} };
+  window.__WTE_POST__=post;
+  window.addEventListener('message', function(ev){
+    var d=ev.data;
+    if(!d || d.__wte!==true) return;
+    if(d.type==='data' && window.WTE && window.WTE.update) window.WTE.update(d.payload||{});
+    if(d.type==='event' && window.WTE && window.WTE.event) window.WTE.event(d.payload||{});
+  });
+  function ready(){ post({type:'ready'}); }
+  if(document.readyState==='complete') setTimeout(ready,0); else window.addEventListener('load', ready);
+})();
+<\/script>`;
+}
+
+/** 实时看板与指令台共用的赛博 HUD 样式（单文件内联） */
+function liveCss(ac: string, ac2: string): string {
+  return `
+  :root { --ac: ${ac}; --ac2: ${ac2}; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: #03070d; color: #d8f8ff; font-family: "Microsoft YaHei", system-ui, sans-serif; }
+  body { position: relative; overflow-x: hidden; }
+  body::before { content: ""; position: fixed; inset: -20%; pointer-events: none; background-image: linear-gradient(rgba(0,243,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0,243,255,.06) 1px, transparent 1px); background-size: 46px 46px; transform: perspective(600px) rotateX(58deg) translateY(24%); transform-origin: center 80%; animation: grid 16s linear infinite; }
+  @keyframes grid { to { background-position: 0 46px, 46px 0; } }
+  .lw { position: relative; padding: 16px 20px 22px; max-width: 1500px; margin: 0 auto; }
+  .lw-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid rgba(0,243,255,.18); }
+  .lw-title { font-size: clamp(20px, 2.6vw, 32px); font-weight: 800; letter-spacing: 1px; color: #eaffff; text-shadow: 0 0 18px rgba(0,243,255,.35); }
+  .lw-sub { font-size: 13px; color: #6f9db3; margin-top: 4px; }
+  .lw-live { display: inline-flex; align-items: center; gap: 7px; color: #34f5c5; font-size: 13px; font-weight: 700; letter-spacing: 1px; white-space: nowrap; }
+  .lw-live i { width: 8px; height: 8px; border-radius: 50%; background: #34f5c5; box-shadow: 0 0 10px #34f5c5; animation: blink 1.4s ease-in-out infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .lw-live b { font-family: Consolas, monospace; color: #bfe9f5; }
+  .stat-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+  .stat { border: 1px solid rgba(0,243,255,.2); border-radius: 10px; padding: 10px 12px; background: linear-gradient(180deg, rgba(10,26,40,.75), rgba(4,12,20,.7)); }
+  .stat-k { font-size: 13px; color: #7fa4b8; }
+  .stat-v { font-size: clamp(24px, 3vw, 38px); font-family: Consolas, monospace; font-weight: 800; color: var(--ac); line-height: 1.1; text-shadow: 0 0 16px rgba(0,243,255,.4); }
+  .lw-cols { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 12px; }
+  .card { border: 1px solid rgba(0,243,255,.16); border-radius: 10px; padding: 12px; background: linear-gradient(180deg, rgba(10,26,40,.7), rgba(4,12,20,.7)); min-height: 180px; }
+  .card-t { font-size: 13px; font-weight: 700; letter-spacing: 1px; color: #7fe3ff; margin-bottom: 9px; }
+  .ends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .end { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 7px; border: 1px solid rgba(0,243,255,.16); background: rgba(0,0,0,.25); font-size: 13px; }
+  .end .dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; flex: 0 0 auto; }
+  .end.idle .dot { background: #34f5c5; box-shadow: 0 0 8px #34f5c5; }
+  .end.busy { border-color: rgba(245,158,11,.5); }
+  .end.busy .dot { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+  .end.offline { opacity: .5; }
+  .end .en { font-weight: 700; color: #e6feff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .end .em { color: #6f9db3; font-size: 12px; white-space: nowrap; }
+  .end .ep { margin-left: auto; font-family: Consolas, monospace; font-size: 12px; color: #5f8da3; }
+  .tasks, .events { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; }
+  .task { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .task .dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; flex: 0 0 auto; }
+  .task.running .dot { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+  .task.done .dot { background: #34f5c5; box-shadow: 0 0 8px #34f5c5; }
+  .task.failed .dot { background: #f87171; box-shadow: 0 0 8px #f87171; }
+  .task .tt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cfeaf5; }
+  .task .ts { color: #7fa4b8; font-size: 12px; white-space: nowrap; }
+  .event { font-size: 12px; line-height: 1.55; border-left: 2px solid rgba(0,243,255,.3); padding-left: 7px; display: flex; gap: 7px; }
+  .event.ok { border-color: #34f5c5; }
+  .event.warn { border-color: #f59e0b; }
+  .event.err { border-color: #f87171; }
+  .event .et { color: #5f8da3; font-family: Consolas, monospace; flex: 0 0 auto; }
+  .event .em { color: #9fc6d6; }
+  .empty { font-size: 13px; color: #5f8da3; }
+  .lw-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(0,243,255,.14); display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #4f7a8e; }
+  .lw-foot b { color: #9fc6d6; font-family: Consolas, monospace; font-weight: 600; }
+  .cmdbar { margin: 14px 0; border: 1px solid rgba(0,243,255,.22); border-radius: 10px; padding: 12px; background: rgba(4,14,22,.72); display: flex; flex-direction: column; gap: 9px; }
+  .cmdbar textarea { width: 100%; min-height: 66px; resize: vertical; background: rgba(0,0,0,.42); border: 1px solid rgba(0,243,255,.24); border-radius: 8px; color: #d8f8ff; font-size: 14px; font-family: Consolas, "Microsoft YaHei", monospace; padding: 9px; outline: none; }
+  .cmdbar textarea:focus { border-color: rgba(0,243,255,.6); box-shadow: 0 0 14px rgba(0,243,255,.16); }
+  .cmdrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cmdrow select { background: rgba(0,0,0,.42); border: 1px solid rgba(0,243,255,.24); border-radius: 7px; color: #d8f8ff; padding: 7px 9px; font-size: 13px; }
+  .cmdrow button { border: 1px solid rgba(0,243,255,.4); background: rgba(0,243,255,.08); color: #bfe9f5; border-radius: 7px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+  .cmdrow button:hover { background: rgba(0,243,255,.18); color: #fff; }
+  .cmdrow button.primary { background: linear-gradient(90deg, rgba(0,243,255,.3), rgba(232,121,249,.24)); border-color: rgba(0,243,255,.6); color: #eaffff; font-weight: 700; }
+  .cmdrow button.ghost { background: transparent; }
+  @media (max-width: 900px) { .lw-cols { grid-template-columns: 1fr; } .stat-row { grid-template-columns: repeat(2, 1fr); } .ends { grid-template-columns: 1fr; } }
+`;
+}
+
+/** 生成脚本里复用的渲染逻辑（看板与指令台共用） */
+function liveRenderScript(): string {
+  return `
+  function el(id){ return document.getElementById(id); }
+  function txt(id,v){ var e=el(id); if(e) e.textContent=String(v==null?'':v); }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  function statusText(s){ return s==='busy'?'忙碌':s==='queue'?'排队':s==='idle'?'空闲':'离线'; }
+  function hhmmss(ts){ var d=new Date(ts||Date.now()); function p(n){return String(n).padStart(2,'0');} return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds()); }
+  function renderEnds(list){
+    var box=el('ends'); if(!box) return;
+    if(!list || !list.length){ box.innerHTML='<div class="empty">暂无端数据</div>'; return; }
+    var h='';
+    list.forEach(function(e){
+      h+='<div class="end '+(e.status||'offline')+'"><span class="dot"></span><span class="en">'+esc(e.name)+'</span><span class="em">'+esc(e.kindLabel||'')+' · '+statusText(e.status)+'</span>'+(e.pid?'<span class="ep">PID '+e.pid+'</span>':'')+'</div>';
+    });
+    box.innerHTML=h;
+  }
+  function renderTasks(list){
+    var box=el('tasks'); if(!box) return;
+    if(!list || !list.length){ box.innerHTML='<div class="empty">暂无子任务</div>'; return; }
+    var h='';
+    list.slice(-12).forEach(function(t){
+      h+='<div class="task '+(t.status||'pending')+'"><span class="dot"></span><span class="tt">'+esc(t.title)+'</span><span class="ts">'+statusText(t.status==='done'?'idle':t.status==='failed'?'offline':t.status==='running'?'busy':'queue')+'</span></div>';
+    });
+    box.innerHTML=h;
+  }
+  function renderEvents(list){
+    var box=el('events'); if(!box) return;
+    if(!list || !list.length){ box.innerHTML='<div class="empty">等待事件…</div>'; return; }
+    var h='';
+    list.slice(-40).reverse().forEach(function(e){
+      h+='<div class="event '+(e.level||'info')+'"><span class="et">'+hhmmss(e.ts)+'</span><span class="em">'+esc(e.msg)+'</span></div>';
+    });
+    box.innerHTML=h;
+  }
+  window.WTE = {
+    update: function(d){
+      d=d||{}; var s=d.stats||{};
+      txt('s-total',s.total||0); txt('s-online',s.online||0); txt('s-busy',s.busy||0); txt('s-done',s.done||0); txt('s-failed',s.failed||0);
+      txt('root', d.projectRoot || '未选择项目根');
+      txt('upd', hhmmss(d.ts));
+      renderEnds(d.ends); renderTasks(d.subtasks); renderEvents(d.events);
+    },
+    event: function(e){
+      var box=el('events'); if(!box) return;
+      if(box.querySelector('.empty')) box.innerHTML='';
+      var row=document.createElement('div');
+      row.className='event '+((e&&e.level)||'info');
+      row.innerHTML='<span class="et">'+hhmmss(e&&e.ts)+'</span><span class="em">'+esc(e&&e.msg)+'</span>';
+      box.insertBefore(row, box.firstChild);
+    }
+  };
+  function tickClock(){ var c=el('clock'); if(c) c.textContent=hhmmss(Date.now()); }
+  setInterval(tickClock,1000); tickClock();
+`;
+}
+
+function buildDashboardHtml(topic: string, style: DeckStyle): string {
+  const { ac, ac2 } = liveAccent(style);
+  const title = escHtml(topic);
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${title} · 实时数据看板</title>
+<style>${liveCss(ac, ac2)}</style>
+</head>
+<body>
+<div class="lw">
+  <header class="lw-head">
+    <div>
+      <div class="lw-title">${title}</div>
+      <div class="lw-sub">实时数据看板 · 平台实时推送端进程 / 任务水位 / 事件流</div>
+    </div>
+    <div class="lw-live"><i></i>LIVE <b id="clock">--:--:--</b></div>
+  </header>
+  <section class="stat-row">
+    <div class="stat"><div class="stat-k">全部端</div><div class="stat-v" id="s-total">0</div></div>
+    <div class="stat"><div class="stat-k">在线</div><div class="stat-v" id="s-online">0</div></div>
+    <div class="stat"><div class="stat-k">执行中</div><div class="stat-v" id="s-busy">0</div></div>
+    <div class="stat"><div class="stat-k">已完成</div><div class="stat-v" id="s-done">0</div></div>
+    <div class="stat"><div class="stat-k">失败</div><div class="stat-v" id="s-failed">0</div></div>
+  </section>
+  <section class="lw-cols">
+    <div class="card"><div class="card-t">◎ 端实时状态</div><div id="ends" class="ends"><div class="empty">等待平台数据…</div></div></div>
+    <div class="card"><div class="card-t">▷ 任务水位</div><div id="tasks" class="tasks"><div class="empty">等待平台数据…</div></div></div>
+    <div class="card"><div class="card-t">≋ 实时事件</div><div id="events" class="events"><div class="empty">等待平台数据…</div></div></div>
+  </section>
+  <footer class="lw-foot">
+    <span>项目根：<b id="root">—</b></span>
+    <span>最近更新：<b id="upd">—</b></span>
+    <span>数据由平台 postMessage 实时推送；在平台内打开即为活数据</span>
+  </footer>
+</div>
+${liveBridge()}
+<script>
+${liveRenderScript()}
+// 独立打开时的演示数据（平台内会被实时数据覆盖）
+window.WTE.update({
+  ts: Date.now(),
+  projectRoot: '等待平台选择项目根',
+  stats: { total: 10, online: 4, busy: 1, done: 3, failed: 0 },
+  ends: [
+    { id:'opencode', name:'OpenCode', kindLabel:'Agent端', status:'busy', pid: 111 },
+    { id:'workbuddy', name:'WorkBuddy', kindLabel:'IDE端', status:'idle', pid: 222 },
+    { id:'doubao', name:'豆包', kindLabel:'模型端', status:'idle', pid: 333 },
+    { id:'trae', name:'Trae', kindLabel:'IDE端', status:'offline', pid: null }
+  ],
+  subtasks: [
+    { id:'a', title:'编译 C++ 后端模块', status:'running' },
+    { id:'b', title:'生成前端数据大屏', status:'done' },
+    { id:'c', title:'写产品发布文案', status:'done' }
+  ],
+  events: [
+    { ts: Date.now()-60000, level:'ok', msg:'已发现 10 个端（已装 10 / 进程在跑 4）' },
+    { ts: Date.now()-30000, level:'info', msg:'OpenCode 注入子任务 st-a' },
+    { ts: Date.now()-5000, level:'ok', msg:'豆包 子任务 st-c 完成' }
+  ]
+});
+<\/script>
+</body>
+</html>`;
+}
+
+function buildConsoleHtml(topic: string, style: DeckStyle): string {
+  const { ac, ac2 } = liveAccent(style);
+  const title = escHtml(topic);
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${title} · 指令调度台</title>
+<style>${liveCss(ac, ac2)}</style>
+</head>
+<body>
+<div class="lw">
+  <header class="lw-head">
+    <div>
+      <div class="lw-title">${title}</div>
+      <div class="lw-sub">指令调度台 · 在 HTML 里直接下发任务 / 派给多端 / 协作合并</div>
+    </div>
+    <div class="lw-live"><i></i>LIVE <b id="clock">--:--:--</b></div>
+  </header>
+  <section class="stat-row">
+    <div class="stat"><div class="stat-k">全部端</div><div class="stat-v" id="s-total">0</div></div>
+    <div class="stat"><div class="stat-k">在线</div><div class="stat-v" id="s-online">0</div></div>
+    <div class="stat"><div class="stat-k">执行中</div><div class="stat-v" id="s-busy">0</div></div>
+    <div class="stat"><div class="stat-k">已完成</div><div class="stat-v" id="s-done">0</div></div>
+    <div class="stat"><div class="stat-k">失败</div><div class="stat-v" id="s-failed">0</div></div>
+  </section>
+  <section class="cmdbar">
+    <textarea id="cmd" placeholder="输入总任务，或逐行子任务，例如：&#10;编译 C++ 后端模块&#10;生成前端数据大屏&#10;写产品发布文案"></textarea>
+    <div class="cmdrow">
+      <select id="mode"><option value="ends">拆给多端</option><option value="brain">总控主脑</option></select>
+      <button id="send" class="primary">下发任务</button>
+      <button data-act="discover" class="ghost">重新扫描</button>
+      <button data-act="collab" class="ghost">协作开始</button>
+      <button data-act="merge" class="ghost">合并产物</button>
+    </div>
+  </section>
+  <section class="lw-cols">
+    <div class="card"><div class="card-t">◎ 端实时状态</div><div id="ends" class="ends"><div class="empty">等待平台数据…</div></div></div>
+    <div class="card"><div class="card-t">▷ 子任务流水线</div><div id="tasks" class="tasks"><div class="empty">等待平台数据…</div></div></div>
+    <div class="card"><div class="card-t">≋ 调度事件</div><div id="events" class="events"><div class="empty">等待平台数据…</div></div></div>
+  </section>
+  <footer class="lw-foot">
+    <span>项目根：<b id="root">—</b></span>
+    <span>最近更新：<b id="upd">—</b></span>
+    <span>Ctrl+Enter 下发；指令经平台执行并回传结果</span>
+  </footer>
+</div>
+${liveBridge()}
+<script>
+${liveRenderScript()}
+function sendCmd(){
+  var box=el('cmd'); var text=box?box.value.trim():'';
+  if(!text) return;
+  var mode=el('mode')?el('mode').value:'ends';
+  window.__WTE_POST__({ type:'dispatch', payload:{ mode:mode, text:text } });
+  window.WTE.event({ level:'info', msg:'已下发：'+text, ts:Date.now() });
+  box.value='';
+}
+if(el('send')) el('send').addEventListener('click', sendCmd);
+if(el('cmd')) el('cmd').addEventListener('keydown', function(e){ if((e.ctrlKey||e.metaKey) && e.key==='Enter'){ e.preventDefault(); sendCmd(); } });
+Array.prototype.forEach.call(document.querySelectorAll('[data-act]'), function(b){
+  b.addEventListener('click', function(){
+    window.__WTE_POST__({ type:'action', payload:{ action:b.getAttribute('data-act') } });
+  });
+});
+window.WTE.update({
+  ts: Date.now(),
+  projectRoot: '等待平台选择项目根',
+  stats: { total: 10, online: 4, busy: 1, done: 2, failed: 0 },
+  ends: [
+    { id:'opencode', name:'OpenCode', kindLabel:'Agent端', status:'busy', pid: 111 },
+    { id:'workbuddy', name:'WorkBuddy', kindLabel:'IDE端', status:'idle', pid: 222 },
+    { id:'doubao', name:'豆包', kindLabel:'模型端', status:'idle', pid: 333 },
+    { id:'trae', name:'Trae', kindLabel:'IDE端', status:'offline', pid: null }
+  ],
+  subtasks: [
+    { id:'a', title:'编译 C++ 后端模块', status:'running' },
+    { id:'b', title:'生成前端数据大屏', status:'done' }
+  ],
+  events: [
+    { ts: Date.now()-40000, level:'ok', msg:'指令调度台已就绪' },
+    { ts: Date.now()-8000, level:'info', msg:'OpenCode 正在执行子任务' }
+  ]
+});
+<\/script>
+</body>
+</html>`;
+}
+
 export const useHtmlDeckStore = defineStore("htmlDeck", {
   state: () => ({
     topic: "",
     style: "cyber" as DeckStyle,
+    kind: "slides" as DeckKind,
     slides: 8,
     generating: false,
     progress: 0,
@@ -126,6 +470,13 @@ export const useHtmlDeckStore = defineStore("htmlDeck", {
     styleDef(state): DeckStyleDef {
       return DECK_STYLES.find((s) => s.id === state.style) ?? DECK_STYLES[0];
     },
+    kindDef(state): DeckKindDef {
+      return DECK_KINDS.find((k) => k.id === state.kind) ?? DECK_KINDS[0];
+    },
+    /** 实时看板 / 指令调度台需要平台持续喂数据 */
+    needsLiveData(state): boolean {
+      return state.kind === "dashboard" || state.kind === "console";
+    },
     ready(state): boolean {
       return !!state.html;
     },
@@ -137,11 +488,15 @@ export const useHtmlDeckStore = defineStore("htmlDeck", {
     setStyle(id: DeckStyle) {
       this.style = id;
     },
+    setKind(id: DeckKind) {
+      this.kind = id;
+    },
     recordHistory() {
       const item: DeckHistoryItem = {
         topic: this.topic.trim(),
         style: this.style,
         slides: this.slides,
+        kind: this.kind,
         ts: Date.now(),
       };
       this.history = [item, ...this.history.filter((h) => h.topic !== item.topic)].slice(0, 12);
@@ -151,41 +506,60 @@ export const useHtmlDeckStore = defineStore("htmlDeck", {
         /* 本地存储满了不影响生成 */
       }
     },
-    /** AI 生成整套单文件 HTML 演示；失败自动回落内置模板 */
-    async generate(topic?: string, style?: DeckStyle, slides?: number) {
+    /** 生成单文件 HTML：幻灯片走 AI（失败兜底），实时看板/指令台走平台确定性模板 */
+    async generate(topic?: string, style?: DeckStyle, slides?: number, kind?: DeckKind) {
       if (this.generating) return;
       if (topic != null) this.topic = topic;
       if (style != null) this.style = style;
       if (slides != null) this.slides = slides;
+      if (kind != null) this.kind = kind;
       const t = this.topic.trim();
       if (!t) {
-        this.error = "请先输入演示主题";
+        this.error = "请先输入主题";
         return;
       }
       this.generating = true;
       this.error = "";
       this.fallbackUsed = false;
       this.progress = 8;
-      this.stage = "解析主题与叙事结构";
+      this.stage = "解析主题与产物形态";
       const timer = setInterval(() => {
         if (this.progress < 88) this.progress += Math.max(1, Math.round((90 - this.progress) / 12));
       }, 420);
       try {
-        this.stage = "AI 编排页面与动效";
-        const html = await this.aiGenerate(t);
-        if (html) {
-          this.html = sanitizeDeckHtml(html);
-          this.stage = "页面装配完成";
-          this.log(`HTML 演示已生成：${t}（${this.slides} 页 · ${this.styleDef.name}）`, "ok");
+        if (this.kind === "dashboard") {
+          this.stage = "装配实时数据看板";
+          this.html = sanitizeDeckHtml(this.buildLiveDashboard(t));
+          this.log(`实时数据看板已生成：${t}`, "ok");
+        } else if (this.kind === "console") {
+          this.stage = "装配指令调度台";
+          this.html = sanitizeDeckHtml(this.buildCommandConsole(t));
+          this.log(`指令调度台已生成：${t}`, "ok");
         } else {
-          throw new Error("模型未返回有效 HTML");
+          this.stage = "AI 编排页面与动效";
+          const html = await this.aiGenerate(t);
+          if (html) {
+            this.html = sanitizeDeckHtml(html);
+            this.stage = "页面装配完成";
+            this.log(`HTML 演示已生成：${t}（${this.slides} 页 · ${this.styleDef.name}）`, "ok");
+          } else {
+            throw new Error("模型未返回有效 HTML");
+          }
         }
       } catch (e) {
-        this.stage = "切换到内置赛博模板";
-        this.html = this.buildFallback(t);
-        this.fallbackUsed = true;
-        this.error = `AI 生成未成功（${errMsg(e)}），已用内置模板兜底`;
-        this.log(`HTML 演示使用内置模板兜底：${t}`, "warn");
+        if (this.kind === "slides") {
+          this.stage = "切换到内置赛博模板";
+          this.html = this.buildFallback(t);
+          this.fallbackUsed = true;
+          this.error = `AI 生成未成功（${errMsg(e)}），已用内置模板兜底`;
+          this.log(`HTML 演示使用内置模板兜底：${t}`, "warn");
+        } else {
+          // 实时形态是确定性模板，理论上不会失败；万一异常也保证有产物
+          this.html =
+            this.kind === "dashboard" ? this.buildLiveDashboard(t) : this.buildCommandConsole(t);
+          this.fallbackUsed = true;
+          this.error = `装配异常（${errMsg(e)}），已用内置模板重建`;
+        }
       } finally {
         this.progress = 100;
         this.generating = false;
@@ -347,6 +721,14 @@ export const useHtmlDeckStore = defineStore("htmlDeck", {
 </script>
 </body>
 </html>`;
+    },
+    /** 实时数据看板（确定性模板，平台 postMessage 喂实时数据） */
+    buildLiveDashboard(topic: string): string {
+      return buildDashboardHtml(topic, this.style);
+    },
+    /** 指令调度台（确定性模板，平台回传指令并执行） */
+    buildCommandConsole(topic: string): string {
+      return buildConsoleHtml(topic, this.style);
     },
     /** 保存到当前项目 _decks/ 下（无项目根则报错，由 UI 提供下载兜底） */
     async saveToProject(): Promise<{ ok: boolean; path?: string; error?: string }> {

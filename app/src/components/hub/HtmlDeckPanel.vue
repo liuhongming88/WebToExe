@@ -8,8 +8,8 @@
       <div class="hd-title">
         <span class="hd-bolt">◈</span>
         <div>
-          <div class="hd-name">HTML 演示 · 网页幻灯片</div>
-          <div class="hd-sub">PPT 是文件，HTML 演示是体验：可交互、无页面上限、链接即看</div>
+          <div class="hd-name">HTML 产物 · 幻灯片 / 实时看板 / 指令调度</div>
+          <div class="hd-sub">不止幻灯片：可接平台实时数据做成活看板，也可在页面里直接下发任务调度多端</div>
         </div>
       </div>
       <div class="hd-actions">
@@ -28,6 +28,19 @@
         @keydown.ctrl.enter.prevent="run"
       />
       <div class="hd-row">
+        <span class="hd-label">形态</span>
+        <button
+          v-for="k in kinds"
+          :key="k.id"
+          class="hd-style"
+          :class="{ on: st.kind === k.id }"
+          :title="k.desc"
+          @click="st.setKind(k.id)"
+        >
+          <i class="kind-ico">{{ k.icon }}</i>{{ k.name }}
+        </button>
+      </div>
+      <div class="hd-row">
         <span class="hd-label">风格</span>
         <button
           v-for="s in styles"
@@ -39,10 +52,13 @@
         >
           <i :style="{ background: s.accent }"></i>{{ s.name }}
         </button>
-        <span class="hd-label">页数</span>
-        <input v-model.number="st.slides" class="hd-num" type="number" min="3" max="20" />
+        <template v-if="st.kind === 'slides'">
+          <span class="hd-label">页数</span>
+          <input v-model.number="st.slides" class="hd-num" type="number" min="3" max="20" />
+        </template>
+        <span v-else class="hd-live-note"><i></i> 实时形态：平台持续推送数据 / 接收指令</span>
         <button class="hd-generate" :disabled="st.generating || !st.topic.trim()" @click="run">
-          {{ st.generating ? "生成中…" : "生成整套 HTML" }}
+          {{ st.generating ? "生成中…" : st.kind === "slides" ? "生成整套 HTML" : "生成" + st.kindDef.name }}
         </button>
       </div>
       <div class="hd-hints">
@@ -64,11 +80,15 @@
       <template v-if="st.ready">
         <div class="hd-frame-bar">
           <span>{{ st.topic || "未命名演示" }}</span>
-          <span class="hd-frame-meta">{{ st.slides }} 页 · {{ st.styleDef.name }}{{ st.fallbackUsed ? " · 内置模板" : "" }}</span>
+          <span class="hd-frame-meta">
+            {{ st.kindDef.name }} ·
+            {{ st.kind === "slides" ? `${st.slides} 页 · ${st.styleDef.name}` : `${st.styleDef.name} · 实时` }}{{ st.fallbackUsed ? " · 内置模板" : "" }}
+          </span>
           <button class="hd-mini" @click="copyHtml">复制 HTML</button>
           <button class="hd-mini" @click="full = true">放映</button>
         </div>
         <iframe
+          ref="previewFrame"
           class="hd-frame"
           :srcdoc="st.html"
           sandbox="allow-scripts allow-same-origin allow-popups"
@@ -88,7 +108,7 @@
     <div v-if="st.history.length" class="hd-history">
       <span class="hd-label">最近生成</span>
       <button v-for="h in st.history" :key="h.ts" class="hd-chip" @click="reuse(h)">
-        {{ h.topic }} · {{ h.slides }}页
+        {{ h.topic }} · {{ h.kind === "dashboard" ? "看板" : h.kind === "console" ? "调度" : `${h.slides}页` }}
       </button>
     </div>
 
@@ -98,13 +118,16 @@
         <div v-if="full && st.ready" class="hd-full">
           <div class="hd-full-bar">
             <span class="hd-full-title">{{ st.topic || "HTML 演示" }}</span>
-            <span class="hd-full-tip">放映中 · 在页面内用 ← → / 空格翻页</span>
+            <span class="hd-full-tip">
+              {{ st.kind === "slides" ? "放映中 · 在页面内用 ← → / 空格翻页" : "实时形态 · 平台数据同步中，可在页面内直接操作" }}
+            </span>
             <button class="hd-mini" @click="copyHtml">复制 HTML</button>
             <button class="hd-mini" @click="save">保存到项目</button>
             <button class="hd-mini" @click="st.download()">下载</button>
             <button class="hd-close" @click="full = false">✕ 退出放映</button>
           </div>
           <iframe
+            ref="fullFrame"
             class="hd-full-frame"
             :srcdoc="st.html"
             sandbox="allow-scripts allow-same-origin allow-popups"
@@ -118,22 +141,37 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
-import { useHtmlDeckStore, DECK_STYLES, type DeckHistoryItem } from "../../stores/htmlDeck";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  useHtmlDeckStore,
+  DECK_STYLES,
+  DECK_KINDS,
+  type DeckHistoryItem,
+} from "../../stores/htmlDeck";
+import { useMultiEndStore } from "../../stores/multiEnd";
+import { useOrchestratorStore } from "../../stores/orchestrator";
+import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 
 const st = useHtmlDeckStore();
+const me = useMultiEndStore();
+const orc = useOrchestratorStore();
+const proj = useProjectStore();
 const toast = useToastStore();
 const full = ref(false);
 const styles = DECK_STYLES;
+const kinds = DECK_KINDS;
+const previewFrame = ref<HTMLIFrameElement | null>(null);
+const fullFrame = ref<HTMLIFrameElement | null>(null);
 const examples = ["多端协同产品发布", "2026 年度技术复盘", "儿童 AI 编程第一课", "数据大屏驾驶舱"];
+let liveTimer: ReturnType<typeof setInterval> | null = null;
 
 function run() {
   void st.generate();
 }
 function reuse(h: DeckHistoryItem) {
   st.topic = h.topic;
-  void st.generate(h.topic, h.style, h.slides);
+  void st.generate(h.topic, h.style, h.slides, h.kind ?? "slides");
 }
 async function save() {
   const r = await st.saveToProject();
@@ -148,6 +186,141 @@ async function copyHtml() {
     toast.push("复制失败，请用「下载 HTML」", 2600);
   }
 }
+
+/* ---------- 实时形态：平台 ⇄ HTML 双向消息桥 ---------- */
+
+type LiveStats = { total: number; online: number; busy: number; done: number; failed: number };
+
+function endStatus(id: string): "idle" | "busy" | "queue" | "offline" {
+  const r = me.runtime[id];
+  if (r?.status === "busy") return "busy";
+  if (r?.status === "queue") return "queue";
+  const e = me.ends.find((x) => x.id === id);
+  if (r?.pid || e?.processAlive || e?.pid) return "idle";
+  return "offline";
+}
+function kindLabel(k: string): string {
+  return k === "model" ? "模型端" : k === "agent" ? "Agent端" : "IDE端";
+}
+function liveStats(): LiveStats {
+  const total = me.ends.length;
+  const online = me.ends.filter((e) => endStatus(e.id) !== "offline").length;
+  return {
+    total,
+    online,
+    busy: me.ends.filter((e) => endStatus(e.id) === "busy").length,
+    done: me.subtasks.filter((s) => s.status === "done").length,
+    failed: me.subtasks.filter((s) => s.status === "failed").length,
+  };
+}
+function buildLivePayload() {
+  const stats = liveStats();
+  return {
+    ts: Date.now(),
+    projectRoot: proj.root || "未选择项目根",
+    stats: { total: stats.total, online: stats.online, busy: stats.busy, done: stats.done, failed: stats.failed },
+    ends: me.ends.map((e) => ({
+      id: e.id,
+      name: e.name,
+      kindLabel: kindLabel(e.kind),
+      status: endStatus(e.id),
+      pid: e.pid ?? me.runtime[e.id]?.pid ?? null,
+    })),
+    subtasks: me.subtasks.map((s) => ({ id: s.id, title: s.title, status: s.status })),
+    events: me.events,
+  };
+}
+function postToDecks(msg: Record<string, unknown>) {
+  for (const el of [previewFrame.value, fullFrame.value]) {
+    try {
+      el?.contentWindow?.postMessage({ __wte: true, ...msg }, "*");
+    } catch {
+      /* iframe 未就绪时忽略 */
+    }
+  }
+}
+function pushLiveData() {
+  if (!st.ready || !st.needsLiveData) return;
+  postToDecks({ type: "data", payload: buildLivePayload() });
+}
+
+async function handleDispatch(payload: { mode?: string; text?: string }) {
+  const text = (payload?.text ?? "").trim();
+  if (!text) return;
+  if (payload?.mode === "brain") {
+    const ok = await orc.dispatch(text, true);
+    me.log(ok ? "看板指令 → 总控主脑已接收" : "看板指令 → 主脑未接收", ok ? "ok" : "warn");
+    toast.push(ok ? "已交给总控主脑" : "主脑未接收，请检查模型配置", 2800);
+  } else {
+    const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const ids = lines.map((_, i) => `st-${Date.now()}-${i}`);
+    const unmatched = me.assignBySpecialty(
+      lines.map((t, i) => ({ id: ids[i], title: t })),
+    );
+    const pending = me.subtasks.filter((s) => ids.includes(s.id) && s.status === "pending");
+    for (const s of pending) {
+      if (!s.endId) continue;
+      const end = me.ends.find((e) => e.id === s.endId);
+      if (end?.kind !== "agent") {
+        await me.launchEnd(s.endId);
+        s.status = "done";
+      } else {
+        await me.inject(s.endId, s.id, s.title);
+      }
+    }
+    me.log(`看板指令下发 ${lines.length} 个子任务（未匹配 ${unmatched}）`, "ok");
+    toast.push(`已拆给多端：${lines.length} 个子任务`, 2800);
+  }
+  pushLiveData();
+}
+async function handleAction(action?: string) {
+  if (action === "discover") await me.discover();
+  else if (action === "collab") {
+    await me.minimizeOthers();
+    me.log("看板协作开始：已最小化其他端", "ok");
+  } else if (action === "merge") me.mergeOutputs();
+  pushLiveData();
+}
+function onDeckMessage(ev: MessageEvent) {
+  const d = ev.data as Record<string, unknown> | null;
+  if (!d || d.__wte !== true) return;
+  if (d.type === "ready") pushLiveData();
+  else if (d.type === "dispatch") void handleDispatch((d.payload ?? {}) as { mode?: string; text?: string });
+  else if (d.type === "action") void handleAction((d.payload as { action?: string } | undefined)?.action);
+}
+
+function startLive() {
+  if (liveTimer !== null) return;
+  if (!me.detectedAt) void me.discover(true, true);
+  liveTimer = setInterval(() => {
+    void me.discover(true, true).then(() => pushLiveData());
+  }, 4000);
+}
+function stopLive() {
+  if (liveTimer !== null) {
+    clearInterval(liveTimer);
+    liveTimer = null;
+  }
+}
+
+watch(
+  () => [st.ready, st.needsLiveData] as const,
+  ([ready, live]) => {
+    if (ready && live) {
+      startLive();
+      setTimeout(pushLiveData, 120);
+    } else {
+      stopLive();
+    }
+  },
+  { immediate: true },
+);
+
+onMounted(() => window.addEventListener("message", onDeckMessage));
+onBeforeUnmount(() => {
+  window.removeEventListener("message", onDeckMessage);
+  stopLive();
+});
 </script>
 
 <style scoped>
@@ -265,6 +438,37 @@ async function copyHtml() {
   height: 8px;
   border-radius: 50%;
   box-shadow: 0 0 8px currentColor;
+}
+.hd-style i.kind-ico {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  box-shadow: none;
+  font-style: normal;
+  color: #7fe3ff;
+  font-size: 13px;
+  line-height: 1;
+}
+.hd-live-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #34f5c5;
+  margin-left: 4px;
+}
+.hd-live-note i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34f5c5;
+  box-shadow: 0 0 8px #34f5c5;
+  animation: hdBlink 1.4s ease-in-out infinite;
+}
+@keyframes hdBlink {
+  50% {
+    opacity: 0.2;
+  }
 }
 .hd-style.on {
   color: #e6feff;
