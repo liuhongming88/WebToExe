@@ -1,9 +1,12 @@
-# Third-Party Notices — 移动端 H5（`resources/mobile/`）
+# Third-Party Notices — 移动端 H5（`app/public/mobile/` → 打包复制到 `resources/mobile/`）
 
 本目录随 WebToExeLhm（整体 AGPL-3.0）分发。下列两个 JavaScript 库是**第三方内容**，
 以**压缩（vendored）形式内联**在本目录，**不在 `package.json` 依赖里**（属手动 vendored）。
 按各自许可证要求，在此保留版权与许可声明。
 
+> 本文件位于**源目录** `app/public/mobile/`。打包时 `sign-self-before-bundle.mjs` 会把本目录
+> 整体复制到 `src-tauri/resources/mobile/` 随包分发，本声明随之进入安装包——因此把它放在源目录
+> （而非会被 `fs.rmSync` 清空的 `resources/mobile/`）才能保证每次打包都带上归属。
 > 压缩文件里原有的许可证头在压缩/内联过程中被剥离，本文件即补齐归属声明。
 > 若日后改为通过 `package.json` + 打包器引入这两个库，可删除本文件（届时归属由 npm 依赖树自动满足）。
 
