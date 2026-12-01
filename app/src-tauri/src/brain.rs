@@ -3547,10 +3547,16 @@ const MAX_LOCAL_SKILL_PROMPT_CHARS: usize = 10_000;
 /// 按 1 万字截会把「版本基线 / 常见坑」这类正文后段切掉，所以对 gamedev 包单独放宽。
 const MAX_GAMEDEV_SKILL_PROMPT_CHARS: usize = 18_000;
 
+/// 工程技能包单条上限：cpp-coding-standards / debugger / security-review 超过 1 万字，
+/// 按 1 万字截会切掉规范细则 / 严重度分级这类正文后段，单独放宽到与 gamedev 同档。
+const MAX_ENG_SKILL_PROMPT_CHARS: usize = 18_000;
+
 /// 单条技能全文的注入上限（按来源区分，其余技能维持 1 万字护栏）。
 fn local_skill_prompt_cap(id: &str) -> usize {
     if crate::gamedev_skills::is_pack_id(id) {
         MAX_GAMEDEV_SKILL_PROMPT_CHARS
+    } else if crate::eng_skills::is_pack_id(id) {
+        MAX_ENG_SKILL_PROMPT_CHARS
     } else {
         MAX_LOCAL_SKILL_PROMPT_CHARS
     }
@@ -3709,6 +3715,14 @@ async fn build_brain_system_prompt(
     if selected.is_none() {
         for (id, _) in crate::gamedev_skills::skills() {
             if id != "router" && !known.iter().any(|k| k == id) {
+                known.push(id.to_string());
+            }
+        }
+        // 工程流程技能包（11 个）同样不进常驻清单（纪律层，命中才按需加载），
+        // 但要注册进 known：主脑从 eng_router 拿到 id 后，输出 [技能:<id>] /
+        // load_tool 才认得出、才加载得了全文。
+        for (id, _) in crate::eng_skills::skills() {
+            if !known.iter().any(|k| k == id) {
                 known.push(id.to_string());
             }
         }

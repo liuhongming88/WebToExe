@@ -12,6 +12,8 @@ mod events;
 mod exe_analysis;
 mod experts;
 mod ext_env;
+/// 工程流程技能包：11 个工程纪律技能（TDD/调试/评审/安全/架构/验收/C++）+ 路由器，释放到 skills/eng/
+mod eng_skills;
 mod evolve;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
 mod gamedev_skills;
@@ -966,6 +968,13 @@ pub fn run() {
             match gamedev_skills::ensure_gamedev_skills() {
                 Ok(dir) => println!("[WebToExeLhm] 游戏技能包目录：{}", dir.display()),
                 Err(e) => eprintln!("[WebToExeLhm] 游戏技能包释放失败：{e}"),
+            }
+
+            // 工程流程技能包：11 个工程纪律技能落到 skills/eng/（不进主脑常驻清单，
+            // 由 eng_router 按任务类型按需路由 1–3 个）
+            match eng_skills::ensure_eng_skills() {
+                Ok(dir) => println!("[WebToExeLhm] 工程流程技能包目录：{}", dir.display()),
+                Err(e) => eprintln!("[WebToExeLhm] 工程流程技能包释放失败：{e}"),
             }
 
             // 内置游戏产物：安装后自动建 %APPDATA%/WebToExeLhm/games/，不写代码目录

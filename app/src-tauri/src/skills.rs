@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 36] = [
+const BUILTIN_SKILLS: [&str; 37] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -170,6 +170,9 @@ const BUILTIN_SKILLS: [&str; 36] = [
     // 游戏开发路由：79 个引擎/学科技能（skills/gamedev/）+ 指纹表 + 版本基线，
     // 命中游戏开发任务时只加载 2–3 个技能，具体正文走 load_tool / [技能:<id>]
     "gamedev_router",
+    // 工程流程路由：11 个工程纪律技能（skills/eng/）+ 任务指纹表，
+    // 命中写码/修Bug/评审/安全/架构/验收类任务时只加载 1–3 个，正文走 load_tool / [技能:<id>]
+    "eng_router",
     // 短剧/漫剧三功能：写剧本 / 分镜+视频提示词 / 图生视频提示词（功能非知识库）
     "short_drama_script",
     "short_drama_storyboard",
@@ -1958,6 +1961,11 @@ fn external_skills() -> Vec<SkillMeta> {
 /// 正文单独放文件而不是内联常量，便于后续按上游 v2.x 更新索引。
 const GAMEDEV_ROUTER_MD: &str = include_str!("../resources/gamedev/_router.md");
 
+/// 工程流程路由技能（原创中文正文，来自 resources/eng/_router.md）：
+/// 任务指纹表 + 11 个工程纪律技能索引 + 加载规则（只加载 1–3 个）。
+/// 包体在 skills/eng/<id>/SKILL.md，由 eng_skills::ensure_eng_skills() 释放。
+const ENG_ROUTER_MD: &str = include_str!("../resources/eng/_router.md");
+
 // ===== 短剧/漫剧三功能（只留功能，不留第三方知识库；输入触发自动挂载）=====
 
 const SHORT_DRAMA_SCRIPT_MD: &str = r#"---
@@ -2645,6 +2653,8 @@ pub fn ensure_default_skills() {
         ("yt_dlp_downloader.md", YT_DLP_DOWNLOADER_MD),
         // 游戏开发路由（v2.0.0 技能包入口）：79 个技能正文在 skills/gamedev/<id>/SKILL.md
         ("gamedev_router.md", GAMEDEV_ROUTER_MD),
+        // 工程流程路由（技能包入口）：11 个工程纪律技能正文在 skills/eng/<id>/SKILL.md
+        ("eng_router.md", ENG_ROUTER_MD),
         // 短剧/漫剧三功能（散装内置功能技能）
         ("short_drama_script.md", SHORT_DRAMA_SCRIPT_MD),
         ("short_drama_storyboard.md", SHORT_DRAMA_STORYBOARD_MD),
@@ -2983,6 +2993,13 @@ pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> 
     let gd = dir.join("gamedev").join(&name).join("SKILL.md");
     if gd.is_file() {
         return std::fs::read_to_string(&gd)
+            .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
+    }
+    // 工程流程技能包：skills/eng/<id>/SKILL.md（顶层 eng 目录不是技能包，
+    // 所以这 11 个工程纪律技能不进 get_skills() 常驻清单，只在这里按 id 精确读取）
+    let eng = dir.join("eng").join(&name).join("SKILL.md");
+    if eng.is_file() {
+        return std::fs::read_to_string(&eng)
             .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
     }
     // 短剧/漫剧技能包：skills/shortdrama/<id>/SKILL.md（顶层 shortdrama 目录不是技能包，
