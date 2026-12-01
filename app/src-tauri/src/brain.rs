@@ -8041,6 +8041,40 @@ fn is_code_tool(name: &str) -> bool {
 
 /// 工具闭环入口（写码主路径）：auto 模式下按轮询环**逐条试**，不通立刻切下一条，
 /// 全部试完才算「模型都不通」。此前这里只取环里第一条，一条挂了整轮就废。
+/// 单次尝试 + 通道故障自动降级：开发者工具闭环的「单通道」路径（岗位指定模型 / 手动模式 /
+/// auto 无环）共用。 once 只打一条通道、零降级，一旦该通道被限流（429「升级 Agent Plan」）/
+/// 5xx / 连接失败，错误会原文抛进流水线把任务判死。这里补一层：遇到**通道类临时故障**
+/// （is_channel_failure，含 429，但排除「今日额度用完」这类终态）就切 fallback_config
+/// （用户兜底通道，否则内置免费池）重试一次——对齐 chat_with_usage / auto 轮询环的降级口径。
+/// fallback_config 返回 None（本身已在免费池/内置网关，或没有可用兜底）时不重试，如实上抛。
+async fn chat_with_tools_dev_with_fallback<F>(
+    cfg: &BrainConfig,
+    messages: &[serde_json::Value],
+    tools: &[serde_json::Value],
+    max_tokens: u32,
+    mut on_delta: F,
+) -> Result<ToolChatOutcome, AppError>
+where
+    F: FnMut(&str, bool) + Send,
+{
+    match chat_with_tools_dev_once(cfg, messages, tools, max_tokens, &mut on_delta).await {
+        Err(e) if is_channel_failure(&e) => match fallback_config(cfg) {
+            Some(fbc) => {
+                diag(&format!(
+                    "[brain] 工具闭环单通道故障（{}：{}），自动降级到兜底通道 {}/{}",
+                    e.code,
+                    e.message,
+                    fbc.base_url,
+                    fbc.model
+                ));
+                chat_with_tools_dev_once(&fbc, messages, tools, max_tokens, &mut on_delta).await
+            }
+            None => Err(e),
+        },
+        other => other,
+    }
+}
+
 pub async fn chat_with_tools_dev<F>(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
@@ -8052,22 +8086,24 @@ where
     F: FnMut(&str, bool) + Send,
 {
     let base = load_config();
-    // 1) 岗位指定模型：不打轮询，直接打到那条通道
+    // 1) 岗位指定模型：不打轮询，直接打到那条通道；通道故障（限流/5xx）时降级兜底
     if let Some(m) = model_override.map(|m| m.trim()).filter(|m| !m.is_empty()) {
         let mut cfg = base.clone();
         cfg.model = m.to_string();
         cfg.active_provider_id = String::new();
-        return chat_with_tools_dev_once(&cfg, &messages, &tools, max_tokens, on_delta).await;
+        return chat_with_tools_dev_with_fallback(&cfg, &messages, &tools, max_tokens, on_delta)
+            .await;
     }
-    // 2) 手动模式：只打用户选中的那条
+    // 2) 手动模式：只打用户选中的那条；通道故障（限流/5xx）时降级兜底，不裸抛 429
     if base.active_provider_id.trim() != AUTO_PROVIDER_MARKER {
-        return chat_with_tools_dev_once(&base, &messages, &tools, max_tokens, on_delta).await;
+        return chat_with_tools_dev_with_fallback(&base, &messages, &tools, max_tokens, on_delta)
+            .await;
     }
     // 3) 自动模式：轮询环逐条试
     let ring = auto_channel_ring(&base);
     if ring.is_empty() {
         diag("[brain] 工具闭环 auto 无可用通道，落内置免费池");
-        return chat_with_tools_dev_once(
+        return chat_with_tools_dev_with_fallback(
             &free_pool_cfg(&base),
             &messages,
             &tools,
