@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::brain::{chat_with_usage, load_config};
 use crate::commands::debate::{debate_log_append, DebateRecord};
-use crate::kernel::budget::{BudgetLimits, BudgetVerdict, TaskBudget, Usage};
+use crate::kernel::budget::{BudgetLimits, BudgetVerdict, TaskBudget};
 
 /// 圆桌角色（编译失败：PM → Architect → Coder → QA；支付页首代：Architect → Coder → QA → Healer）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
