@@ -1141,7 +1141,7 @@ const toolCards: ToolCard[] = [
   { id: "changes", label: "代码变更", icon: "history", tip: "展开执行日志：每轮写盘前的自动快照可一键回滚" },
   { id: "docs", label: "文档", icon: "book", tip: "HTML 演示：生成可交互的单文件文档 / 看板 / 幻灯片" },
   { id: "terminal", label: "终端", icon: "chip", tip: "进入开发者终端：需求直发 API，代码落盘后本地编译" },
-  { id: "deploy", label: "部署", icon: "rocket", tip: "打开设置 → 打包与发布：应用图标 / 启动屏 / 发布配置" },
+  { id: "deploy", label: "部署", icon: "rocket", tip: "发布到公网：打开花生壳 Drop（注册 / 认领后上传 HTML / zip，生成可分享链接）" },
   { id: "sites", label: "我的站点", icon: "cloud", tip: "网页 AI 站点管理：Auto 路由 / 自定义站点 / 一键添加" },
   { id: "sidechat", label: "侧边对话", icon: "chat", tip: "切回网页对话（内置浏览器，与 AI 网页聊天）" },
   { id: "plugins", label: "插件市场", icon: "puzzle", tip: "技能天梯热榜 + 发现技能 + 已安装插件" },
@@ -1200,8 +1200,14 @@ async function runToolCard(id: string) {
       switchTab("deck");
       return;
     case "deploy":
+      // 静态发布走花生壳 Drop：注册 / 认领后拖 HTML / zip 即生成公网链接，平台不代管账号。
+      try {
+        await api.openUrl("https://drop.ficp.fun/drop/");
+      } catch (e) {
+        toast.push(`打开发布页失败：${errMsg(e)}`);
+      }
       closeModal();
-      void router.push("/settings?tab=ship");
+      toast.push("已打开 Drop 发布页：注册 / 认领后上传 HTML 或 zip 即可生成公网链接");
       return;
     case "sites":
       // 站点管理在控制坞里，跨组件用一次性标志转达；站点属于网页对话，顺带切回聊天模式
