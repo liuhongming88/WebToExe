@@ -2233,7 +2233,7 @@ onBeforeUnmount(() => {
   /* 悬浮气泡形态：与输入框同高、两端全圆，宽度收窄居中对齐，浮在底部而不是通栏色带 */
   width: min(100% - 20px, 720px);
   height: 40px; box-sizing: border-box;
-  margin: 0 auto;
+  margin: 8px auto; /* 上下 8px：和对话区/日志区留行距，不和底部贴死 */
   padding: 0 5px 0 11px;
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   border-radius: 999px;

@@ -142,6 +142,9 @@ const CHAT_CODE_DELIVERABLE =
   /(软件|程序|代码|脚本|界面|窗口|机器人|房间|聊天室|记录|历史|消息|app|应用|功能|模块|系统|工具|平台|网站|页面|网页|游戏|组件|插件|前端|后端|数据库|api|ui|demo)/i;
 /** 否定闲聊（不想聊 / 别聊 / 没聊 / 不聊了）→ 不是闲聊祈使 */
 const CHAT_NEGATED = /(不想|不想|别|没|不用|先不|暂时不)[^，。]{0,4}(聊|说)/;
+/** 调侃/自嘲（你傻吗 / 还犯傻吗 / 傻不傻…）：用户在调侃 AI，不是真问题，进 question 会卡工具循环 */
+const CHAT_TEASE =
+  /(你.{0,4}(傻|笨|蠢|呆|犯傻|犯笨|犯蠢)|还.{0,4}(犯傻|犯笨|犯蠢|傻|笨|蠢)|(傻|笨|蠢|呆)不(傻|笨|蠢|呆)|是不是(傻|笨|蠢|呆)|犯傻|犯笨|犯蠢|智障|脑子进水|秀逗)/;
 const CHAT_LONG_THRESHOLD = 400; // 去空白后 > 400 字 → 长文讨论
 const HAS_CODE_BLOCK = /```/;
 
@@ -359,6 +362,25 @@ export function classifyIntentRules(text: string): IntentClassifyResult {
         exclusions,
       };
     }
+  }
+
+  // ①.4 调侃/自嘲（你傻吗 / 还犯傻吗 / 傻不傻…）：用户在调侃 AI，不是真问题。
+  //     这类疑问句有"吗"，会被 QUESTION_MARKERS 排除出闲聊分支，但它们不是真问题，
+  //     进 question 分支会卡工具循环（实测：用户说「还犯傻吗」AI 死劲思考不回复）。
+  //     这里提前拦成纯对话，同时守住边界：含代码交付物或创建动词的不拦。
+  if (
+    CHAT_TEASE.test(t) &&
+    !CHAT_CODE_DELIVERABLE.test(t) &&
+    !CREATE_VERBS.test(t)
+  ) {
+    signals.push("调侃/自嘲");
+    return {
+      action: "chat",
+      confidence: 90,
+      signals,
+      needsClarify: false,
+      exclusions,
+    };
   }
 
   // ①.5 明确闲聊祈使（聊天 / 闲聊 / 唠嗑 / 陪我聊…）：用户想对话，不是要开发聊天软件。
