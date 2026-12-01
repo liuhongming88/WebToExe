@@ -11,6 +11,7 @@ import { diffSummary, usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
 import { useProblemsStore, type ProblemItem } from "../../stores/problems";
 import { useEditorTabsStore, type EditorTab } from "../../stores/editorTabs";
+import { useCommandPaletteStore } from "../../stores/commandPalette";
 import DiffReviewModal from "./DiffReviewModal.vue";
 
 interface FileNode {
@@ -37,6 +38,7 @@ const log = useLogStore();
 const build = useBuildStore();
 const problems = useProblemsStore();
 const tabsStore = useEditorTabsStore();
+const cp = useCommandPaletteStore();
 
 const tab = ref<"files" | "changes" | "problems">("files");
 const filter = ref("");
@@ -192,6 +194,7 @@ async function openFile(path: string) {
       return;
     }
     tabsStore.open(path, f.code, f.bytes);
+    cp.recordRecent(project.root, path);
     layout.showCode = true;
     preview.setActive(f.code, path, `文件 · ${path.split("/").pop() ?? path}`);
   } catch (e) {
@@ -294,6 +297,11 @@ async function removePath(node: FileNode) {
 }
 
 // ---------- 右键菜单 / 拖拽 / 键盘导航 ----------
+/** 命令面板「新建文件」事件 */
+function onExternalNewFile() {
+  void newFile("");
+}
+
 function parentOf(p: string): string {
   const i = p.lastIndexOf("/");
   return i < 0 ? "" : p.slice(0, i);
@@ -651,9 +659,11 @@ onMounted(() => {
   }
   void refreshFiles();
   watchTimer = setInterval(() => void tickWatch(), 4000);
+  window.addEventListener("wte:new-file", onExternalNewFile);
 });
 onUnmounted(() => {
   closeMenus();
+  window.removeEventListener("wte:new-file", onExternalNewFile);
   if (watchTimer !== null) clearInterval(watchTimer);
   watchTimer = null;
 });

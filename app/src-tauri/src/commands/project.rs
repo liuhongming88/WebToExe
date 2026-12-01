@@ -1475,16 +1475,47 @@ pub async fn grep_project(
     root: String,
     query: String,
     max_results: Option<usize>,
+    case_sensitive: Option<bool>,
+    whole_word: Option<bool>,
+    regex: Option<bool>,
 ) -> Result<GrepResult, AppError> {
     let root_path = security::validate_project_root(&root)?;
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
+    let raw = query.trim();
+    if raw.is_empty() {
         return Ok(GrepResult {
             hits: Vec::new(),
             files_scanned: 0,
             truncated: false,
         });
     }
+    let case_sensitive = case_sensitive.unwrap_or(false);
+    let whole_word = whole_word.unwrap_or(false);
+    // 正则模式：编译失败直接返回结构化错误，前端提示用户改表达式
+    let re: Option<regex::Regex> = if regex.unwrap_or(false) {
+        let pattern = if whole_word { format!(r"\b(?:{})\b", raw) } else { raw.to_string() };
+        Some(
+            regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|e| {
+                    AppError::new("GREP_REGEX_INVALID", "正则表达式无效").with_detail(e.to_string())
+                })?,
+        )
+    } else {
+        None
+    };
+    let needle = if case_sensitive { raw.to_string() } else { raw.to_lowercase() };
+    let matched = |line: &str| -> bool {
+        if let Some(r) = &re {
+            r.is_match(line)
+        } else if whole_word {
+            contains_whole_word(line, &needle, case_sensitive)
+        } else if case_sensitive {
+            line.contains(&needle)
+        } else {
+            line.to_lowercase().contains(&needle)
+        }
+    };
     let limit = max_results.unwrap_or(200).clamp(1, 500);
     let mut hits: Vec<GrepHit> = Vec::new();
     let mut files_scanned = 0usize;
@@ -1530,7 +1561,7 @@ pub async fn grep_project(
         };
         files_scanned += 1;
         for (i, line) in code.lines().enumerate() {
-            if !line.to_lowercase().contains(&needle) {
+            if !matched(line) {
                 continue;
             }
             hits.push(GrepHit {
@@ -1553,6 +1584,34 @@ pub async fn grep_project(
         files_scanned,
         truncated,
     })
+}
+
+/// 全词匹配：needle 两侧不能是 ASCII 字母/数字/下划线
+fn contains_whole_word(line: &str, needle: &str, case_sensitive: bool) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let hay = if case_sensitive { line.to_string() } else { line.to_lowercase() };
+    let bytes = hay.as_bytes();
+    let mut start = 0usize;
+    while start <= hay.len() {
+        let Some(pos) = hay[start..].find(needle) else { break };
+        let i = start + pos;
+        let j = i + needle.len();
+        let before_ok = i == 0 || !is_word_byte(bytes[i - 1]);
+        let after_ok = j >= hay.len() || !is_word_byte(bytes[j]);
+        if before_ok && after_ok {
+            return true;
+        }
+        // 前进一个字符，避免死循环且保持 UTF-8 边界
+        let step = hay[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        start = i + step;
+    }
+    false
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 // ---------- MinGW 宽字符本地兜底 ----------

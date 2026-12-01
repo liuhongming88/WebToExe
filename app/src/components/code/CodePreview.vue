@@ -735,6 +735,15 @@ function closeActiveTab() {
   preview.activePath = next;
 }
 
+/** 命令面板「保存当前文件」事件 */
+function onExternalSave() {
+  void saveCurrentFile();
+}
+/** 命令面板「关闭当前标签」事件 */
+function onExternalClose() {
+  closeActiveTab();
+}
+
 /** 全局快捷键：Ctrl+S 保存当前文件 / Ctrl+W 关闭标签 / Ctrl+Tab 切换标签 */
 function onGlobalKey(e: KeyboardEvent) {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -764,6 +773,8 @@ function onGlobalKey(e: KeyboardEvent) {
 onMounted(() => {
   document.addEventListener("mousedown", onDocPointer);
   window.addEventListener("keydown", onGlobalKey, true);
+  window.addEventListener("wte:save-file", onExternalSave);
+  window.addEventListener("wte:close-tab", onExternalClose);
   void (async () => {
     if (!editorEl.value) return;
     const m = await loadMonaco();
@@ -810,6 +821,8 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("mousedown", onDocPointer);
   window.removeEventListener("keydown", onGlobalKey, true);
+  window.removeEventListener("wte:save-file", onExternalSave);
+  window.removeEventListener("wte:close-tab", onExternalClose);
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   editor?.dispose();
   editor = null;

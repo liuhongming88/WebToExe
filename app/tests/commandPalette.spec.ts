@@ -1,7 +1,7 @@
 // P0-3 命令面板：模糊匹配与开关状态。
 import { describe, it, expect, beforeEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { fuzzyScore, useCommandPaletteStore } from "../src/stores/commandPalette";
+import { fuzzyHighlight, fuzzyScore, searchHighlight, useCommandPaletteStore } from "../src/stores/commandPalette";
 
 describe("commandPalette · P0-3 命令面板", () => {
   beforeEach(() => setActivePinia(createPinia()));
@@ -24,5 +24,28 @@ describe("commandPalette · P0-3 命令面板", () => {
     expect(s.mode).toBe("commands");
     s.hide();
     expect(s.open).toBe(false);
+  });
+
+  it("fuzzyHighlight：路径命中片段可高亮且字符不丢失", () => {
+    const segs = fuzzyHighlight("src/main.cpp", "smc");
+    expect(segs.map((x) => x.text).join("")).toBe("src/main.cpp");
+    expect(segs.filter((x) => x.hit).map((x) => x.text).join("")).toBe("smc");
+    const segs2 = fuzzyHighlight("src/main.cpp", "main");
+    expect(segs2.filter((x) => x.hit).map((x) => x.text).join("")).toBe("main");
+    expect(fuzzyHighlight("a.cpp", "")[0]).toEqual({ text: "a.cpp", hit: false });
+  });
+
+  it("searchHighlight：普通子串 / 区分大小写 / 正则", () => {
+    const plain = searchHighlight("Foo foo", "foo");
+    expect(plain.filter((x) => x.hit).map((x) => x.text)).toEqual(["Foo", "foo"]);
+
+    const cs = searchHighlight("Foo foo", "foo", { caseSensitive: true });
+    expect(cs.filter((x) => x.hit).map((x) => x.text)).toEqual(["foo"]);
+
+    const re = searchHighlight("a1 b22 c333", "\\d+", { regex: true });
+    expect(re.filter((x) => x.hit).map((x) => x.text)).toEqual(["1", "22", "333"]);
+
+    // 非法正则不抛错，返回整行不高亮
+    expect(searchHighlight("abc", "(", { regex: true })).toEqual([{ text: "abc", hit: false }]);
   });
 });

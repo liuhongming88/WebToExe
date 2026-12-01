@@ -82,8 +82,20 @@ export const projectApi = {
   renameProjectPath: (root: string, from: string, to: string) =>
     invoke<PathOpResult>("rename_project_path", { root, from, to }),
 /** 命令面板全局搜索：大小写不敏感地扫全项目源码，返回命中行 */
-  grepProject: (root: string, query: string, maxResults?: number) =>
-    invoke<GrepResult>("grep_project", { root, query, maxResults: maxResults ?? null }),
+  grepProject: (
+    root: string,
+    query: string,
+    maxResults?: number,
+    opts?: { caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean },
+  ) =>
+    invoke<GrepResult>("grep_project", {
+      root,
+      query,
+      maxResults: maxResults ?? null,
+      caseSensitive: opts?.caseSensitive ?? false,
+      wholeWord: opts?.wholeWord ?? false,
+      regex: opts?.regex ?? false,
+    }),
 /** 副大脑 RAG 选文件：按「目录树+签名」挑出相关文件，失败返回空列表走启发式 */
   selectProjectFiles: (requirement: string, tree: string, candidates: string[]) =>
     invoke<SelectFilesResult>("select_project_files", { requirement, tree, candidates }),
