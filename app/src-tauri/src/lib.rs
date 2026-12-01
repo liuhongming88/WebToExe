@@ -276,6 +276,40 @@ pub fn app_handle() -> Option<tauri::AppHandle> {
     GLOBAL_HANDLE.get().cloned()
 }
 
+/// 启动期长生命周期后台任务的句柄表：退出时统一 abort，避免进程退出后仍有任务
+/// 占着网关端口 / 视频接口端口 / 网络连接（P3 退出协调）。
+/// 只登记跨整个会话的任务（网关、视频接口、运行时自检、联邦自愈）；
+/// 1~3 秒的窗口兜底线程是短命任务，退出时自然结束，不在此表。
+static BOOT_TASKS: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// 启动一个后台任务并登记句柄（替代裸 spawn，保证退出时能 abort）。
+fn spawn_boot_task<F>(task: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let handle = tauri::async_runtime::spawn(task);
+    if let Ok(mut tasks) = BOOT_TASKS.lock() {
+        tasks.push(handle);
+    }
+}
+
+/// 退出协调：中止全部启动期后台任务（事件循环结束后调用）。
+fn shutdown_boot_tasks() {
+    match BOOT_TASKS.lock() {
+        Ok(mut tasks) => {
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
+        Err(e) => {
+            // 中毒也应尽量 abort：拿回内部数据后照常清理
+            for handle in e.into_inner().drain(..) {
+                handle.abort();
+            }
+        }
+    }
+}
+
 pub fn run() {
     // 启动耗时基准：后续 page-load / window-show 打点都以这一刻为 0ms
     mark_boot_start();
@@ -288,10 +322,38 @@ pub fn run() {
     // 模块级 OnceLock（bridge impl 在文件底部 run() 作用域外也能访问）
     let _ = &GLOBAL_HANDLE; // 避免未使用告警（setup 里 set，文件底部 get）
 
-    let manifest = Manifest::builtin().expect("内置工具链清单缺失或无效");
-    let adapters = web_sites::Adapters::builtin().expect("内置网页适配器配置缺失或无效");
+    // 内置清单损坏不应在 release（windows_subsystem 无控制台）下 panic 静默闪退：
+    // 打日志后以「空清单」降级启动，其余功能照常（工具链自动安装 / 网页适配器相应不可用）。
+    let manifest = Manifest::builtin().unwrap_or_else(|e| {
+        eprintln!(
+            "[WebToExeLhm] 内置工具链清单无效（{e}{}），以空清单降级启动",
+            e.detail
+                .as_deref()
+                .map(|d| format!("：{d}"))
+                .unwrap_or_default()
+        );
+        Manifest {
+            schema_version: 1,
+            updated_at: String::new(),
+            toolchains: HashMap::new(),
+        }
+    });
+    let adapters = web_sites::Adapters::builtin().unwrap_or_else(|e| {
+        eprintln!(
+            "[WebToExeLhm] 内置网页适配器配置无效（{e}{}），以空适配器降级启动",
+            e.detail
+                .as_deref()
+                .map(|d| format!("：{d}"))
+                .unwrap_or_default()
+        );
+        web_sites::Adapters {
+            schema_version: 1,
+            default_site: String::new(),
+            sites: Vec::new(),
+        }
+    });
 
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
@@ -773,7 +835,7 @@ pub fn run() {
             commands::tray_idle::load_queue(app.handle());
             // 延迟 1.5s 让网关先起 → 再装主脑桥（避免 WS 路由就绪时桥尚未安装）
             let app_h = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
+            spawn_boot_task(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                 let bridge = Arc::new(RealOrchestratorBridge { handle: app_h });
                 gateway::ws::install_orchestrator_bridge(bridge);
@@ -788,7 +850,7 @@ pub fn run() {
             // 其余缺项交给前端「环境体检」面板一键修复。全程后台，不阻塞启动。
             {
                 let _app = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
+                spawn_boot_task(async move {
                     let state = _app.state::<crate::AppState>();
                     match commands::toolchain::startup_auto_ensure(_app.clone(), state).await {
                         Ok(items) => {
@@ -827,7 +889,7 @@ pub fn run() {
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(gateway::DEFAULT_PORT);
-                tauri::async_runtime::spawn(async move {
+                spawn_boot_task(async move {
                     match gateway::start_server(port, gateway::MAX_PORT).await {
                         Ok(p) => println!("[gateway] 内嵌网关就绪：http://127.0.0.1:{p}/v1"),
                         Err(e) => eprintln!("[gateway] 内嵌网关启动失败：{e}"),
@@ -838,7 +900,7 @@ pub fn run() {
                 // V9.0 免费算力巡航引擎：后台拉起 6h 全网雷达 + 3min 冷却节点复探
                 gateway::cruise::spawn_cruise();
                 // 视频生成终端对外接口（8792~8796，token 落盘）：给文影工坊这类外部客户端用
-                tauri::async_runtime::spawn(async move {
+                spawn_boot_task(async move {
                     match gateway::video_api::start().await {
                         Ok(info) => println!("[video-api] 就绪：{}", info.url),
                         Err(e) => eprintln!("[video-api] 启动失败：{e}"),
@@ -851,7 +913,7 @@ pub fn run() {
             // 一律静默跳过——自愈是锦上添花，绝不影响主流程，也绝不应用未验签内容。
             {
                 let _app = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
+                spawn_boot_task(async move {
                     let client = reqwest::Client::builder()
                         .user_agent(concat!("WebToExeLhm/", env!("CARGO_PKG_VERSION")))
                         .timeout(std::time::Duration::from_secs(12))
@@ -1137,11 +1199,17 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running WebToExeLhm");
+        .run(tauri::generate_context!());
+
+    // 事件循环已结束（托盘「退出」→ app.exit）：先中止启动期后台任务，
+    // 让网关 / 视频接口释放端口，再做插件进程池清理，避免退出瞬间仍有任务在写盘。
+    // 清理放在 expect 之前，保证启动失败时也不留孤儿进程。
+    shutdown_boot_tasks();
 
     // V6.3 插件进程池清理：应用退出前 kill 全部常驻插件进程，避免孤儿进程残留。
     crate::plugin_runtime::kill_all_pooled_processes();
+
+    run_result.expect("error while running WebToExeLhm");
 }
 
 #[cfg(test)]
