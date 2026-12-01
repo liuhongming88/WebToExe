@@ -132,6 +132,16 @@ const WRITING_ONLY =
   /(自我介绍|个人简介|简历|求职信|作文|诗歌|故事|文案|朋友圈|邮件|周报|工作总结|起名|名字|祝福|标语|口号|广告词|发言稿|演讲稿)/;
 const GREETING =
   /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|辛苦了|早上好|晚上好|你是谁|你能做什么|请问)/i;
+// 明确的「闲聊祈使」意图词：用户想对话/倾诉/打发时间，不是要开发聊天软件。
+// 「聊天」这类裸动词没有寒暄/疑问/咨询信号，此前落到兜底 chat(55)，
+// 被 isPureChatTurn（要求 ≥70）当成「省略动词的开发请求」放进了写码流水线。
+const CHAT_HANGOUT =
+  /(聊天|闲聊|唠嗑|唠会|扯会|说说话|聊会儿|聊会天|陪我聊|陪我唠|陪我说话|和.{0,4}聊|跟.{0,4}聊|想聊|来聊)/;
+/** 闲聊祈使的「代码交付物」排除：命中这些说明是真开发需求（聊天软件/机器人/界面…），照常出码 */
+const CHAT_CODE_DELIVERABLE =
+  /(软件|程序|代码|脚本|界面|窗口|机器人|房间|聊天室|记录|历史|消息|app|应用|功能|模块|系统|工具|平台|网站|页面|网页|游戏|组件|插件|前端|后端|数据库|api|ui|demo)/i;
+/** 否定闲聊（不想聊 / 别聊 / 没聊 / 不聊了）→ 不是闲聊祈使 */
+const CHAT_NEGATED = /(不想|不想|别|没|不用|先不|暂时不)[^，。]{0,4}(聊|说)/;
 const CHAT_LONG_THRESHOLD = 400; // 去空白后 > 400 字 → 长文讨论
 const HAS_CODE_BLOCK = /```/;
 
@@ -349,6 +359,30 @@ export function classifyIntentRules(text: string): IntentClassifyResult {
         exclusions,
       };
     }
+  }
+
+  // ①.5 明确闲聊祈使（聊天 / 闲聊 / 唠嗑 / 陪我聊…）：用户想对话，不是要开发聊天软件。
+  //     「聊天」这类裸动词没有寒暄/疑问/咨询信号，此前落到兜底 chat(55)，被 isPureChatTurn
+  //     （要求 ≥70）当成「省略动词的开发请求」放进了写码流水线（实测：用户说「聊天」网页
+  //     AI 却开始写代码）。这里给足置信度拦成纯对话；同时守住边界，不误伤真开发需求：
+  //     - 含代码交付物（聊天软件/机器人/界面…）→ 照常往下走 create；
+  //     - 是疑问句（吗/怎么/怎么导出…）→ 交给 question/lookup 分支；
+  //     - 带创建动词（写/做/开发…）或否定（不想聊）→ 交给后续分支判断。
+  if (
+    CHAT_HANGOUT.test(t) &&
+    !CHAT_CODE_DELIVERABLE.test(t) &&
+    !QUESTION_MARKERS.test(t) &&
+    !CREATE_VERBS.test(t) &&
+    !CHAT_NEGATED.test(t)
+  ) {
+    signals.push("闲聊祈使");
+    return {
+      action: "chat",
+      confidence: 92,
+      signals,
+      needsClarify: false,
+      exclusions,
+    };
   }
 
   // ② 纯写作类
