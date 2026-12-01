@@ -1,5 +1,6 @@
 // 代码预览 store：中栏展示最新抓取到（或写入）的代码，并保留最近几轮版本供对比回看。
 import { defineStore } from "pinia";
+import { api } from "../api/invoke";
 
 export interface CodeVersion {
   /** 展示标签，如「第 2 轮」「手动抓取」 */
@@ -43,6 +44,10 @@ export const usePreviewStore = defineStore("preview", {
     /** 最近一次「文件已更新」时间戳与来源路径（CodePreview 右侧绿点提示，3 秒后自隐） */
     fileUpdatedAt: null as number | null,
     fileUpdatedPath: '',
+    /** 当前编辑器打开的项目文件相对路径（文件树/问题面板跳转用；空 = AI 生成预览，无磁盘文件） */
+    activePath: "",
+    /** 待跳转定位：seq 递增驱动 CodePreview 定位到指定行列 */
+    jump: null as { path: string; line: number; column: number; seq: number } | null,
   }),
   actions: {
     /** 多步状态机隔离（体验黑洞#3）：新需求开始时清空预览/版本/Diff 高亮，
@@ -54,10 +59,14 @@ export const usePreviewStore = defineStore("preview", {
       this.patch = null;
       this.fileUpdatedAt = null;
       this.fileUpdatedPath = "";
+      this.activePath = "";
+      this.jump = null;
     },
     set(code: string, label?: string) {
       if (!code) return;
       this.patch = null;
+      // AI 整份写入 / 预览切换后不再对应某个磁盘文件；文件树打开会用 setActive 重新标定
+      this.activePath = "";
       const last = this.versions[this.versions.length - 1];
       if (last && last.code === code) {
         this.code = code;
@@ -79,6 +88,47 @@ export const usePreviewStore = defineStore("preview", {
     markFileUpdated(path: string) {
       this.fileUpdatedPath = path;
       this.fileUpdatedAt = Date.now();
+    },
+    /** 打开磁盘文件到编辑器（文件树 / 问题面板共用）并标定当前文件路径 */
+    setActive(code: string, path: string, label?: string) {
+      this.set(code, label);
+      this.activePath = path;
+    },
+    /**
+     * 读取项目文件并打开到编辑器。编译器回传的路径可能只带文件名或大小写不一致，
+     * 直读失败时按「路径后缀 / 文件名」在项目清单里兜底匹配。
+     */
+    async openFile(root: string, path: string, label?: string): Promise<boolean> {
+      if (!root) return false;
+      let target = String(path || "").replace(/\\/g, "/").replace(/^\.?\//, "");
+      if (!target) return false;
+      let f = (await api.readProjectFiles(root, [target])).files.find((x) => x.path === target);
+      if (!f) {
+        const base = (target.split("/").pop() || target).toLowerCase();
+        const list = await api.listProjectFiles(root);
+        const hit =
+          list.find((x) => x.path === target) ??
+          list.find((x) => x.path.toLowerCase().endsWith(`/${base}`)) ??
+          list.find((x) => x.path.toLowerCase() === base);
+        if (!hit) return false;
+        target = hit.path;
+        f = (await api.readProjectFiles(root, [target])).files.find((x) => x.path === target);
+      }
+      if (!f) return false;
+      this.setActive(f.code, target, label ?? `文件 · ${target.split("/").pop() ?? target}`);
+      return true;
+    },
+    /** 打开文件并请求编辑器定位到指定行列（问题面板点击） */
+    async jumpTo(root: string, path: string, line: number, column = 1): Promise<boolean> {
+      if (!(await this.openFile(root, path))) return false;
+      // 用 openFile 归一化后的真实路径（编译器可能只给文件名，实际落到了 src/ 下）
+      this.jump = {
+        path: this.activePath || path,
+        line: Math.max(1, line || 1),
+        column: Math.max(1, column || 1),
+        seq: (this.jump?.seq ?? 0) + 1,
+      };
+      return true;
     },
     /** Diff 补丁应用成功：展示打补丁后的完整源码，并记下绿色高亮行 */
     setPatched(code: string, label: string | undefined, patch: PatchHighlight) {

@@ -31,6 +31,7 @@ import { useAgentStore } from "./agent";
 import { useKidmodeStore } from "./kidmode";
 import { useDevmodeStore } from "./devmode";
 import { useFederationStore } from "./federation";
+import { useProblemsStore } from "./problems";
 import { MOBILE_INTENT_RE } from "./requirement";
 import { decidePipeline } from "../utils/deliverySpec";
 
@@ -407,6 +408,17 @@ export const useBuildStore = defineStore("build", {
           tabByBuildId.delete(d.buildId);
           tab.buildId = null;
           yieldOffsets.delete(d.buildId);
+          // P0-2 诊断面板：失败 → 解析 stderr 进问题列表；成功/取消/无源码 → 清空本项目问题
+          const problems = useProblemsStore();
+          if (d.ok || d.code === "BUILD_CANCELED" || isNoSourceBuild(d)) {
+            problems.clear(tab.lastRoot);
+          } else {
+            const stderrText = tab.logs
+              .filter((l) => l.stream === "stderr")
+              .map((l) => l.line)
+              .join("\n");
+            problems.setFromText(tab.lastRoot, [d.error, stderrText].filter(Boolean).join("\n"));
+          }
           // @Evo 自省：构建成功 → 分析本次交互提炼偏好
           if (d.ok) onEvoBuildDone();
           // 联邦自进化 P1：真失败（非取消/非空目录）采集一条脱敏报告到本地 pending。

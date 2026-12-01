@@ -11,6 +11,7 @@ import { useAgentStore } from "./agent";
 import { useBuildStore } from "./build";
 import { useLogStore } from "./log";
 import { usePreviewStore } from "./preview";
+import { useProblemsStore } from "./problems";
 import { useProjectStore } from "./project";
 import { useSkillsStore } from "./skills";
 
@@ -161,6 +162,8 @@ export const useIngestStore = defineStore("ingest", {
                     : [`${f.file}: error: 语法检查未通过（无详细 stderr）`],
                 )
                 .join("\n");
+              // P0-2 诊断面板：语法预检失败也同步进问题列表（可点击定位）
+              useProblemsStore().setFromText(root, rawError);
               const diagnosis = await diagnoseFailure({
                 errorText: rawError,
                 ctx: { root, language: "cpp" },

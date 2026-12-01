@@ -9,6 +9,7 @@ import { useLayoutStore } from "../../stores/layout";
 import { useLogStore } from "../../stores/log";
 import { diffSummary, usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
+import { useProblemsStore, type ProblemItem } from "../../stores/problems";
 import DiffReviewModal from "./DiffReviewModal.vue";
 
 interface FileNode {
@@ -37,8 +38,9 @@ const project = useProjectStore();
 const preview = usePreviewStore();
 const log = useLogStore();
 const build = useBuildStore();
+const problems = useProblemsStore();
 
-const tab = ref<"files" | "changes">("files");
+const tab = ref<"files" | "changes" | "problems">("files");
 const filter = ref("");
 const loading = ref(false);
 const opening = ref("");
@@ -150,7 +152,21 @@ function toggleDir(node: FileNode) {
 function activate(t: OpenTab) {
   activePath.value = t.path;
   layout.showCode = true;
-  preview.set(t.code, `文件 · ${t.path.split("/").pop() ?? t.path}`);
+  preview.setActive(t.code, t.path, `文件 · ${t.path.split("/").pop() ?? t.path}`);
+}
+
+/** 问题面板点击：打开对应文件并定位到报错行列 */
+async function gotoProblem(p: ProblemItem) {
+  if (!project.root || !p.file) return;
+  const ok = await preview.jumpTo(project.root, p.file, p.line, p.column || 1);
+  if (!ok) log.push("SYS", `无法定位问题文件：${p.file}`, "warn");
+}
+
+/** 问题图标：fatal/error ⛔，warning ⚠，note ℹ */
+function problemIcon(s: string): string {
+  if (s === "warning") return "⚠";
+  if (s === "note") return "ℹ";
+  return "⛔";
 }
 
 /** 点击文件：已开标签直接切换，否则读源码后新开标签 */
@@ -313,6 +329,7 @@ watch(
     activePath.value = "";
     round.value = null;
     diffPath.value = null;
+    problems.clear();
     void refreshFiles();
     if (tab.value === "changes") void loadSnapshots();
   },
@@ -326,8 +343,16 @@ watch(
     if (tab.value === "changes") void loadSnapshots();
   },
 );
+// 新诊断到达：自动切到「问题」页，避免报错藏在页签后面
+watch(
+  () => problems.updatedAt,
+  () => {
+    if (problems.errorCount > 0) tab.value = "problems";
+  },
+);
 
 onMounted(() => {
+  if (problems.errorCount > 0) tab.value = "problems";
   void refreshFiles();
 });
 </script>
@@ -350,6 +375,19 @@ onMounted(() => {
         @click="tab = 'changes'"
       >
         🔀 变更
+      </button>
+      <button
+        class="fp-tab"
+        :class="{ active: tab === 'problems' }"
+        title="编译诊断：点击定位到报错文件行"
+        @click="tab = 'problems'"
+      >
+        ⛔ 问题
+        <span
+          v-if="problems.items.length"
+          class="fp-badge"
+          :class="{ err: problems.errorCount > 0 }"
+        >{{ problems.items.length }}</span>
       </button>
       <button class="fp-close" title="收起项目文件侧栏" @click="layout.showFiles = false">✕</button>
     </div>
@@ -406,7 +444,7 @@ onMounted(() => {
     </template>
 
     <!-- 变更 / Diff 审阅 -->
-    <template v-else>
+    <template v-else-if="tab === 'changes'">
       <div class="fp-tools">
         <select
           v-if="snapshots.length"
@@ -451,6 +489,46 @@ onMounted(() => {
           <span class="fp-stat">
             <span class="add">+{{ c.added }}</span>
             <span class="del">-{{ c.removed }}</span>
+          </span>
+        </div>
+      </div>
+    </template>
+
+    <!-- 诊断 / 问题：编译失败后解析出的报错，点击定位 -->
+    <template v-else>
+      <div class="fp-tools">
+        <span class="fp-count">
+          {{ problems.errorCount }} 错误 · {{ problems.warningCount }} 警告
+        </span>
+        <button
+          class="fp-icon"
+          title="清空问题列表"
+          :disabled="!problems.items.length"
+          @click="problems.clear()"
+        >🧹</button>
+      </div>
+      <div class="fp-tree">
+        <div v-if="!problems.items.length" class="fp-empty">
+          暂无问题。编译失败时会自动解析报错并定位到具体文件行。
+        </div>
+        <div
+          v-for="(p, i) in problems.items"
+          :key="`${p.file}:${p.line}:${p.column}:${i}`"
+          class="fp-problem"
+          :class="{
+            clickable: !!p.file,
+            err: p.severity === 'error' || p.severity === 'fatal',
+            warn: p.severity === 'warning',
+          }"
+          :title="p.message"
+          @click="gotoProblem(p)"
+        >
+          <span class="fpp-icon">{{ problemIcon(p.severity) }}</span>
+          <span class="fpp-body">
+            <span class="fpp-msg">{{ p.message }}</span>
+            <span class="fpp-loc">
+              {{ p.file ? `${p.file}:${p.line}` : "构建输出" }}{{ p.code ? ` · ${p.code}` : "" }}
+            </span>
           </span>
         </div>
       </div>
@@ -654,4 +732,46 @@ onMounted(() => {
 }
 .fp-rollback:hover:not(:disabled) { border-color: var(--c-alert); color: var(--c-alert); }
 .fp-rollback:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 问题页签计数徽标 */
+.fp-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--t2);
+  background: var(--ink-1);
+  border: 1px solid var(--line);
+}
+.fp-badge.err { color: #fff; background: var(--c-alert); border-color: var(--c-alert); }
+.fp-tools .fp-count { margin-right: auto; }
+/* 诊断条目 */
+.fp-problem {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border-left: 2px solid transparent;
+  cursor: default;
+}
+.fp-problem.clickable { cursor: pointer; }
+.fp-problem.clickable:hover { background: var(--ink-1); }
+.fp-problem.err { border-left-color: var(--c-alert); }
+.fp-problem.warn { border-left-color: #d29922; }
+.fpp-icon { flex-shrink: 0; font-size: 11px; line-height: 16px; }
+.fpp-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fpp-msg {
+  color: var(--t1);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.fpp-loc {
+  color: var(--t2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>

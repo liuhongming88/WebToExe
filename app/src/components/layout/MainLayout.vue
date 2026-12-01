@@ -49,6 +49,7 @@ import { voice } from "../../utils/voiceKernel";
 import { useWebchatStore } from "../../stores/webchat";
 import { useAssistantPhaseStore } from "../../stores/assistantPhase";
 import { usePreviewStore } from "../../stores/preview";
+import { useProblemsStore } from "../../stores/problems";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
@@ -74,6 +75,7 @@ const chat = useChatStore();
 const requirement = useRequirementStore();
 const project = useProjectStore();
 const preview = usePreviewStore();
+const problems = useProblemsStore();
 const logs = useLogStore();
 const build = useBuildStore();
 const taskStore = useTaskStore();
@@ -1602,6 +1604,12 @@ onBeforeUnmount(() => {
               <path d="M3 11h18" />
             </svg>
             <span class="txt">项目文件</span>
+            <span
+              v-if="problems.items.length"
+              class="rail-badge"
+              :class="{ err: problems.errorCount > 0 }"
+              :title="`${problems.errorCount} 个错误 · ${problems.warningCount} 个警告`"
+            >{{ problems.items.length }}</span>
           </button>
           <button
             class="rail-btn"
@@ -2101,6 +2109,13 @@ onBeforeUnmount(() => {
   border-radius: 2px; background: var(--c-glow); box-shadow: var(--glow-md);
 }
 .rail-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 「项目文件」按钮上的问题计数徽标：有错误时红底，提醒用户去问题面板定位 */
+.rail-badge {
+  margin-left: auto; padding: 0 6px; border-radius: 8px;
+  font-family: var(--font-mono); font-size: 10px; line-height: 15px;
+  color: var(--t2); background: var(--ink-1); border: 1px solid var(--line);
+}
+.rail-badge.err { color: #fff; background: var(--c-alert); border-color: var(--c-alert); }
 /* 扩展中心 Popover 锚点：按钮的 relative 父级，气泡从按钮上方展开 */
 .ext-anchor { position: relative; width: 100%; }
 /* 分隔线：素材 / 视图开关 / 能力 / 底部工具组 */

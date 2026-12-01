@@ -15,6 +15,7 @@ import { useOrchestratorStore } from "../../stores/orchestrator";
 import ClipboardCodePrompt from "../common/ClipboardCodePrompt.vue";
 import KebabMenu from "./KebabMenu.vue";
 import { usePreviewStore } from "../../stores/preview";
+import { useProblemsStore } from "../../stores/problems";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
@@ -41,6 +42,7 @@ function loadMonaco(): Promise<typeof Monaco> {
 }
 
 const preview = usePreviewStore();
+const problems = useProblemsStore();
 const project = useProjectStore();
 const orchestrator = useOrchestratorStore();
 const build = useBuildStore();
@@ -191,6 +193,7 @@ watch(showFull, () => {
   if (!editor) return;
   editor.setValue(resolveEditorValue());
   syncDecorations();
+  syncProblemMarkers();
   editor.updateOptions({
     readOnly: editorReadOnly.value,
     wordWrap: isLargeFile.value ? "off" : "on",
@@ -206,6 +209,14 @@ watch(isLargeFile, () => {
 });
 
 function monacoLanguage(): string {
+  // 文件树打开的具体文件优先按扩展名判定，避免 .py 被当成 C++ 高亮
+  const p = preview.activePath.toLowerCase();
+  if (p) {
+    if (/\.(c|cpp|cc|cxx|h|hpp|hh|hxx)$/.test(p)) return "cpp";
+    if (/\.(py|pyw)$/.test(p)) return "python";
+    if (/\.html?$/.test(p)) return "html";
+    return "plaintext";
+  }
   if (skills.language === "python") return "python";
   if (skills.language === "html") return "html";
   return "cpp";
@@ -231,6 +242,54 @@ function syncDecorations() {
     }
   }
   decorations.set(ranges);
+}
+
+/** 路径比较：忽略大小写与分隔符 */
+function samePath(a: string, b: string): boolean {
+  return a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+}
+
+/** P0-2：把当前文件的问题写成 Monaco 标记（红波浪线 / 行号旁图标） */
+function syncProblemMarkers() {
+  const m = monaco;
+  if (!editor || !m) return;
+  const model = editor.getModel();
+  if (!model) return;
+  const path = preview.activePath;
+  const list = path ? problems.items.filter((p) => p.line > 0 && samePath(p.file, path)) : [];
+  const markers: Monaco.editor.IMarkerData[] = list.map((p) => {
+    const col = Math.max(1, p.column || 1);
+    return {
+      severity:
+        p.severity === "warning"
+          ? m.MarkerSeverity.Warning
+          : p.severity === "note"
+            ? m.MarkerSeverity.Info
+            : m.MarkerSeverity.Error,
+      message: `${p.message}${p.code ? ` (${p.code})` : ""}`,
+      startLineNumber: p.line,
+      startColumn: col,
+      endLineNumber: p.line,
+      endColumn: col + 1,
+    };
+  });
+  m.editor.setModelMarkers(model, "wte-problems", markers);
+}
+
+/** P0-2：问题面板点击后定位到报错行（先确保编辑器内容已是目标文件） */
+function applyJump(j: { path: string; line: number; column: number }) {
+  if (!editor || !samePath(preview.activePath, j.path)) return;
+  const value = resolveEditorValue();
+  if (editor.getValue() !== value) {
+    editor.setValue(value);
+    syncDecorations();
+  }
+  const model = editor.getModel();
+  const line = Math.min(Math.max(1, j.line || 1), model?.getLineCount() ?? (j.line || 1));
+  editor.revealLineInCenter(line);
+  editor.setPosition({ lineNumber: line, column: Math.max(1, j.column || 1) });
+  editor.focus();
+  syncProblemMarkers();
 }
 
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
@@ -405,6 +464,7 @@ watch(() => preview.code, (code) => {
     if (!editor || editor.getValue() === resolveEditorValue()) return;
     editor.setValue(resolveEditorValue());
     syncDecorations();
+    syncProblemMarkers();
     // 新代码落盘后自动滚到末尾（API 生成/修复完成时，用户最关心的是最新代码）。
     // 但用户已手动上滚读中间代码时不动视野，否则一边读一边被拽到底。
     const model = editor.getModel();
@@ -419,6 +479,23 @@ watch(() => skills.language, () => {
   const model = editor?.getModel();
   if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
 });
+// 文件树切换文件 → 按扩展名换高亮，并刷新该文件的问题标记
+watch(() => preview.activePath, () => {
+  if (monaco) {
+    const model = editor?.getModel();
+    if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
+  }
+  syncProblemMarkers();
+});
+// 新诊断到达 → 重刷当前文件波浪线
+watch(() => problems.items, () => syncProblemMarkers());
+// 问题面板点击 → 定位到报错行列（openFile 已同步 preview.code）
+watch(
+  () => preview.jump,
+  (j) => {
+    if (j) void nextTick(() => applyJump(j));
+  },
+);
 // 深浅色切换 → 立刻换掉 Monaco 主题（不必重建编辑器，保留光标与滚动位置）。
 // 先等一帧：主题 store 改完 data-theme 后令牌才生效，重注册才能读到新的底色。
 watch(
@@ -455,10 +532,13 @@ onMounted(() => {
       readOnly: editorReadOnly.value,
       largeFileOptimizations: true,
       maxTokenizationLineLength: 20000,
-      renderValidationDecorations: "off",
+      // P0-2：问题标记（波浪线/行号图标）需要 Monaco 渲染校验装饰
+      renderValidationDecorations: "on",
     });
     decorations = editor.createDecorationsCollection();
     syncDecorations();
+    syncProblemMarkers();
+    if (preview.jump) applyJump(preview.jump);
     editorLoading.value = false;
     // 记录用户是否手动离开底部：正在往上读代码时，新代码不能把视野拽回末尾
     editor.onDidScrollChange(() => {
