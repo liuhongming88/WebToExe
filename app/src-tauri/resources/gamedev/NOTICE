@@ -1,0 +1,24 @@
+awesome-gamedev-agent-skills
+Copyright 2026 Abhishek Barali and the awesome-gamedev-agent-skills contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+All skills in this repository are original works. They were authored from primary documentation (engine and framework docs, language references, and platform specifications). Third-party sources and other skill collections were studied for general patterns only; no text or code was copied from them.
+
+Game engine, framework, and platform names referenced in this repository (including but not limited to Godot, Unity, Unreal Engine, Phaser, PixiJS, three.js, Babylon.js, Bevy, GameMaker, LÖVE, and MonoGame) are trademarks of their respective owners and are used for identification and descriptive purposes only. Their use does not imply any affiliation with or endorsement by those owners.
+
+----------------------------------------------------------------------
+Redistribution note (WebToExeLhm)
+----------------------------------------------------------------------
+The 79 game-development skills in this directory were bundled into
+WebToExeLhm from the upstream project below, unmodified in content:
+
+    Upstream : https://github.com/gamedev-skills/awesome-gamedev-agent-skills
+    License  : Apache-2.0 (full text in LICENSE alongside this NOTICE)
+    Bundled  : skills/<id>/SKILL.md (79 skills + a router)
+
+Per Apache-2.0 §4, the upstream LICENSE and the attribution notices in this
+NOTICE are retained and must accompany any further redistribution. These
+skills are third-party content, NOT original to WebToExeLhm; WebToExeLhm
+itself is licensed AGPL-3.0 (see the repository root LICENSE), which does
+not alter the Apache-2.0 terms governing this bundled content.
