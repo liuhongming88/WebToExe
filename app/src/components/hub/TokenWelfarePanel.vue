@@ -955,9 +955,11 @@ function demoLightAll() {
 .tw-demo-light:hover { background: rgba(255, 190, 90, 0.22); }
 
 /* ===================== 卡牌网格 ===================== */
+/* 自适应最小宽度：每格不窄于 150px，格子够宽才不会把平台名/额度挤成竖排堆叠；
+   8 张内置卡与自定义卡共用同一网格，宽度完全一致（不再出现「右边 2 个小」的观感）。 */
 .tw-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 10px;
 }
 
@@ -1176,8 +1178,24 @@ function demoLightAll() {
   font-weight: 700;
   color: #c3ccdb;
   word-break: break-all;
+  /* 单行截断：格子再窄也不把平台名挤成竖排堆叠 */
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
 }
-.tw-front-quota { margin-top: 4px; font-size: var(--fs-12); color: var(--t2); }
+/* 额度说明最多两行，超出省略，避免撑破 3:4 卡面 */
+.tw-front-quota {
+  margin-top: 4px;
+  font-size: var(--fs-12);
+  color: var(--t2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+}
 .tw-claim-btn {
   margin-top: 14px;
   padding: 6px 16px;

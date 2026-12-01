@@ -120,7 +120,7 @@ function showAssistantHint(msg: string, ms = 2600) {
   assistantHintTimer = setTimeout(() => (assistantHint.value = ""), ms);
 }
 
-/** 点助手 = 直接语音：录音 → 识别 → 直连总控派发（onWebSubmitIntent 走澄清闸门→orchestrator）→ 回复由 orchestrator speakReply 播报 */
+/** 点助手 = 直接语音：录音 → 识别 → 文字进对话框（brainInput），由用户确认后发送 */
 function startAssistantTalk() {
   if (assistantBusy.value || voice.listening) return;
   if (voiceStore.ttsReplyOn) {
@@ -133,8 +133,9 @@ function startAssistantTalk() {
     lang: "zh-CN",
     interimResults: true,
     continuous: false,
-    onInterim: () => {
-      /* 挂件无需实时上屏，只做「聆听」反馈 */
+    onInterim: (t) => {
+      // 边说边渲染：识别到的中间结果实时填进对话框（与麦克风按钮一致）
+      if (t) brainInput.value = t;
     },
     onFinal: (text) => {
       const t = (text ?? "").trim();
@@ -143,9 +144,9 @@ function startAssistantTalk() {
         showAssistantHint("没有听到内容，请再试一次");
         return;
       }
-      showAssistantHint(`已派发总控：${t.slice(0, 18)}${t.length > 18 ? "…" : ""}`, 3200);
-      // 直连总控派发（与原网页输入框同一入口，协议+技能+落盘一次到位）
-      void agent.onWebSubmitIntent({ text: t, ts: Date.now() });
+      // 识别结果进对话框（不再静默直连派发）：用户能在对话框看到/改这句话再发
+      brainInput.value = t;
+      showAssistantHint(`已填入对话框：${t.slice(0, 18)}${t.length > 18 ? "…" : ""}`, 3200);
     },
     onStateChange: (v) => {
       if (!v) assistantBusy.value = false;
@@ -187,6 +188,20 @@ function assistantMenuAction(action: "settings" | "toggleCollapse" | "toggleVoic
       geekMode.value = !geekMode.value;
       showAssistantHint(geekMode.value ? "🤖 已切换：程序化极客小人" : "🧙 已切换：KayKit 古典形象");
       break;
+  }
+}
+
+/** 👋 启动问候语：助手挂载后播报一次（文本浮在助手旁 + TTS 念出来）。受「回复播报」开关控制，右键助手可关。 */
+const ASSISTANT_GREETING =
+  "你好，我是你的智能助手小W。有什么我可以帮你的吗？写代码、操作软件、生成网页，都可以交给我。";
+let greeted = false;
+function greetOnce() {
+  if (greeted) return;
+  greeted = true;
+  showAssistantHint("👋 " + ASSISTANT_GREETING, 5200);
+  if (voiceStore.ttsReplyOn) {
+    // 略等一帧让开机视频/首启引导稳定后再开口，避免被系统首帧音频卡顿打断
+    setTimeout(() => voice.speak(ASSISTANT_GREETING, { rate: 1.0, lang: "zh-CN" }), 600);
   }
 }
 
@@ -1435,6 +1450,8 @@ onMounted(() => {
   startVideoHandoffWatch();
   // 3D 助手情绪状态轮询（语音收音/播报状态镜像）
   assistant.startPolling();
+  // 👋 启动问候语：文本浮在助手旁 + TTS 播报（受「回复播报」开关控制，右键助手可关）
+  greetOnce();
   // 开发者终端「＋ → 新建项目」跨组件请求：DevTerminal 只 dispatch，这里统一开面板
   window.addEventListener("wte:new-project", onNewProjectRequest);
   // 重启后接回上次项目（workspace.json 落盘 → 启动读回，记忆不再断链）
