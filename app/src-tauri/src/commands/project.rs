@@ -6234,7 +6234,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         std::fs::write(dir.join(".wte-snapshots/round-1/src/a.cpp"), "Hello old\n").unwrap();
 
         let root = dir.to_string_lossy().to_string();
-        let r = super::grep_project(root, "hello".to_string(), Some(10))
+        let r = super::grep_project(root, "hello".to_string(), Some(10), None, None, None)
             .await
             .unwrap();
         assert_eq!(r.hits.len(), 1, "只应命中当前源码：{:?}", r.hits);
