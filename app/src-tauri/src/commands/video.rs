@@ -824,20 +824,13 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let result = tokio::time::timeout(std::time::Duration::from_secs(20 * 60), cmd.output()).await;
-    let elapsed = started.elapsed().as_secs_f64();
-    let (ok_proc, stdout, stderr) = match result {
-        Err(_) => {
-            return Ok(RenderResult {
-                ok: false,
-                output: output.display().to_string(),
-                probe: None,
-                error: "渲染超时（20 分钟）".into(),
-                log_tail: String::new(),
-                elapsed_seconds: elapsed,
-            })
-        }
-        Ok(Err(e)) => {
+    // spawn + 双读线程排空 + 按超时轮询 kill（此前 `timeout(cmd.output())` 超时只 drop future，
+    // 已 spawn 的 hyperframes 子进程不被杀、继续后台占资源/文件锁——孤儿进程）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20 * 60);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let elapsed = started.elapsed().as_secs_f64();
             return Ok(RenderResult {
                 ok: false,
                 output: output.display().to_string(),
@@ -847,11 +840,72 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
                 elapsed_seconds: elapsed,
             })
         }
-        Ok(Ok(o)) => (
-            o.status.success(),
-            String::from_utf8_lossy(&o.stdout).to_string(),
-            String::from_utf8_lossy(&o.stderr).to_string(),
-        ),
+    };
+    // tokio 子进程管道是异步句柄（tokio::process::ChildStdout/Stderr），用后台任务异步读尽，
+    // 防子进程写满管道阻塞；主线程专注超时轮询 kill。
+    let drain = |mut r: tokio::process::ChildStdout| {
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b).await;
+            b
+        })
+    };
+    let drain_err = |mut r: tokio::process::ChildStderr| {
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b).await;
+            b
+        })
+    };
+    let out_h = child.stdout.take().map(drain);
+    let err_h = child.stderr.take().map(drain_err);
+    let mut exit_code: Option<i32> = None;
+    let timeout_hit = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                exit_code = st.code();
+                break false;
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                let elapsed = started.elapsed().as_secs_f64();
+                return Ok(RenderResult {
+                    ok: false,
+                    output: output.display().to_string(),
+                    probe: None,
+                    error: format!("hyperframes 等待失败：{e}"),
+                    log_tail: String::new(),
+                    elapsed_seconds: elapsed,
+                })
+            }
+        }
+    };
+    // 等两路异步读尽（kill 后管道 EOF，任务立即返回）
+    // JoinError（任务 panic）时回退空缓冲，不影响主流程（子进程已 kill 终止）
+    let out_bytes = match out_h { Some(h) => h.await.ok().unwrap_or_default(), None => Vec::new() };
+    let err_bytes = match err_h { Some(h) => h.await.ok().unwrap_or_default(), None => Vec::new() };
+    let elapsed = started.elapsed().as_secs_f64();
+    let (ok_proc, stdout, stderr) = if timeout_hit {
+        (
+            false,
+            String::new(),
+            "渲染超时（20 分钟），已终止子进程".to_string(),
+        )
+    } else {
+        (
+            exit_code.map(|c| c == 0).unwrap_or(false),
+            String::from_utf8_lossy(&out_bytes).to_string(),
+            String::from_utf8_lossy(&err_bytes).to_string(),
+        )
     };
     let tail: String = {
         let joined = format!("{stdout}\n{stderr}");

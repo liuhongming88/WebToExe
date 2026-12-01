@@ -147,7 +147,7 @@ describe("@ 召唤 · 输入即弹列表", () => {
 
   it("@ 面板打开时方向键/Enter/Esc 归面板，不会把需求发出去", () => {
     const at = dev.indexOf("function onKeydown");
-    const body = dev.slice(at, at + 900);
+    const body = dev.slice(at, at + 1200);
     expect(body).toContain('e.key === "ArrowDown"');
     expect(body).toContain('e.key === "ArrowUp"');
     expect(body).toContain("chooseMention(m)");

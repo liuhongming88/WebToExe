@@ -215,7 +215,9 @@ export function detectExplicitLanguage(text: string): CodeLanguage | null {
  *  绝不偷偷改写成 C++ 或假装能生成（新领域 Builder 暂未开放）。 */
 const UNSUPPORTED_LANG_RULES: Array<{ name: string; re: RegExp }> = [
   { name: "Rust", re: /\brust\b|rustlang/i },
-  { name: "Go", re: /\bgolang\b|go\s*语言|(?:用|使用|拿)\s*go\s*(?:语言)?\s*(?:写|做|实现|开发|重写|改)/i },
+  // Go 必须宽词边界命中（同 Rust `\brust\b` 口径），但排除英文常用词 "go"（"go to page"）：
+  // 用 lookahead 限定后随上下文词，覆盖「写个 Go 微服务后端 / 做个 Go 程序 / 用 Go 写爬虫」。
+  { name: "Go", re: /\bgolang\b|go\s*语言|\bgo\b(?=\s*(?:语言|写|做|实现|开发|重写|改|项目|程序|服务|后端|微服务|爬虫|工具|脚本|应用|模块))/i },
   { name: "Java", re: /\bjava\b(?!\s*script)/i },
   { name: "Kotlin", re: /\bkotlin\b/i },
   { name: "Swift", re: /\bswift\b/i },

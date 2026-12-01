@@ -385,17 +385,19 @@ pub fn resolve_ask_user(id: String, choice: String) -> serde_json::Value {
 fn stage_artifact(task_root: &Path, dist: &Path, exe_name: &str) -> Result<PathBuf, String> {
     let src = task_root.join("out").join(exe_name);
     std::fs::create_dir_all(dist).map_err(|e| format!("建 dist 失败: {e}"))?;
-    let dst = unique_dest(dist, exe_name);
+    // 主脑每次构建同名需求都落到 dist/<exe_name>：先清理历史累积的 `name`/`name_2`/`name_3`…
+    // 旧副本，再覆盖写当前产物，与 Cpp17Builder「先删旧产物再产出」的语义一致，
+    // 否则产物列表（按修改时间倒序扫 dist）会越积越多、且 run/delete_artifact 只认主名。
+    for legacy in stale_artifacts(dist, exe_name) {
+        let _ = std::fs::remove_file(&legacy);
+    }
+    let dst = dist.join(exe_name);
     std::fs::copy(&src, &dst).map_err(|e| format!("复制产物失败: {e}"))?;
     Ok(dst)
 }
 
-/// 目标路径：`dist/<exe_name>`，已存在则追加 `_2`/`_3`…（同项目重复构建同名产物防覆盖）。
-fn unique_dest(dist: &Path, exe_name: &str) -> PathBuf {
-    let direct = dist.join(exe_name);
-    if !direct.exists() {
-        return direct;
-    }
+/// 同 exe_name 的历史副本：`<exe_name>` 本身 + `_2`/`_3`… 序列（仅扫当前命名，不清无关文件）。
+fn stale_artifacts(dist: &Path, exe_name: &str) -> Vec<PathBuf> {
     let path = std::path::Path::new(exe_name);
     let stem = path
         .file_stem()
@@ -405,18 +407,18 @@ fn unique_dest(dist: &Path, exe_name: &str) -> PathBuf {
         .extension()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let mut n = 2;
-    loop {
+    let mut out = vec![dist.join(exe_name)];
+    for n in 2..=20 {
         let cand = if ext.is_empty() {
             dist.join(format!("{stem}_{n}"))
         } else {
             dist.join(format!("{stem}_{n}.{ext}"))
         };
-        if !cand.exists() {
-            return cand;
+        if cand.exists() {
+            out.push(cand);
         }
-        n += 1;
     }
+    out
 }
 
 /// 截断长文本（日志友好展示）。
@@ -477,20 +479,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // ---- 同名重复构建 → 追加 _2 序号，绝不覆盖 ---- 
+    // ---- 同名重复构建 → 覆盖同名 + 清理历史 _2 副本（与 Cpp17Builder 语义一致，不再累积）----
     #[test]
-    fn stage_artifact_collision_appends_suffix() {
+    fn stage_artifact_repeat_overwrites_and_prunes_stale() {
         let base = std::env::temp_dir().join(format!("wte_stage_coll_{}", std::process::id()));
         let task_root = base.join(".wte-tasks").join("01234567-89ab-cdef-0123-456789abcdef");
         let dist = base.join("dist");
         std::fs::create_dir_all(task_root.join("out")).unwrap();
+        std::fs::create_dir_all(&dist).unwrap();
         std::fs::write(task_root.join("out").join("数字看板.exe"), b"FAKE-EXE-BYTES").unwrap();
+        // 预置一份历史累积的 _2 副本（旧行为残留）
+        std::fs::write(dist.join("数字看板_2.exe"), b"OLD-LEGACY").unwrap();
 
         let first = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
         assert_eq!(first.file_name().unwrap().to_str().unwrap(), "数字看板.exe");
-        // 第二次同名构建 → 数字看板_2.exe
+        // 第二次同名构建 → 仍是主名（不产生 _2），且历史 _2 副本被清理
         let second = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
-        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "数字看板_2.exe");
+        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "数字看板.exe");
+        assert!(!dist.join("数字看板_2.exe").exists(), "历史 _2 副本应被清理");
+        assert_eq!(std::fs::read(&second).unwrap(), b"FAKE-EXE-BYTES");
         let _ = std::fs::remove_dir_all(&base);
     }
 

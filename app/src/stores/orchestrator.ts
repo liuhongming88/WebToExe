@@ -148,8 +148,9 @@ export function extractEnhanceKeyword(text: string): string {
     .trim();
 }
 
-/** 断点续跑口令：必须是明确指令，避免把「继续写代码」误当成恢复任务 */
-const RESUME_RE = /^(继续上次任务|继续上次|恢复任务|断点续跑|接着上次|resume\b)/i;
+/** 断点续跑口令：允许「我想/请/帮我/麻烦/你」前缀（口语自然语序），但仍需强特征词
+ *  （继续上次/恢复任务/断点续跑/接着上次/resume），避免把「继续写代码 / 继续开发」误判为恢复。 */
+const RESUME_RE = /(?:^(?:我|请|帮我|麻烦你|麻烦|你)\s*)?(继续上次任务|继续上次|恢复任务|断点续跑|接着上次|\bresume\b)/i;
 
 /** 总控的最高优先级判定：超纲 → UI → 普通代码（命中越靠前优先级越高） */
 export function classifyTask(text: string): TaskKind {
@@ -790,6 +791,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     async dispatch(prompt: string, wait = false): Promise<boolean> {
       const text = prompt.trim();
       if (!text) return false;
+      // 重入闸门：上一轮仍 running（分析/生成/构建未结束）时拒绝新派发，防止两路并发写
+      //  this.intent/phase/lastPrompt 与检查点 rs.current 的读改写竞争。对比 bootstrap/evalRunner
+      //  均有前置 running 检查；快速双击 / 远程 wait=true 在途 + 本地再发都会触发。
+      if (this.running) return false;
       // 平台附加的「本次操作目标」只声明作用对象，不代表用户意图：
       // 意图判定 / 闲聊判定 / 需求理解一律用去掉区块后的用户原话；
       // 执行链路仍保留完整 text，目标目录不会丢。
@@ -811,8 +816,12 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       // 新领域闸门（B 方案）：Builder 暂不开放，Rust / Go / Java 等一律明确拒绝，
       // 绝不悄悄改写成 C++ 后假装完成任务。闲聊/技术咨询不拦，只拦真实生成意图。
+      // ⚠️ 与真正的执行分界对齐（isPureChatTurn，见 937 行）：即便 classifyUserIntent 判 CHAT，
+      // 只要 P0 判定仍会执行（低置信需求），unsupported 语言也须拦截，否则「用 Rust 写个东西」
+      // 会被放行后静默改写成 C++。ANALYZE 是只读分析（不生成代码），放行。
       const unsupported = detectUnsupportedLanguage(body);
-      if (this.intent !== "CHAT" && unsupported) {
+      const willExecute = !isPureChatTurn(body) && this.intent !== "ANALYZE";
+      if (willExecute && unsupported) {
         log.push(
           "ORCHESTRATOR",
           `UNSUPPORTED_LANGUAGE：当前仅支持 C++ / H5 / Python / APK，暂不支持 ${unsupported}。请改用受支持的语言，或先把需求拆成 C++/H5/Python 可交付的部分。`,

@@ -485,14 +485,20 @@ export function classifyIntentRules(text: string): IntentClassifyResult {
     // 名词短语「当前构建项目 / 已有构建项目 / 现有构建项目」不是祈使句，不能当 BUILD 指令
     /(?<!当前)(?<!已有)(?<!现有)(编译|构建|打包|发布|部署|上线)(一下|下|吧|它|这个|项目|版本|exe|程序)/i.test(t) ||
     /(把|将).{0,8}(上线|发布|部署|打包|编译)/.test(t) ||
-    /^(?:please\s+|now\s+|let'?s\s+|go\s+ahead\s+and\s+)?(?:re-?)?(?:compile|build|package|deploy|publish|ship|release)\b/i.test(
+    /^(?:please\s+|now\s+|now\s+let'?s\s+|go\s+ahead\s+and\s+)?(?:re-?)?(?:compile|build|package|deploy|publish|ship|release)\b/i.test(
       t,
     );
+  // 疑问 / 问题陈述句不是 BUILD 指令：「编译环境怎么配置」「为什么编译失败」「编译报错」
+  // 是咨询 / 分析，不能被编译动词抢占成真实编译（否则问配置会触发一次真实编译旧产物）。
+  const BUILD_QUESTION =
+    /(怎么|怎样|如何|吗\??$|为什么|为何|能不能|是否可以|会不会|是否成功|报错|错误|失败|原因|日志)/.test(t) &&
+    !/(请|麻烦|帮我|把它|将这个|重新打|再打|立即|现在去|执行)/.test(t);
   const buildHit =
     BUILD_IMPERATIVE &&
     !BUILD_NARRATIVE.test(t) &&
     !BUILD_NARRATIVE_EN.test(t) &&
-    !BUILD_AS_CREATE.test(t)
+    !BUILD_AS_CREATE.test(t) &&
+    !BUILD_QUESTION
       ? hitAll(BUILD_VERBS, t)
       : [];
   if (buildHit.length) {

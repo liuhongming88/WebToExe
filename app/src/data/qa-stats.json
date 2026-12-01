@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-01 12:36",
-  "rustTests": 1199,
+  "generatedAt": "2026-12-01 13:50",
+  "rustTests": 1206,
   "rustIgnored": 32,
-  "frontendTests": 2543,
-  "specFiles": 228,
-  "ipcCommands": 375,
+  "frontendTests": 2557,
+  "specFiles": 231,
+  "ipcCommands": 381,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 212272,
-  "frontendLines": 105834,
-  "rustLines": 106438,
+  "codeLines": 215088,
+  "frontendLines": 107892,
+  "rustLines": 107196,
   "builtinSkills": 36,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,30 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 941,
-  "commitsLast7d": 253,
-  "commitsToday": 22,
+  "gitCommits": 945,
+  "commitsLast7d": 257,
+  "commitsToday": 26,
   "recentCommits": [
+    {
+      "hash": "b85f7e2",
+      "date": "2026-12-01",
+      "subject": "feat(ide): P0-3 命令面板 / 快速打开 / 全局搜索（Ctrl+P / Ctrl+Shift+P / Ctrl+Shift+F）"
+    },
+    {
+      "hash": "ca88592",
+      "date": "2026-12-01",
+      "subject": "feat(ide): P0-2 诊断面板与错误跳转（问题页签/编辑器波浪线/点击定位）"
+    },
+    {
+      "hash": "f3fe6a0",
+      "date": "2026-12-01",
+      "subject": "feat(ide): P0-1 项目文件树 + 检查点 Diff 审阅（文件树/多标签/DiffEditor/一键回滚）"
+    },
+    {
+      "hash": "25e8686",
+      "date": "2026-12-01",
+      "subject": "fix(multiend): 全量审计修复 5 类缺陷（探活超时/阻塞运行时/CLI 命令解析/僵尸pid/消息伪造）"
+    },
     {
       "hash": "0ca25c9",
       "date": "2026-12-01",
@@ -51,32 +71,12 @@
       "hash": "18a9c41",
       "date": "2026-12-01",
       "subject": "feat(html): HTML 产物三形态 —— 幻灯片 / 实时数据看板 / 指令调度台"
-    },
-    {
-      "hash": "5b257c7",
-      "date": "2026-12-01",
-      "subject": "feat(multiend): 总控实时监控大屏 + HTML 演示（网页幻灯片）"
-    },
-    {
-      "hash": "5fd48f2",
-      "date": "2026-12-01",
-      "subject": "feat(multiend): 多端协同——平台=总控接管本机 10 个 AI 编译助手（发现/派活/启动/注入/窗口管理/合并）"
-    },
-    {
-      "hash": "e56b222",
-      "date": "2026-12-01",
-      "subject": "fix(uia): ref 注册表改 LRU 淘汰+上限 256，长任务在用 ref 不被挤掉（体检#11）"
-    },
-    {
-      "hash": "8c31170",
-      "date": "2026-12-01",
-      "subject": "fix(skills): 测试技能目录线程级隔离，跑测试不再写脏用户真实技能库（体检#10）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-18",
-      "n": 26
+      "n": 22
     },
     {
       "date": "11-19",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-01",
-      "n": 22
+      "n": 26
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-12-01",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 348 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 352 次提交",
       "untagged": true
     },
     {
@@ -179,13 +179,13 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 140,
-  "stores": 98,
-  "components": 91,
+  "rustFiles": 141,
+  "stores": 101,
+  "components": 94,
   "apiModules": 20,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（140 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（228 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（141 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（231 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

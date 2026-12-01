@@ -1252,18 +1252,26 @@ fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
     if trimmed.is_empty() {
         return Err(OrchestratorError::ReadFailed("run_test 的 cmd 不能为空".into()));
     }
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    let first = tokens[0];
+    // 引号感知拆分：`g++ "D:/我的 项目/main.cpp" -o main` 的路径空格不能被劈开（此前
+    // split_whitespace 会把引号路径拆成两段且保留字面引号，主脑自检必失败）。
+    // 白名单匹配仍取首段（无引号命令名），其余参数剥引号后原样传 .arg()（不经 shell）。
+    let tokens: Vec<String> = split_quoted(trimmed);
+    let first = tokens.get(0).cloned().unwrap_or_default();
+    if first.is_empty() {
+        return Err(OrchestratorError::ReadFailed("run_test 的 cmd 不能为空".into()));
+    }
+    // 白名单匹配用剥引号后的命令名
+    let first_unq = first.trim_matches(|c| c == '"' || c == '\'');
 
     let mut builder: std::process::Command;
     let mut args: Vec<String> = Vec::new();
-    match first {
+    match first_unq {
         "g++" | "gpp" => {
             // 编译器：参数是构建行为（-I / -o / 源文件），非系统命令
-            builder = std::process::Command::new(first);
+            builder = std::process::Command::new(first_unq);
         }
         "cargo" => {
-            if tokens.get(1).map(|s| *s) != Some("test") {
+            if tokens.get(1).map(|s| s.as_str()) != Some("test") {
                 return Err(OrchestratorError::ReadFailed(
                     "run_test 仅允许 cargo test（cargo run 会执行任意程序，已禁止）".into(),
                 ));
@@ -1272,7 +1280,7 @@ fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
             args.push("test".into());
         }
         "node" => {
-            let script = tokens.get(1).copied().ok_or_else(|| {
+            let script = tokens.get(1).cloned().ok_or_else(|| {
                 OrchestratorError::ReadFailed("run_test node 必须指向项目根内的脚本".into())
             })?;
             if script.starts_with('-') {
@@ -1280,13 +1288,13 @@ fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
                     "run_test 禁止 node 的 -e/-p 等任意代码执行".into(),
                 ));
             }
-            let script_abs = security::normalize_inside(root, script)
+            let script_abs = security::normalize_inside(root, &script)
                 .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
             builder = std::process::Command::new("node");
             args.push(script_abs.to_string_lossy().to_string());
         }
         "test.sh" | "test.bat" => {
-            let script_abs = security::normalize_inside(root, first)
+            let script_abs = security::normalize_inside(root, first_unq)
                 .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
             if !script_abs.is_file() {
                 return Err(OrchestratorError::ReadFailed(format!(
@@ -1294,7 +1302,7 @@ fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
                     script_abs.display()
                 )));
             }
-            if first == "test.sh" {
+            if first_unq == "test.sh" {
                 builder = std::process::Command::new("bash");
                 args.push(script_abs.to_string_lossy().to_string());
             } else {
@@ -1305,27 +1313,26 @@ fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
         }
         _ => {
             return Err(OrchestratorError::ReadFailed(format!(
-                "run_test 命令不在白名单：{first}（仅允许 g++/gpp/cargo test/node 项目内脚本/test.sh|test.bat）"
+                "run_test 命令不在白名单：{first_unq}（仅允许 g++/gpp/cargo test/node 项目内脚本/test.sh|test.bat）"
             )));
         }
     }
 
-    // 追加剩余参数（first 已处理的部分跳过；参数直传，绝不拼接进 shell 字符串）
-    let skip = match first {
+    // 追加剩余参数（first 已处理的部分跳过；参数直传 .arg() 不经 shell，剥引号防路径被劈开）
+    let skip = match first_unq {
         "cargo" | "node" | "test.sh" | "test.bat" => 1,
         _ => 0,
     };
     for t in tokens.iter().skip(skip + 1) {
-        args.push((*t).to_string());
+        args.push(t.clone());
     }
     builder.args(&args);
     builder.current_dir(root);
 
     // 执行 + 超时护栏（30s），防挂死主循环
-    let output = run_test_with_timeout(&mut builder, OBSERVE_RUN_TEST_TIMEOUT_MS)?;
-    let code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (code, stdout, stderr) = run_test_with_timeout(&mut builder, OBSERVE_RUN_TEST_TIMEOUT_MS)?;
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
     let result = format!(
         "[run_test] {trimmed} -> exit={code}\n--- stdout ---\n{}\n--- stderr ---\n{}",
         crate::plugin_runtime::truncate_chars(&stdout, OBSERVE_MAX_CHARS),
@@ -1334,23 +1341,69 @@ fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
     Ok(crate::plugin_runtime::truncate_chars(&result, OBSERVE_MAX_CHARS * 2))
 }
 
+/// 引号感知 token 化：按空白切分，但 `"` / `'` 包裹的片段作为整体（路径含空格不被劈开），
+/// 返回**剥除外层引号**后的 token（引号只起边界作用，不进参数）。
+/// 与 `split_whitespace` 的唯一区别：处理带引号的含空格参数。
+fn split_quoted(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_q: Option<char> = None;
+    for c in s.chars() {
+        match in_q {
+            Some(q) => {
+                if c == q {
+                    in_q = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => {
+                if c.is_whitespace() {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                } else if c == '"' || c == '\'' {
+                    in_q = Some(c);
+                } else {
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// 执行子进程并轮询等待，超时则 kill（防止 run_test 挂死主循环）。
+/// 返回 (退出码, stdout 字节, stderr 字节)。**必须先 piped + 双读线程排空**，
+/// 否则子进程输出进宿主控制台、wait 永远读不到（主脑自检"瞎子"）。
 fn run_test_with_timeout(
     builder: &mut std::process::Command,
     timeout_ms: u64,
-) -> Result<std::process::Output, OrchestratorError> {
+) -> Result<(i32, Vec<u8>, Vec<u8>), OrchestratorError> {
+    builder.stdout(std::process::Stdio::piped());
+    builder.stderr(std::process::Stdio::piped());
     let mut child = builder
         .spawn()
         .map_err(|e| OrchestratorError::ReadFailed(format!("run_test 启动失败：{e}")))?;
+    // 双读线程：排空管道防子进程写满阻塞，主线程专注超时轮询
+    let read_all =
+        |mut r: Box<dyn std::io::Read + Send>| -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                buf
+            })
+        };
+    let out_h = child.stdout.take().map(|h| read_all(Box::new(h)));
+    let err_h = child.stderr.take().map(|h| read_all(Box::new(h)));
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
-    loop {
+    let code = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                // 进程已退出：wait_with_output 读取已产生的全部输出
-                return child.wait_with_output().map_err(|e| {
-                    OrchestratorError::ReadFailed(format!("run_test 读输出失败：{e}"))
-                });
-            }
+            Ok(Some(st)) => break st.code().unwrap_or(-1),
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
@@ -1367,7 +1420,11 @@ fn run_test_with_timeout(
                 )))
             }
         }
-    }
+    };
+    let join = |h: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
+        h.and_then(|t| t.join().ok()).unwrap_or_default()
+    };
+    Ok((code, join(out_h), join(err_h)))
 }
 
 /// 感知动作「同动作同目标连读」护栏：连续读取同一目标超过上限即熔断，
@@ -1448,10 +1505,19 @@ pub fn extract_compile_errors(stderr: &str) -> Vec<CompileError> {
         if line.is_empty() || !line.contains("error:") {
             continue;
         }
-        let Some(sep) = line.find("error:") else {
+        // ⚠️ 必须优先匹配 `: fatal error:`（缺头文件），否则 `find("error:")` 命中
+        // "fatal error:" 内部的 "error:"，head 会带进 "fatal" 一词导致文件定位成整行、无行号。
+        // 普通行是 `file:12:5: error: msg`（marker=": error:"）；fatal 是 `file:5:1: fatal error: msg`。
+        let (sep, mlen) = if let Some(s) = line.find(": fatal error:") {
+            (s, ": fatal error:".len())
+        } else if let Some(s) = line.find(": error:") {
+            (s, ": error:".len())
+        } else if let Some(s) = line.find("error:") {
+            (s, "error:".len())
+        } else {
             continue;
         };
-        let message = line[sep + "error:".len()..].trim().to_string();
+        let message = line[sep + mlen..].trim().to_string();
         // 去掉 "error:" 前的尾部空白与冒号（"src/main.cpp:12:5: " → "src/main.cpp:12:5"）
         let head = line[..sep].trim_end().trim_end_matches(':');
         if head.is_empty() {
@@ -1704,13 +1770,32 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
     let name_root = find_meta_root(root).unwrap_or(root);
     let name = crate::builder::product_name(name_root);
     let out_exe = out_dir.join(format!("{name}.exe"));
+    // 能力对齐 Cpp17Builder：GUI 子系统（WinMain/CreateWindow → -mwindows 隐藏黑框 + 系统库）、
+    // Winsock/WASAPI/COM 自动补库、线程库。此前主脑链路（brain_protocol_build）只带 DEFAULT_ARGS，
+    // GUI/网络/音频工程会产出控制台 exe（黑框闪）或 undefined reference，反复重写仍失败。
+    let is_gui = sources.iter().any(|p| source_text_has_markers(p, &["WinMain", "CreateWindow"]));
     let mut cmd = std::process::Command::new(&gpp);
     cmd.args(assemble_compile_args("cpp17"));
+    cmd.arg("-mthreads");
+    if is_gui {
+        cmd.arg("-mwindows");
+    }
     for inc in &includes {
         cmd.arg("-I").arg(dunce::simplified(inc));
     }
     for src in &sources {
         cmd.arg(dunce::simplified(src));
+    }
+    // 按源码特征自动补系统库（Winsock / WASAPI / COM）
+    let text = read_sources_text(&sources);
+    if text.contains("socket") || text.contains("WSAStartup") || text.contains("winsock") {
+        cmd.arg("-lws2_32");
+    }
+    // WASAPI 音频采集（对齐 cpp17 WASAPI_PRELOAD_LIBS）：ole32/uuid/mmdevapi/ksuser/avrt
+    if text.contains("IAudioClient") || text.contains("mmdevapi") || text.contains("KsCreate") {
+        for l in ["-lole32", "-luuid", "-lmmdevapi", "-lksuser", "-lavrt"] {
+            cmd.arg(l);
+        }
     }
     cmd.arg("-o").arg(dunce::simplified(&out_exe));
     cmd.current_dir(dunce::simplified(root));
@@ -1773,6 +1858,41 @@ fn assemble_compile_args(target: &str) -> Vec<String> {
 /// 宿主默认编译参数（档 3 硬编码回落；亦作为插件未覆盖字段的模板）。
 fn default_compile_args() -> Vec<String> {
     DEFAULT_ARGS.iter().map(|s| s.to_string()).collect()
+}
+
+/// 源码里是否出现任一标记（只读前 2 MiB，对齐 cpp17 的 detect_gui 扫描上限）。
+fn source_text_has_markers(path: &std::path::Path, markers: &[&str]) -> bool {
+    const MAX_SCAN: usize = 2 * 1024 * 1024;
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let text: &str = if raw.len() > MAX_SCAN { raw.get(..MAX_SCAN).unwrap_or(&raw) } else { &raw };
+    markers.iter().any(|m| text.contains(m))
+}
+
+/// 拼接所有源码文本（总长硬上限 512 KiB，足够扫 API 关键词，避免大项目拖慢）。
+/// 单文件读进来后按剩余空间截断，保证结果 `len <= 512*1024`。
+fn read_sources_text(sources: &[std::path::PathBuf]) -> String {
+    const CAP: usize = 512 * 1024;
+    let mut out = String::new();
+    for p in sources {
+        if out.len() >= CAP {
+            break;
+        }
+        if let Ok(raw) = std::fs::read_to_string(p) {
+            let room = CAP - out.len();
+            // 按字符边界截断，避免在多字节字符中间切导致 panic
+            let take = raw
+                .char_indices()
+                .take_while(|(i, _)| *i < room)
+                .last()
+                .map(|(i, c)| i + c.len_utf8())
+                .unwrap_or(0)
+                .min(raw.len());
+            out.push_str(&raw[..take]);
+        }
+    }
+    out
 }
 
 /// 从插件声明的结构化参数组装命令行（插件只声明意图，宿主拼参数）。
@@ -2972,6 +3092,48 @@ mod tests {
             }
             other => panic!("应为 WriteFile，实际 {other:?}"),
         }
+    }
+
+    // ---- 审计回归：gpp_build 能力补齐（GUI 子系统 / Winsock / WASAPI 自动补库）----
+    #[test]
+    fn source_text_has_markers_detects_gui() {
+        let dir = tmp_dir("gui_markers");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let gui_src = dir.join("src/main_gui.cpp");
+        let console_src = dir.join("src/main_console.cpp");
+        std::fs::write(
+            &gui_src,
+            "#include <windows.h>\nint WINAPI WinMain(HINSTANCE,HINSTANCE,LPSTR,int){return 0;}\n",
+        )
+        .unwrap();
+        std::fs::write(&console_src, "int main(){return 0;}\n").unwrap();
+        assert!(source_text_has_markers(&gui_src, &["WinMain", "CreateWindow"]));
+        assert!(!source_text_has_markers(&console_src, &["WinMain", "CreateWindow"]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_sources_text_bounded() {
+        let dir = tmp_dir("read_text");
+        let p = dir.join("big.cpp");
+        let big = "x".repeat(600 * 1024);
+        std::fs::write(&p, &big).unwrap();
+        let text = read_sources_text(&[p.clone()]);
+        assert!(text.len() <= 512 * 1024, "应截断到 512KiB，实际 {}", text.len());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn split_quoted_handles_quoted_paths() {
+        // 审计回归 #6：含空格引号路径不被劈开
+        let toks = split_quoted(r#"g++ "D:/我的 项目/main.cpp" -o main"#);
+        assert_eq!(toks, vec!["g++", "D:/我的 项目/main.cpp", "-o", "main"]);
+        // 无引号退化为 split_whitespace
+        let toks2 = split_quoted("cargo test --release");
+        assert_eq!(toks2, vec!["cargo", "test", "--release"]);
+        // 单引号
+        let toks3 = split_quoted(r#"node 'a b.js'"#);
+        assert_eq!(toks3, vec!["node", "a b.js"]);
     }
 
     // ---- 真实案例集成：写入 src/main.cpp → 真实 g++ 编译 → 产出 exe ----

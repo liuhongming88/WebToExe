@@ -16,6 +16,7 @@ import type {
   TaskStepDTO,
   ConfidenceDTO,
 } from "../api/modules/runState";
+import { detectDomain } from "./domainProfile";
 
 const QUANT_RE =
   /(\d+(?:\.\d+)?|[一二两三四五六七八九十百千]+)\s*(个|条|章|节|页|字|行|项|次|秒|分钟|小时|天|帧|fps|%|％|倍|万|kb|mb|gb|px|像素)/i;
@@ -201,6 +202,9 @@ export function reviseGoal(
     timestamp: now,
   };
   const diff = diffGoalVersions(prev, next);
+  // 目标变更可能跨域（code → novel / video）：重算 domainTag，恢复 / 续跑时不会
+  // 用创建时的旧域模板与验收口径。
+  const domainTag = detectDomain(raw);
   return {
     state: {
       ...state,
@@ -208,6 +212,7 @@ export function reviseGoal(
       currentGoalVersion: next.versionId,
       goalHistory: [...state.goalHistory, next],
       steps: state.steps.map((s) => ({ ...s, isStale: true })),
+      domainTag,
       updatedAt: now,
     },
     diff,

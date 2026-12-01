@@ -221,10 +221,19 @@ pub fn detect_domain(text: &str) -> &'static dyn DomainProfile {
     if novel {
         return &NOVEL;
     }
-    let video = ["视频", "脚本", "分镜", "口播", "剪辑", "字幕", "短视频", "抖音"]
+    // 与前端 detectDomain 同口径：「脚本」单字太宽（Python/shell 脚本会被吞），
+    // 仅强视频词直接命中；「脚本」需搭配视频上下文才算 video，否则回 code。
+    let video_strong = ["视频", "分镜", "口播", "剪辑", "短视频", "抖音", "字幕"]
         .iter()
         .any(|k| t.contains(k));
-    if video {
+    if video_strong {
+        return &VIDEO;
+    }
+    let video_script_ctx = t.contains("脚本")
+        && ["视频", "短片", "口播", "抖音", "分镜", "片头", "片尾", "vlog"]
+            .iter()
+            .any(|k| t.contains(k));
+    if video_script_ctx {
         return &VIDEO;
     }
     let doc = ["文档", "报告", "白皮书", "方案", "总结", "论文", "说明书", "prd"]
@@ -257,6 +266,16 @@ mod tests {
         assert_eq!(detect_domain("给我一条 60 秒短视频口播脚本").tag(), "video");
         assert_eq!(detect_domain("生成一份季度经营分析报告").tag(), "doc");
         assert_eq!(detect_domain("用 C++ 写个计算器并编译成 exe").tag(), "code");
+    }
+
+    // 审计回归：「脚本」是宽词，Python/shell 脚本不得误判成 video（与前端 detectDomain 同口径）
+    #[test]
+    fn script_word_does_not_force_video_domain() {
+        assert_eq!(detect_domain("用 Python 写个脚本，把目录里的图片批量改名").tag(), "code");
+        assert_eq!(detect_domain("写个 shell 脚本自动化备份").tag(), "code");
+        // 搭配强视频上下文才是 video
+        assert_eq!(detect_domain("写一个短视频脚本").tag(), "video");
+        assert_eq!(detect_domain("给我一条 60 秒短视频口播脚本").tag(), "video");
     }
 
     #[test]

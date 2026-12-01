@@ -1119,6 +1119,10 @@ function revealLegacyFold(id: ExtTab) {
     folds.value.rank = true;
   } else if (id === "roundtable") {
     folds.value.roundtable = true;
+  } else if (id === "cruise") {
+    // 旧 id "cruise"（极客白嫖控制台）并入「算力调度」页签的巡航区块：直达须展开该折叠区，
+    // 否则落到 models 页签后请求的内容仍藏起（对应托盘「极客白嫖控制台」直达）。
+    folds.value.cruise = true;
   }
 }
 
@@ -1336,10 +1340,9 @@ watch(activeTab, async (id) => {
 function focusTab(id: ExtTab, origin = "") {
   tabHistory.value = [];
   openedFrom.value = origin;
-  // 旧 id 直达：先展开对应折叠区，再落到合并后的 Tab
-  if (id === "installed") folds.value.installed = true;
-  else if (id === "addlocal") folds.value.addlocal = true;
-  else if (id === "rank") folds.value.rank = true;
+  // 旧 id 直达：先展开对应折叠区（与内部 switchTab 口径一致，含 roundtable / cruise / installed），
+  // 再落到合并后的 Tab。外部直达是唯一入口，不能漏折叠区，否则请求的内容看不见。
+  revealLegacyFold(id);
   activeTab.value = normalizeTab(id);
 }
 defineExpose({ focusTab });
@@ -1670,7 +1673,7 @@ watch(
        旧版 Popover 严格落在左栏 340px 内；改为全屏 Modal 后覆盖中栏原生 Webview，
        因此打开时 setOverlay(true) 隐藏网页（见 watch(visible)）。 -->
   <Teleport to="body">
-    <div v-if="visible" class="ext-mask" @click.self="closeModal">
+    <div v-if="visible" class="ext-mask" @click.self="closeModal" @keydown.esc="closeModal" tabindex="-1">
       <div class="ext-modal" role="dialog" aria-modal="true" aria-label="扩展中心">
         <!-- ============ 头部 ============ -->
         <div class="ext-head">

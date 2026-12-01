@@ -328,8 +328,11 @@ export const useBuildStore = defineStore("build", {
         if (type === "web_exe") {
           useLogStore().push("BUILD", "检测到桌面 H5 技能，使用 web_exe 套壳生成 Windows exe…");
         }
-        await api.startBuild(root, type, outputDir, tab.buildId, currentBuildMode());
+        // currentType 必须在 startBuild 之前就位：onBuildDone 用它判「APK 失败→降级 web_exe」，
+        // 若放在 await 之后，done 事件在 await 与赋值间的微任务窗口到达时 currentType 还是旧值/空串，
+        // 导致 html_apk 快速失败不降级、用户看到裸「失败」而非自动转 web_exe。
         tab.currentType = type;
+        await api.startBuild(root, type, outputDir, tab.buildId, currentBuildMode());
       } catch (e) {
         if (tab.buildId) tabByBuildId.delete(tab.buildId);
         tab.buildId = null;

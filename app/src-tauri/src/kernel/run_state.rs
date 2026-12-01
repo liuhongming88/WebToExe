@@ -397,9 +397,11 @@ impl RunState {
         for step in &mut self.steps {
             step.is_stale = true;
         }
+        // 目标变更可能跨域（code → novel / video）：重算 domain_tag，恢复 / 续跑不会用旧域模板
         self.requirement = raw.to_string();
         self.current_goal_version = next.version_id;
         self.goal_history.push(next.clone());
+        self.domain_tag = crate::kernel::domain::detect_domain(raw).tag().to_string();
         self.updated_at = timestamp;
         diff_goals(prev.as_ref(), &next)
     }

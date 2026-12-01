@@ -160,10 +160,12 @@ const autoSelect = ref(false);
 
 const loading = ref(false);
 const saving = ref(false);
-const testing = ref(false);
-const fetching = ref(false);
+// testing/fetching/testMsg 按通道 id 隔离（Record）：面板有 7 个预置 + N 个自定义通道，
+// 单值标志会让点某通道的「测试/获取」时，所有通道按钮一起禁用并共享一条提示，交互状态互相污染。
+const testing = ref<Record<string, boolean>>({});
+const fetching = ref<Record<string, boolean>>({});
 const msg = ref("");
-const testMsg = ref("");
+const testMsg = ref<Record<string, string>>({});
 const showKey = ref(false);
 
 const active = computed(() => channels.value.find((c) => c.id === activeId.value) ?? null);
@@ -279,7 +281,6 @@ function addChannel(p: Preset) {
   channels.value.push(ch);
   if (!activeId.value) activeId.value = ch.id;
   msg.value = "";
-  testMsg.value = "";
 }
 
 function addCustomChannel() {
@@ -326,7 +327,6 @@ function freeFallbackChannel(): ApiChannel {
 async function persist(apiMode: boolean) {
   saving.value = true;
   msg.value = "";
-  testMsg.value = "";
   try {
     const act = active.value;
     const auto = apiMode && autoSelect.value;
@@ -493,24 +493,26 @@ async function toggleMode() {
 }
 
 async function fetchModels(ch: ApiChannel) {
-  if (!ch.baseUrl.trim() || fetching.value) return;
-  fetching.value = true;
-  testMsg.value = "正在获取模型列表…";
+  const cid = ch.id;
+  if (!ch.baseUrl.trim() || fetching.value[cid]) return;
+  fetching.value[cid] = true;
+  testMsg.value[cid] = "正在获取模型列表…";
   try {
     const r = await api.fetchGatewayModels(ch.baseUrl.trim(), ch.apiKey.trim());
     ch.fetched = r.models;
-    testMsg.value = r.ok ? `✅ ${r.message}` : r.message;
+    testMsg.value[cid] = r.ok ? `✅ ${r.message}` : r.message;
     if (r.models.length && !r.models.includes(ch.model.trim())) ch.model = r.models[0];
   } catch (e) {
-    testMsg.value = `获取失败：${errMsg(e)}`;
+    testMsg.value[cid] = `获取失败：${errMsg(e)}`;
   } finally {
-    fetching.value = false;
+    fetching.value[cid] = false;
   }
 }
 
 async function testConnection(ch: ApiChannel) {
-  testing.value = true;
-  testMsg.value = "";
+  const cid = ch.id;
+  testing.value[cid] = true;
+  testMsg.value[cid] = "";
   try {
     const r = await api.testBrainConnection({
       ...cfg,
@@ -524,13 +526,13 @@ async function testConnection(ch: ApiChannel) {
       providers: [],
       activeProviderId: "",
     });
-    testMsg.value = r.ok
+    testMsg.value[cid] = r.ok
       ? `✅ 链路正常，延迟 ${r.latencyMs}ms`
       : `❌ 不通：${r.message}（${r.latencyMs}ms）`;
   } catch (e) {
-    testMsg.value = `❌ ${errMsg(e)}`;
+    testMsg.value[cid] = `❌ ${errMsg(e)}`;
   } finally {
-    testing.value = false;
+    testing.value[cid] = false;
   }
 }
 
@@ -757,10 +759,10 @@ defineExpose({ toggleMode, goWelfare });
                 </datalist>
                 <button
                   class="mg-link"
-                  :disabled="fetching || !presetChannel(p)!.apiKey.trim()"
+                  :disabled="fetching[p.id] || !presetChannel(p)!.apiKey.trim()"
                   @click="fetchModels(presetChannel(p)!)"
                 >
-                  {{ fetching ? "获取中…" : "获取列表" }}
+                  {{ fetching[p.id] ? "获取中…" : "获取列表" }}
                 </button>
               </div>
               <p class="mg-price" :class="{ muted: !currentPrice(presetChannel(p)!) }">
@@ -768,8 +770,8 @@ defineExpose({ toggleMode, goWelfare });
               </p>
             </div>
             <div class="mg-channel-actions">
-              <button class="mg-btn" :disabled="testing" @click="testConnection(presetChannel(p)!)">
-                {{ testing ? "测试中…" : "测试链路" }}
+              <button class="mg-btn" :disabled="testing[p.id]" @click="testConnection(presetChannel(p)!)">
+                {{ testing[p.id] ? "测试中…" : "测试链路" }}
               </button>
             </div>
           </template>
@@ -835,8 +837,8 @@ defineExpose({ toggleMode, goWelfare });
               <datalist :id="`mg-models-${c.id}`">
                 <option v-for="m in modelOptions(c)" :key="m" :value="m" />
               </datalist>
-              <button class="mg-link" :disabled="fetching || !c.baseUrl.trim()" @click="fetchModels(c)">
-                {{ fetching ? "获取中…" : "获取列表" }}
+              <button class="mg-link" :disabled="fetching[c.id] || !c.baseUrl.trim()" @click="fetchModels(c)">
+                {{ fetching[c.id] ? "获取中…" : "获取列表" }}
               </button>
             </div>
             <p class="mg-price" :class="{ muted: !currentPrice(c) }">{{ priceText(c) }}</p>
@@ -851,8 +853,8 @@ defineExpose({ toggleMode, goWelfare });
           </div>
 
           <div class="mg-channel-actions">
-            <button class="mg-btn" :disabled="testing" @click="testConnection(c)">
-              {{ testing ? "测试中…" : "测试链路" }}
+            <button class="mg-btn" :disabled="testing[c.id]" @click="testConnection(c)">
+              {{ testing[c.id] ? "测试中…" : "测试链路" }}
             </button>
           </div>
         </div>
@@ -869,7 +871,7 @@ defineExpose({ toggleMode, goWelfare });
           </button>
         </div>
 
-        <p v-if="testMsg" class="mg-msg" :class="{ ok: testMsg.startsWith('✅') }">{{ testMsg }}</p>
+        <p v-if="active && testMsg[active.id]" class="mg-msg" :class="{ ok: testMsg[active.id].startsWith('✅') }">{{ testMsg[active.id] }}</p>
         <p v-if="msg" class="mg-msg" :class="{ ok: msg.startsWith('✅') }">{{ msg }}</p>
       </div>
       <p class="mg-foot">

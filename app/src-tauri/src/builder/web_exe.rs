@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use tauri::AppHandle;
@@ -126,6 +126,73 @@ fn stderr_tail(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.trim().lines().collect();
     let start = lines.len().saturating_sub(n);
     lines[start..].join(" | ")
+}
+
+/// 可取消、带超时的子进程执行：spawn + 三选一（完成 / 取消 / 超时），返回与
+/// `tokio::process::Command::output()` 相同的 `Output` 结构，下游（`rc_out.status`/
+/// `rc_out.stderr`）无需改动。
+///
+/// 此前 windres / g++ 直接 `.output().await`：既不可取消（用户点「取消」仍跑完报错）
+/// 也无超时（g++ 挂起则永久卡死），与 cpp17 的 `run_gpp_invocation`（select! + kill）
+/// 不一致。这里对齐该范式。
+async fn run_cancellable(
+    cmd: &mut Command,
+    cancel: &Arc<AtomicBool>,
+    timeout: Duration,
+) -> Result<std::process::Output, AppError> {
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
+    // 先取出 stdout/stderr 管道句柄（否则 kill 后子进程写满管道会阻塞 reaping），
+    // 再单独 await 它们读尽——避免 child 被 move 进 select! 后无法在 kill 臂再引用。
+    use tokio::io::AsyncReadExt;
+    let out_bytes = if let Some(mut so) = child.stdout.take() {
+        let mut buf = Vec::new();
+        let _ = so.read_to_end(&mut buf).await;
+        buf
+    } else {
+        Vec::new()
+    };
+    let err_bytes = if let Some(mut se) = child.stderr.take() {
+        let mut buf = Vec::new();
+        let _ = se.read_to_end(&mut buf).await;
+        buf
+    } else {
+        Vec::new()
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    let sleep_deadline = tokio::time::sleep_until(deadline);
+    let cancel_watcher = wait_cancel_pub(cancel);
+    // 等退出 + 取消 + 超时三选一（管道已在上方读尽，这里只等退出码与终态归因）
+    let outcome: Result<Option<std::process::ExitStatus>, AppError> = tokio::select! {
+        r = child.wait() => Ok(Some(r.map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?)),
+        _ = sleep_deadline => {
+            let _ = child.kill().await;
+            Err(AppError::build_timeout())
+        }
+        _ = cancel_watcher => {
+            let _ = child.kill().await;
+            Err(AppError::new("BUILD_CANCELED", "构建已取消"))
+        }
+    };
+    match outcome {
+        Ok(Some(st)) => Ok(std::process::Output {
+            status: st,
+            stdout: out_bytes,
+            stderr: err_bytes,
+        }),
+        Ok(None) => unreachable!("select! 三个分支都给出确定终态"),
+        Err(e) => Err(e),
+    }
+}
+
+/// 取消轮询（与 cpp17 的 wait_cancel 同口径）：每 100ms 查一次标志，置位即返回。
+async fn wait_cancel_pub(cancel: &Arc<AtomicBool>) {
+    while !cancel.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// 从 URL 推导安全的本地文件名：去查询串 / 片段、非法字符换 `_`、缺扩展名时按标签补。
@@ -524,14 +591,20 @@ impl WebExeBuilder {
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入启动器源码失败").with_detail(e.to_string()))?;
 
         // ---- windres：把 index.html 编成 RCDATA 资源 ----
+        // 可取消 + 超时（此前裸 .output().await 既不可取消也无超时，与 cpp17 范式不一致）。
         let windres = gpp.with_file_name("windres.exe");
-        let rc_out = Command::new(&windres)
-            .current_dir(&work)
-            .env("PATH", &path_env)
-            .args(["app.rc", "-o", "app_res.o"])
-            .output()
-            .await
-            .map_err(|e| AppError::new("COMPILE_FAILED", "启动 windres 失败").with_detail(e.to_string()))?;
+        let mut rc_cmd = Command::new(windres.to_string_lossy().to_string());
+        rc_cmd.current_dir(&work);
+        rc_cmd.env("PATH", &path_env);
+        rc_cmd.args(["app.rc", "-o", "app_res.o"]);
+        let rc_out = match run_cancellable(&mut rc_cmd, &cancel, Duration::from_secs(120)).await {
+            Ok(o) => o,
+            Err(e) => {
+                // 取消 / 超时：终止后续 g++，原样上抛（前端 settleStage 据此判终态）
+                log_line(app, build_id, "stderr", format!("windres 终止：{}", e.message));
+                return Err(e);
+            }
+        };
         if !rc_out.status.success() {
             // keep_failed_work：windres/g++ 失败时保留临时构建目录，供事后取证（日志已带尾部 stderr）
             let rc_err = String::from_utf8_lossy(&rc_out.stderr).trim().to_string();
@@ -548,31 +621,35 @@ impl WebExeBuilder {
         // ---- g++：链接成 GUI 子系统程序（-municode 让 wWinMain 生效）----
         // -B 显式告诉 g++ 去哪里找 as/ld/cc1plus/libexec：不再依赖 PATH 继承，
         // 平台进程环境被裁剪（或被杀软改 PATH）时也能链接成功。
-        let cc_out = Command::new(&gpp)
-            .current_dir(&work)
-            .env("PATH", &path_env)
-            .arg("-B")
-            .arg(mingw_bin.as_os_str())
-            .args([
-                "-std=c++17",
-                "-O2",
-                "-static",
-                "-static-libgcc",
-                "-static-libstdc++",
-                "-municode",
-                "-mwindows",
-                "loader.cpp",
-                "app_res.o",
-                "-lshell32",
-                "-lgdiplus",   // 启动屏 GDI+ 渲染
-                "-lgdi32",
-                "-lole32",     // CreateStreamOnHGlobal（启动屏内存流）
-                "-o",
-            ])
-            .arg(out_exe.to_string_lossy().to_string())
-            .output()
-            .await
-            .map_err(|e| AppError::new("COMPILE_FAILED", "启动 g++ 失败").with_detail(e.to_string()))?;
+        let mut cc_cmd = Command::new(gpp.to_string_lossy().to_string());
+        cc_cmd.current_dir(&work);
+        cc_cmd.env("PATH", &path_env);
+        cc_cmd.arg("-B");
+        cc_cmd.arg(mingw_bin.as_os_str());
+        cc_cmd.args([
+            "-std=c++17",
+            "-O2",
+            "-static",
+            "-static-libgcc",
+            "-static-libstdc++",
+            "-municode",
+            "-mwindows",
+            "loader.cpp",
+            "app_res.o",
+            "-lshell32",
+            "-lgdiplus",   // 启动屏 GDI+ 渲染
+            "-lgdi32",
+            "-lole32",     // CreateStreamOnHGlobal（启动屏内存流）
+            "-o",
+        ]);
+        cc_cmd.arg(out_exe.to_string_lossy().to_string());
+        let cc_out = match run_cancellable(&mut cc_cmd, &cancel, Duration::from_secs(300)).await {
+            Ok(o) => o,
+            Err(e) => {
+                log_line(app, build_id, "stderr", format!("g++ 终止：{}", e.message));
+                return Err(e);
+            }
+        };
 
         let stderr = String::from_utf8_lossy(&cc_out.stderr).to_string();
         let stdout = String::from_utf8_lossy(&cc_out.stdout).to_string();

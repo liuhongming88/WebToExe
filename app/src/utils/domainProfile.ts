@@ -67,7 +67,13 @@ export function detectDomain(text: string): DomainTag {
   if (["小说", "网文", "章节", "主角", "剧情", "连载", "番茄小说"].some((k) => t.includes(k))) {
     return "novel";
   }
-  if (["视频", "脚本", "分镜", "口播", "剪辑", "字幕", "短视频", "抖音"].some((k) => t.includes(k))) {
+  // 「脚本」是宽词：既是「视频脚本」也是「Python/ shell 脚本」。单字触发会把代码任务
+  // 误判成 video（用 Python 写个脚本批量改名 → 验收按「时长/镜头数」，代码域被错套视频模板）。
+  // 仅当命中强视频词（视频/分镜/口播/短视频/抖音/剪辑/字幕）才判 video；「脚本」需搭配视频上下文。
+  if (["视频", "分镜", "口播", "剪辑", "短视频", "抖音", "字幕"].some((k) => t.includes(k))) {
+    return "video";
+  }
+  if (t.includes("脚本") && /视频|短片|口播|抖音|分镜|片头|片尾|vlog|短视频/i.test(t)) {
     return "video";
   }
   if (["文档", "报告", "白皮书", "方案", "总结", "论文", "说明书", "prd"].some((k) => t.includes(k))) {

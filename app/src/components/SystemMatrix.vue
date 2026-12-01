@@ -247,7 +247,7 @@ const fortresses = [
 
 <template>
   <Transition name="matrix">
-    <div v-if="show" class="mx-mask" @click.self="close">
+    <div v-if="show" class="mx-mask" @click.self="close" @keydown.esc="close" tabindex="-1">
       <div class="mx-bg" aria-hidden="true">
         <div class="mx-grid"></div>
         <div class="mx-scan"></div>

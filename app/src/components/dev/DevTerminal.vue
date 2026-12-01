@@ -673,19 +673,25 @@ async function send() {
   // 实测 `@值班` 被当成闲聊交给总控，员工岗位一个都没动 —— 真机 r39 抓到的 bug）：
   //   ① @员工 指令 → 员工体系（解析 → 岗位动作/流水线 → 回执）；
   //   ② 其余 → 总控分类派发。
-  if (finalText.startsWith("@")) {
-    const employee = useEmployeeStore();
-    const handled = await employee.runEmployeeCommand(finalText);
-    if (handled) {
-      if (employee.lastResult) dev.log("ok", employee.lastResult);
-      sending.value = false;
-      return;
+  // @员工 与 dispatch 都可能在置 dev.busy 之前 reject（IPC 失败 / 意图解析抛错）：
+  // 没有 try/finally 兜底时 688 行永不可达，sending 永久为 true，「深度思考」提示卡死、
+  // busyTicker 无限走字。finally 里统一收占位（busy 已接棒时不重复清，避免提前收掉）。
+  try {
+    if (finalText.startsWith("@")) {
+      const employee = useEmployeeStore();
+      const handled = await employee.runEmployeeCommand(finalText);
+      if (handled) {
+        if (employee.lastResult) dev.log("ok", employee.lastResult);
+        return;
+      }
     }
+    // 开发者模式的发送同样先过总控（分类 → 派发 API 流水线）
+    await useOrchestratorStore().dispatch(finalText);
+  } catch (e) {
+    dev.log("err", `⚠️ 派发失败：${errMsg(e)}`);
+  } finally {
+    if (!dev.busy) sending.value = false;
   }
-  // 开发者模式的发送同样先过总控（分类 → 派发 API 流水线）
-  await useOrchestratorStore().dispatch(finalText);
-  // 兜底：纯闲聊等路径不会置 busy，这里把占位的「思考中」收掉，避免提示卡住
-  if (!dev.busy) sending.value = false;
 }
 
 /** 忙时点圆形按钮 = 停止当前任务（并取消排队中的任务） */
@@ -698,6 +704,9 @@ function onPrimaryAction() {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  // 中文输入法组词期间（isComposing=true）的回车/Tab 是「确认候选词」，绝不能触发
+  // 发送或插入候选，否则半截拼音会被当成需求派发且草稿被清空（与 MainLayout 主输入框口径一致）。
+  if (e.isComposing) return;
   // @ 候选面板打开时：↑↓ 选择、Enter/Tab 插入、Esc 取消（不能顺手把需求发出去）
   if (mentionOpen.value && mentionList.value.length) {
     const total = mentionList.value.length;

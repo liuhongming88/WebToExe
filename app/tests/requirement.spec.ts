@@ -488,6 +488,10 @@ describe("新领域闸门：只支持 C++ / H5 / Python / APK", () => {
     expect(detectUnsupportedLanguage("用 Rust 写一个命令行工具")).toBe("Rust");
     expect(detectUnsupportedLanguage("帮我用 Go 语言做个爬虫")).toBe("Go");
     expect(detectUnsupportedLanguage("golang 重写这个服务")).toBe("Go");
+    // Go 宽词边界回归（旧规则只认「用 go 写」窄句式，「写个 Go 微服务后端」漏拦）
+    expect(detectUnsupportedLanguage("写个 Go 微服务后端")).toBe("Go");
+    expect(detectUnsupportedLanguage("做个 Go 程序")).toBe("Go");
+    expect(detectUnsupportedLanguage("用 Go 写一个爬虫")).toBe("Go");
     expect(detectUnsupportedLanguage("用 Java 写个桌面程序")).toBe("Java");
     expect(detectUnsupportedLanguage("用 C# 做个计算器")).toBe("C#");
     expect(detectUnsupportedLanguage("Flutter 做一个 App")).toBe("Dart/Flutter");

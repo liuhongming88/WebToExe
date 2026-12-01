@@ -1188,13 +1188,15 @@ impl Cpp17Builder {
             for a in &ext_link_args {
                 link_cmd.arg(a);
             }
+            // ①.5 已部署第三方库的 -L 目录（环境索引主动注入）
+            // ⚠️ GNU ld 的 -L 只对它【之后】出现的 -l 生效，必须先 -L 后 -l，
+            // 否则已部署库必然 `cannot find -lxxx`（首轮链接失败且自愈不认这个错）。
+            for d in &extra_link_dirs {
+                link_cmd.arg("-L").arg(dunce::simplified(d));
+            }
             // ① 链接库智能补齐产物（undefined reference → -l 自动寻址，重试轮生效）
             for l in &extra_libs {
                 link_cmd.arg(format!("-l{l}"));
-            }
-            // ①.5 已部署第三方库的 -L 目录（环境索引主动注入）
-            for d in &extra_link_dirs {
-                link_cmd.arg("-L").arg(dunce::simplified(d));
             }
             link_cmd.arg("-o").arg(dunce::simplified(&out_exe));
 
