@@ -6,8 +6,9 @@
   <div class="me">
     <!-- 顶部动作条 -->
     <div class="me-toolbar">
+      <button class="me-btn dash" @click="dashOpen = true">🛰 打开总控实时大屏</button>
       <button class="me-btn primary" :disabled="st.discovering" @click="discover">
-        {{ st.discovering ? "扫描中…" : "🛰 发现本机多端" }}
+        {{ st.discovering ? "扫描中…" : "发现本机多端" }}
       </button>
       <button class="me-btn" :disabled="!onlineEnds" @click="launchAll">▶ 一键启动全部</button>
       <button class="me-btn" :disabled="!onlineEnds" @click="collabStart">
@@ -15,7 +16,7 @@
       </button>
       <button class="me-btn ghost" :disabled="!st.mergeSummary" @click="copyMerge">⧉ 复制合并摘要</button>
       <span v-if="st.detectedAt" class="me-detected">
-        最近扫描 {{ new Date(st.detectedAt).toLocaleTimeString() }} · 已装 {{ st.foundEnds.length }} · 在线
+        最近扫描 {{ new Date(st.detectedAt).toLocaleTimeString() }} · TICK {{ st.tick }} · 已装 {{ st.foundEnds.length }} · 在线
         {{ onlineEnds }} · 忙 {{ st.busyEnds.length }}
       </span>
     </div>
@@ -148,18 +149,23 @@
         <div v-for="(l, i) in st.logs" :key="i" class="me-log-line">{{ l }}</div>
       </div>
     </div>
+
+    <!-- 全屏总控实时大屏 -->
+    <MultiEndDashboard :visible="dashOpen" @close="dashOpen = false" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useMultiEndStore, type EndRuntimeStatus } from "../../stores/multiEnd";
 import { useProjectStore } from "../../stores/project";
+import MultiEndDashboard from "./MultiEndDashboard.vue";
 
 const st = useMultiEndStore();
 const proj = useProjectStore();
 
 const onlineEnds = computed(() => st.onlineEnds.length);
+const dashOpen = ref(false);
 const taskInput = ref("");
 const cname = ref("");
 const ckind = ref<"agent" | "model" | "ide">("agent");
@@ -169,6 +175,17 @@ const cspec = ref("");
 onMounted(() => {
   if (!st.detectedAt) void st.discover();
 });
+
+// 有子任务开始并行执行 → 自动弹出总控大屏（无需用户逐端查看）
+watch(
+  () => st.busyEnds.length,
+  (n, old) => {
+    if (n > 0 && !old) {
+      dashOpen.value = true;
+      st.log("检测到多端并行执行，已自动打开总控大屏", "ok");
+    }
+  },
+);
 
 function discover() {
   void st.discover();
@@ -276,6 +293,12 @@ function taskLabel(s: string) {
   background: #2563eb;
   border-color: #2563eb;
   color: #fff;
+}
+.me-btn.dash {
+  background: linear-gradient(90deg, rgba(0, 243, 255, 0.2), rgba(232, 121, 249, 0.18));
+  border-color: rgba(0, 243, 255, 0.55);
+  color: #eaffff;
+  font-weight: 700;
 }
 .me-btn.primary:hover:not(:disabled) {
   background: #1d4ed8;

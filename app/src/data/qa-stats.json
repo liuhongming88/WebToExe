@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-01 10:13",
-  "rustTests": 1193,
+  "generatedAt": "2026-12-01 10:35",
+  "rustTests": 1194,
   "rustIgnored": 32,
-  "frontendTests": 2528,
-  "specFiles": 226,
+  "frontendTests": 2538,
+  "specFiles": 228,
   "ipcCommands": 375,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 208636,
-  "frontendLines": 102585,
-  "rustLines": 106051,
+  "codeLines": 210995,
+  "frontendLines": 104903,
+  "rustLines": 106092,
   "builtinSkills": 36,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 933,
-  "commitsLast7d": 245,
-  "commitsToday": 14,
+  "gitCommits": 934,
+  "commitsLast7d": 246,
+  "commitsToday": 15,
   "recentCommits": [
+    {
+      "hash": "5fd48f2",
+      "date": "2026-12-01",
+      "subject": "feat(multiend): 多端协同——平台=总控接管本机 10 个 AI 编译助手（发现/派活/启动/注入/窗口管理/合并）"
+    },
     {
       "hash": "e56b222",
       "date": "2026-12-01",
@@ -66,17 +71,12 @@
       "hash": "82bbafc",
       "date": "2026-12-01",
       "subject": "视频生成：分镜自动生成合成工程（build_project + /video/build-project），出片不再依赖手搭工程"
-    },
-    {
-      "hash": "60c14fc",
-      "date": "2026-12-01",
-      "subject": "feat(guide): 功能引导新增「桌面操作（开发者模式）」组——说人话指令/看做核验闭环/多窗口钉窗/黄框批准四条新手教学"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-18",
-      "n": 35
+      "n": 33
     },
     {
       "date": "11-19",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-01",
-      "n": 14
+      "n": 15
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-12-01",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 340 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 341 次提交",
       "untagged": true
     },
     {
@@ -180,12 +180,12 @@
     }
   ],
   "rustFiles": 140,
-  "stores": 96,
-  "components": 89,
+  "stores": 97,
+  "components": 91,
   "apiModules": 20,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（140 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（226 个 spec）",
+    "frontend": "vitest list --json（228 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

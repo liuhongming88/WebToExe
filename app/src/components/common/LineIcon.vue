@@ -24,6 +24,7 @@ const ICONS: Record<string, string> = {
   search: '<circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />',
   zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9z" />',
   "git-merge": '<circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M6 21V9a9 9 0 0 0 9 9" />',
+  presentation: '<rect x="3" y="4" width="18" height="13" rx="2" /><path d="M3 9h18M9 21h6M12 17v4" />',
   split: '<path d="M12 3v6M12 9 6 15v6M12 9l6 6v6" />',
   plug: '<path d="M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4" />',
   command: '<path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z" />',

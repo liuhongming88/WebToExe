@@ -13,6 +13,8 @@ export interface MultiEndInfo {
   source: "discover" | "preset" | "custom";
   found: boolean;
   processAlive: boolean;
+  /** 命中进程的 pid（实时监控/窗口最小化用；未在跑为 null） */
+  pid: number | null;
   exePath: string | null;
   cliCmd: string | null;
   cliVersion: string | null;
@@ -22,9 +24,10 @@ export interface MultiEndInfo {
 }
 
 export const multiendApi = {
-  /** 检测本机多端（只读，不审批）：进程快照 + 安装路径 + CLI 探活 → 多端清单 */
-  detectEnds: () =>
-    invoke<{ ok: boolean; ends: MultiEndInfo[] }>("detect_ends"),
+  /** 检测本机多端（只读，不审批）：进程快照 + 安装路径 + CLI 探活 → 多端清单。
+   *  light=true 跳过 CLI 探活，供总控大屏实时轮询。 */
+  detectEnds: (light = false) =>
+    invoke<{ ok: boolean; ends: MultiEndInfo[] }>("detect_ends", { light }),
   /** 一键启动某端（detached 子进程，不弹窗）；cmd/args 由前端适配器给出 */
   spawnEnd: (cmd: string, args: string[]) =>
     invoke<{ ok: boolean; pid: number | null; err: string | null }>("spawn_end", {

@@ -42,6 +42,13 @@ export interface SubTask {
   output: string;
 }
 
+/** 总控大屏事件流（结构化，供实时监控看板渲染） */
+export interface MultiEndEvent {
+  ts: number;
+  level: "info" | "ok" | "warn" | "err";
+  msg: string;
+}
+
 /** 每个端适配器：一键启动命令 + Agent 注入命令（按 id 维护，与 Rust CATALOG 对应） */
 interface EndAdapterCmd {
   /** 启动端：可执行 + 参数（detached spawn）。为空则用 detect 的 exePath。 */
@@ -96,6 +103,9 @@ const ADAPTERS: Record<string, EndAdapterCmd> = {
 /** 自定义端持久化 key */
 const CUSTOM_KEY = "wte_multiend_customs";
 
+/** 实时轮询定时器（模块级，不进响应式 state） */
+let monitorTimer: ReturnType<typeof setInterval> | null = null;
+
 function loadCustoms(): MultiEndInfo[] {
   try {
     const raw = localStorage.getItem(CUSTOM_KEY);
@@ -116,6 +126,12 @@ export const useMultiEndStore = defineStore("multiEnd", {
     mergeSummary: "",
     /** 最近一次发现时间戳 */
     detectedAt: 0,
+    /** 实时监控轮询次数（大屏心跳） */
+    tick: 0,
+    /** 实时监控是否开启 */
+    monitoring: false,
+    /** 结构化事件流（大屏右侧数据流） */
+    events: [] as MultiEndEvent[],
     discovering: false,
     launching: false,
     logs: [] as string[],
@@ -128,26 +144,44 @@ export const useMultiEndStore = defineStore("multiEnd", {
     },
     /** 进程在跑的端（在线） */
     onlineEnds(state): MultiEndInfo[] {
-      return state.ends.filter((e) => e.processAlive || state.runtime[e.id]?.pid);
+      return state.ends.filter(
+        (e) => e.processAlive || e.pid || state.runtime[e.id]?.pid,
+      );
     },
     /** 忙的端 */
     busyEnds(state): MultiEndInfo[] {
       return state.ends.filter((e) => state.runtime[e.id]?.status === "busy");
     },
+    /** 大屏统计口径（一屏看清） */
+    stats(state) {
+      const total = state.ends.length;
+      const found = state.ends.filter((e) => e.found).length;
+      const online = state.ends.filter(
+        (e) => e.processAlive || e.pid || state.runtime[e.id]?.pid,
+      ).length;
+      const busy = state.ends.filter((e) => state.runtime[e.id]?.status === "busy").length;
+      const done = state.subtasks.filter((s) => s.status === "done").length;
+      const failed = state.subtasks.filter((s) => s.status === "failed").length;
+      const pending = state.subtasks.filter((s) => s.status === "pending" || s.status === "running").length;
+      return { total, found, online, busy, done, failed, pending, offline: total - online };
+    },
   },
   actions: {
-    log(msg: string) {
+    log(msg: string, level: MultiEndEvent["level"] = "info") {
       const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
       this.logs.push(line);
       if (this.logs.length > 200) this.logs.splice(0, this.logs.length - 200);
-      useLogStore().push("MULTIEND", msg, "info");
+      this.events.push({ ts: Date.now(), level, msg });
+      if (this.events.length > 200) this.events.splice(0, this.events.length - 200);
+      useLogStore().push("MULTIEND", msg, level);
     },
-    /** 发现本机多端：Rust 进程快照 + 安装路径 + CLI 探活，合并自定义端 */
-    async discover() {
+    /** 发现本机多端：Rust 进程快照 + 安装路径 + CLI 探活，合并自定义端。
+     *  light=true 跳过 CLI 探活（实时轮询）；silent=true 不写日志（避免每几秒刷屏）。 */
+    async discover(light = false, silent = false) {
       if (this.discovering) return;
       this.discovering = true;
       try {
-        const r = await api.detectEnds();
+        const r = await api.detectEnds(light);
         if (!r.ok) throw new Error("detect_ends 返回失败");
         // 自定义端优先展示（用户显式加的），再补自动发现
         const merged: MultiEndInfo[] = [...this.customEnds];
@@ -155,28 +189,54 @@ export const useMultiEndStore = defineStore("multiEnd", {
           if (!merged.some((m) => m.id === e.id)) merged.push(e);
         }
         this.ends = merged;
-        // 初始化运行时（保留已有 pid/status）
+        // 初始化 / 刷新运行时（保留 busy/queue，其余按进程实时更新 pid 与在线态）
         for (const e of merged) {
-          if (!this.runtime[e.id]) {
+          const cur = this.runtime[e.id];
+          const livePid = e.pid ?? null;
+          if (!cur) {
             this.runtime[e.id] = {
-              status: e.processAlive ? "idle" : "offline",
-              pid: null,
+              status: e.processAlive || livePid ? "idle" : "offline",
+              pid: livePid,
               taskId: null,
               startedAt: null,
               finishedAt: null,
               lastOutput: "",
               exitCode: null,
             };
+          } else {
+            // 仅当没有平台启动记录时，才用外部进程 pid 填充（平台 spawn 的 pid 优先）
+            if (!cur.pid && livePid) cur.pid = livePid;
+            if (cur.status === "offline" && (e.processAlive || livePid)) cur.status = "idle";
+            if (cur.status === "idle" && !e.processAlive && !cur.pid) cur.status = "offline";
           }
         }
         this.detectedAt = Date.now();
-        const found = merged.filter((e) => e.found).length;
-        const online = merged.filter((e) => e.processAlive).length;
-        this.log(`发现 ${merged.length} 个端（已装 ${found} / 进程在跑 ${online}）`);
+        this.tick += 1;
+        if (!silent) {
+          const found = merged.filter((e) => e.found).length;
+          const online = merged.filter((e) => e.processAlive || e.pid).length;
+          this.log(`发现 ${merged.length} 个端（已装 ${found} / 进程在跑 ${online}）`);
+        }
       } catch (e) {
-        this.log(`发现失败：${errMsg(e)}`);
+        if (!silent) this.log(`发现失败：${errMsg(e)}`, "err");
       } finally {
         this.discovering = false;
+      }
+    },
+    /** 总控大屏：启动实时轮询（light 扫描，默认 4s） */
+    startMonitor(intervalMs = 4000) {
+      if (this.monitoring) return;
+      this.monitoring = true;
+      void this.discover(true, true);
+      monitorTimer = setInterval(() => {
+        void this.discover(true, true);
+      }, Math.max(1500, intervalMs));
+    },
+    stopMonitor() {
+      this.monitoring = false;
+      if (monitorTimer !== null) {
+        clearInterval(monitorTimer);
+        monitorTimer = null;
       }
     },
     /** 一键启动某端（detached spawn，不弹窗） */
@@ -206,6 +266,7 @@ export const useMultiEndStore = defineStore("multiEnd", {
         if (r.ok && r.pid) {
           this.runtime[id] = { ...this.runtime[id], pid: r.pid, status: "idle" };
           end.processAlive = true;
+          end.pid = r.pid;
           this.log(`已启动 ${end.name}（pid ${r.pid}）`);
         } else {
           this.log(`启动失败：${end.name} ${r.err ?? ""}`);
@@ -219,8 +280,8 @@ export const useMultiEndStore = defineStore("multiEnd", {
     /** 协作开始：最小化其它在线端的可见顶层窗口（Win32 SW_MINIMIZE） */
     async minimizeOthers(excludeId?: string) {
       const pids = this.ends
-        .filter((e) => e.id !== excludeId && (e.processAlive || this.runtime[e.id]?.pid))
-        .map((e) => this.runtime[e.id]?.pid)
+        .filter((e) => e.id !== excludeId)
+        .map((e) => e.pid ?? this.runtime[e.id]?.pid)
         .filter((p): p is number => Boolean(p));
       if (!pids.length) {
         this.log("无可最小化的其他端窗口");
@@ -346,8 +407,8 @@ export const useMultiEndStore = defineStore("multiEnd", {
       this.log(`已合并 ${done.length} 个子任务产物`);
     },
     /** 自定义端：添加（本地持久化） */
-    addCustom(c: Omit<MultiEndInfo, "source" | "found">) {
-      const full: MultiEndInfo = { ...c, source: "custom", found: true };
+    addCustom(c: Omit<MultiEndInfo, "source" | "found" | "pid">) {
+      const full: MultiEndInfo = { ...c, source: "custom", found: true, pid: null };
       this.customEnds.push(full);
       localStorage.setItem(CUSTOM_KEY, JSON.stringify(this.customEnds));
       this.ends.push(full);

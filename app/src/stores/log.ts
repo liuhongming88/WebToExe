@@ -28,7 +28,8 @@ export type LogTag =
   | "MCP"
   | "ENV"
   | "SCOUT"
-  | "MULTIEND";
+  | "MULTIEND"
+  | "HTMLDECK";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {

@@ -34,6 +34,8 @@ pub struct EndInfo {
     pub found: bool,
     /// 对应进程是否在跑
     pub process_alive: bool,
+    /// 命中的进程 pid（实时监控/窗口最小化用；未在跑为 None）
+    pub pid: Option<u32>,
     /// 命中可执行完整路径（有则给出）
     pub exe_path: Option<String>,
     /// 任务注入命令（agent 端；model 端为 null）
@@ -169,14 +171,14 @@ fn glob_first(pattern: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-fn alive_image_names() -> std::collections::HashSet<String> {
+fn alive_image_names() -> std::collections::HashMap<String, u32> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
-    let mut set = std::collections::HashSet::new();
+    let mut map = std::collections::HashMap::new();
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot.is_null() || snapshot == -1isize as _ {
-        return set;
+        return map;
     }
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
@@ -190,7 +192,8 @@ fn alive_image_names() -> std::collections::HashSet<String> {
             let lower = name.to_ascii_lowercase();
             let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
             if !stem.is_empty() {
-                set.insert(stem.to_string());
+                // 同名多开（如多个 chrome.exe）保留第一个，足够做「端在跑」判定
+                map.entry(stem.to_string()).or_insert(entry.th32ProcessID);
             }
         }
         first = unsafe { Process32NextW(snapshot, &mut entry) != 0 };
@@ -199,12 +202,12 @@ fn alive_image_names() -> std::collections::HashSet<String> {
         use windows_sys::Win32::Foundation::CloseHandle;
         CloseHandle(snapshot);
     }
-    set
+    map
 }
 
 #[cfg(not(windows))]
-fn alive_image_names() -> std::collections::HashSet<String> {
-    std::collections::HashSet::new()
+fn alive_image_names() -> std::collections::HashMap<String, u32> {
+    std::collections::HashMap::new()
 }
 
 // ---------------------------------------------------------------------------
@@ -371,11 +374,19 @@ const CATALOG: &[CatalogEnd] = &[
 // ---------------------------------------------------------------------------
 
 /// 目录检测核心（同步，可单测）：按 CATALOG 逐项判定进程/路径/CLI，产出端清单。
-fn build_ends(alive: &std::collections::HashSet<String>) -> Vec<EndInfo> {
+/// `light=true` 时跳过 CLI 探活（实时轮询用，避免每几秒起进程）。
+fn build_ends(
+    alive: &std::collections::HashMap<String, u32>,
+    light: bool,
+) -> Vec<EndInfo> {
     let mut ends: Vec<EndInfo> = Vec::new();
     for c in CATALOG {
         // 进程
-        let process_alive = c.image_names.iter().any(|n| alive.contains(&n.to_ascii_lowercase()));
+        let pid = c
+            .image_names
+            .iter()
+            .find_map(|n| alive.get(&n.to_ascii_lowercase()).copied());
+        let process_alive = pid.is_some();
         // 安装路径（精确候选 → 通配兜底）
         let mut exe_path: Option<String> = None;
         for cand in c.exe_candidates {
@@ -393,8 +404,8 @@ fn build_ends(alive: &std::collections::HashSet<String>) -> Vec<EndInfo> {
                 }
             }
         }
-        // CLI 版本（仅 agent 端，短超时）
-        let cli_version = if c.kind == "agent" {
+        // CLI 版本（仅 agent 端，短超时；light 轮询跳过）
+        let cli_version = if !light && c.kind == "agent" {
             c.cli_probe.and_then(probe_version)
         } else {
             None
@@ -407,6 +418,7 @@ fn build_ends(alive: &std::collections::HashSet<String>) -> Vec<EndInfo> {
             source: if c.provider_ref.is_some() { "preset" } else { "discover" }.to_string(),
             found,
             process_alive,
+            pid,
             exe_path,
             cli_cmd: if c.kind == "agent" { c.cli_probe.map(|s| s.split(' ').next().unwrap_or(s).to_string()) } else { None },
             cli_version,
@@ -418,11 +430,11 @@ fn build_ends(alive: &std::collections::HashSet<String>) -> Vec<EndInfo> {
     ends
 }
 
-/// 纯执行：检测本机多端（无审批，只读）
+/// 纯执行：检测本机多端（无审批，只读）。`light=true` 跳过 CLI 探活，供实时轮询。
 #[tauri::command]
-pub async fn detect_ends() -> Result<DetectResult, AppError> {
+pub async fn detect_ends(light: Option<bool>) -> Result<DetectResult, AppError> {
     let alive = alive_image_names();
-    let ends = build_ends(&alive);
+    let ends = build_ends(&alive, light.unwrap_or(false));
     Ok(DetectResult { ok: true, ends })
 }
 
@@ -668,12 +680,13 @@ mod tests {
     #[test]
     fn process_alive_matches_stem_case_insensitive() {
         // 进程快照存「去 .exe 小写」，CATALOG 的 image_names 是显示名——必须能对上。
-        let mut alive = std::collections::HashSet::new();
-        alive.insert("opencode".to_string());
-        alive.insert("workbuddy-app".to_string());
-        let ends = build_ends(&alive);
+        let mut alive = std::collections::HashMap::new();
+        alive.insert("opencode".to_string(), 111u32);
+        alive.insert("workbuddy-app".to_string(), 222u32);
+        let ends = build_ends(&alive, true);
         let oc = ends.iter().find(|e| e.id == "opencode").unwrap();
         assert!(oc.process_alive, "opencode 在线状态应识别");
+        assert_eq!(oc.pid, Some(111), "opencode pid 应透出");
         let wb = ends.iter().find(|e| e.id == "workbuddy").unwrap();
         assert!(wb.process_alive, "workbuddy 在线状态应识别");
     }
@@ -682,15 +695,16 @@ mod tests {
     #[test]
     fn detect_real_machine() {
         let alive = alive_image_names();
-        let ends = build_ends(&alive);
+        let ends = build_ends(&alive, false);
         let found: Vec<&EndInfo> = ends.iter().filter(|e| e.found).collect();
         eprintln!("== 多端检测（真实机，found={}）==", found.len());
         for e in &ends {
             eprintln!(
-                "  {:<10} found={} alive={} src={} exe={} ver={}",
+                "  {:<10} found={} alive={} pid={} src={} exe={} ver={}",
                 e.id,
                 e.found,
                 e.process_alive,
+                e.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
                 e.source,
                 e.exe_path.as_deref().unwrap_or("-"),
                 e.cli_version.as_deref().unwrap_or("-"),

@@ -16,4 +16,5 @@ export type HubTab =
   | "token"
   | "cruise"
   | "roundtable"
-  | "multiend";
+  | "multiend"
+  | "deck";

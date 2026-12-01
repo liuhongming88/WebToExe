@@ -47,6 +47,7 @@ import EndpointCrawlerPanel from "./hub/EndpointCrawlerPanel.vue";
 import GatewaySourcesPanel from "./GatewaySourcesPanel.vue";
 import TeamOfficePanel from "./hub/TeamOfficePanel.vue";
 import MultiEndPanel from "./hub/MultiEndPanel.vue";
+import HtmlDeckPanel from "./hub/HtmlDeckPanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import CruiseConsole from "./hub/CruiseConsole.vue";
 import RoundtableLog from "./hub/RoundtableLog.vue";
@@ -1007,7 +1008,7 @@ async function editPrivateNode(channelId: string) {
 // - 「发现技能 + 天梯热榜」合并为一个【技能天梯热榜】：热榜置顶 + 发现技能 + 已安装 + 添加本地同页折叠；
 //   旧 id "rank" / "installed" / "addlocal" 别名直达，不破坏既有入口。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "multiend";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "multiend" | "deck";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   team: "office",
@@ -1059,7 +1060,8 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group:
   { id: "token", label: "Token 福利", icon: "gift", group: "资源", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
   { id: "mobile", label: "手机遥控", icon: "phone", group: "资源", tip: "同一 WiFi 扫码直连；两端都登录 Tailscale 可 4G/5G 跨网；支持一键生成直连 APK" },
 
-  // ④ 提示词放最右
+  // ④ 提示词放最右；HTML 演示紧邻其左
+  { id: "deck", label: "HTML 演示", icon: "presentation", group: "工具", tip: "输入主题 → AI 生成整套单文件网页幻灯片：可交互、可全屏放映、可保存/下载，把幻灯片做成网页体验" },
   { id: "prompts", label: "提示词", icon: "sparkle", group: "工具", tip: "prompts.chat 搜索 · 一键存为技能" },
 ];
 
@@ -2335,6 +2337,11 @@ watch(
           <!-- ---- Tab · 🤝 多端协同（平台=总控，本机 AI 工具接成多端） ---- -->
           <div v-show="activeTab === 'multiend'" class="ext-section">
             <MultiEndPanel />
+          </div>
+
+          <!-- ---- Tab · ◈ HTML 演示（网页幻灯片，AI 生成 + 内置浏览器放映） ---- -->
+          <div v-show="activeTab === 'deck'" class="ext-section">
+            <HtmlDeckPanel />
           </div>
 
           <!-- ---- Tab · 🔥 技能天梯热榜（热榜 + 发现技能 + 已安装 + 添加本地，四区可折叠） ---- -->
