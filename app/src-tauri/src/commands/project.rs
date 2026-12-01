@@ -1349,6 +1349,103 @@ pub async fn clear_snapshots(root: String) -> Result<bool, AppError> {
     Ok(true)
 }
 
+/// 文件树列表项（只回传路径与字节数，不读内容）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileEntry {
+    pub path: String,
+    pub bytes: usize,
+}
+
+/// list_project_files({ root }) -> ProjectFileEntry[]
+///
+/// 右栏「项目文件」树的数据源：递归项目根，只列可识别的源码/文本文件（含配置），
+/// 剪枝噪声目录（node_modules/target…）与 `.wte-snapshots`（快照是历史副本，不能混进当前树），
+/// 不读文件内容；前端点击某个文件后再用 read_project_files 按需读取。
+#[tauri::command]
+pub async fn list_project_files(root: String) -> Result<Vec<ProjectFileEntry>, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let mut out: Vec<ProjectFileEntry> = Vec::new();
+    let walker = walkdir::WalkDir::new(&root_path)
+        .follow_links(false)
+        .max_depth(8)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 || !e.file_type().is_dir() {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !(name == SNAPSHOT_DIR || is_noise_dir(&name))
+        })
+        .filter_map(|e| e.ok());
+    for f in walker {
+        if out.len() >= MAX_STAT_FILES {
+            break;
+        }
+        if !f.file_type().is_file() || !is_probe_source_ext(f.path()) {
+            continue;
+        }
+        let rel = f
+            .path()
+            .strip_prefix(&root_path)
+            .unwrap_or(f.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_noise_file(&rel) {
+            continue;
+        }
+        let bytes = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+        out.push(ProjectFileEntry { path: rel, bytes });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// 快照文件内容（Diff 审阅左栏：前 = 该轮快照）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotFileContent {
+    pub path: String,
+    /// 该轮快照是否包含此文件；false = 当前文件在本轮快照之后才新增
+    pub present: bool,
+    pub code: String,
+}
+
+/// read_snapshot_file({ root, round, path }) -> SnapshotFileContent
+///
+/// Diff 审阅左栏：读取第 round 轮快照里的单个文件内容（与当前文件内容在前端做 Diff）。
+/// 路径校验与快照写入同口径（必须在 src/ 下、无 `..` / 反斜杠）。
+#[tauri::command]
+pub async fn read_snapshot_file(
+    root: String,
+    round: u32,
+    path: String,
+) -> Result<SnapshotFileContent, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let rel = path.trim().replace('\\', "/").trim_start_matches("./").to_string();
+    if !safe_snapshot_rel(&rel) {
+        return Err(AppError::new(
+            "SNAPSHOT_INVALID",
+            format!("快照文件路径不安全：{rel}"),
+        ));
+    }
+    let round_dir = snapshots_root(&root_path).join(format!("round-{round}"));
+    if !round_dir.is_dir() {
+        return Err(AppError::new(
+            "SNAPSHOT_NOT_FOUND",
+            format!("第 {round} 轮快照不存在（可能已被清理或回滚）"),
+        ));
+    }
+    let file = round_dir.join(&rel);
+    let present = file.is_file();
+    let code = if present {
+        std::fs::read_to_string(&file).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(SnapshotFileContent { path: rel, present, code })
+}
+
 // ---------- MinGW 宽字符本地兜底 ----------
 
 /// 跳过以 `i` 处双引号开始的字符串字面量，返回结束引号后一位。
@@ -5925,6 +6022,36 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
                 .is_empty(),
             "全新工程不应产生快照"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文件树数据源：只列当前源码并跳过 .wte-snapshots；read_snapshot_file 能读回快照内容，
+    /// 快照里不存在的文件返回 present=false。
+    #[tokio::test]
+    async fn list_project_files_skips_snapshots_and_reads_snapshot_file() {
+        let dir = std::env::temp_dir().join(format!("wte_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".wte-snapshots/round-1/src")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.cpp"), "// current").unwrap();
+        std::fs::write(dir.join(".wte-snapshots/round-1/src/main.cpp"), "// old").unwrap();
+
+        let root = dir.to_string_lossy().to_string();
+        let files = super::list_project_files(root.clone()).await.unwrap();
+        assert_eq!(files.len(), 1, "快照副本不能出现在文件树：{files:?}");
+        assert_eq!(files[0].path, "src/main.cpp");
+
+        let snap = super::read_snapshot_file(root.clone(), 1, "src/main.cpp".to_string())
+            .await
+            .unwrap();
+        assert!(snap.present);
+        assert_eq!(snap.code, "// old");
+
+        let missing = super::read_snapshot_file(root, 1, "src/new.cpp".to_string())
+            .await
+            .unwrap();
+        assert!(!missing.present);
+        assert_eq!(missing.code, "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

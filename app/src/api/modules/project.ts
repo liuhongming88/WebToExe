@@ -1,6 +1,6 @@
 // project 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { AnalyzeResult, AuditStats, ExternalToolStatus, HistoryEntry, HistoryMeta, ProjectMeta, RecentProject, RootProbe, SelectFilesResult, SourceBundle, SquashResult, UiStyleOutcome, WindowPixels } from "../types";
+import type { AnalyzeResult, AuditStats, ExternalToolStatus, HistoryEntry, HistoryMeta, ProjectFileEntry, ProjectMeta, RecentProject, RootProbe, SelectFilesResult, SourceBundle, SquashResult, UiStyleOutcome, WindowPixels } from "../types";
 export const projectApi = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
 /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回英文物理目录名 */
@@ -70,6 +70,8 @@ export const projectApi = {
 /** Project RAG 第二步：只读取点名文件的完整源码（白名单过滤） */
   readProjectFiles: (root: string, paths: string[]) =>
     invoke<SourceBundle>("read_project_files", { root, paths }),
+/** 右栏「项目文件」树：列出项目全部源码/文本文件（跳过噪声目录与快照目录，不读内容） */
+  listProjectFiles: (root: string) => invoke<ProjectFileEntry[]>("list_project_files", { root }),
 /** 副大脑 RAG 选文件：按「目录树+签名」挑出相关文件，失败返回空列表走启发式 */
   selectProjectFiles: (requirement: string, tree: string, candidates: string[]) =>
     invoke<SelectFilesResult>("select_project_files", { requirement, tree, candidates }),

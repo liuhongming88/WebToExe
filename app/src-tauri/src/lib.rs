@@ -389,6 +389,8 @@ pub fn run() {
             commands::project::list_snapshots,
             commands::project::rollback_snapshot,
             commands::project::clear_snapshots,
+            commands::project::read_snapshot_file,
+            commands::project::list_project_files,
             commands::project::analyze_project,
             commands::project::audit_project_stats,
             commands::project::read_project_files,

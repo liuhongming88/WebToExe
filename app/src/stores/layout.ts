@@ -4,6 +4,8 @@ import { defineStore } from "pinia";
 
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
+// P0-1 项目文件树：右栏代码区左侧的文件树 / Diff 审阅侧栏（默认关闭，避免挤占 Monaco）
+const LS_FILES = "webtoexe.layout.showFiles";
 // v2：产物列表面板改为默认可显隐（左栏唯一的常驻板块），升 key 让旧的隐式 "0" 失效一次
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts.v2";
 // 新手引导是否已完成（"1"=已登录完成，与 OnboardingOverlay 旧 key 保持一致）
@@ -46,6 +48,8 @@ export const useLayoutStore = defineStore("layout", {
       showCode: blankRight ? true : codeOn,
       /** 是否显示执行日志（默认开，占下半区一半高度） */
       showLog: blankRight ? true : logOn,
+      /** 是否显示右栏「项目文件」侧栏（文件树 + Diff 审阅；默认关） */
+      showFiles: readBool(LS_FILES, false),
       /** 是否显示构建产物（左栏产物列表；默认开，可折叠/隐藏） */
       showArtifacts: readBool(LS_ARTIFACTS, true),
       /**
@@ -109,6 +113,11 @@ export const useLayoutStore = defineStore("layout", {
     },
     toggleLog() {
       this.showLog = !this.showLog;
+    },
+    /** 项目文件侧栏：打开时同时确保代码区可见（否则侧栏挂在隐藏的右栏里看不见） */
+    toggleFiles() {
+      this.showFiles = !this.showFiles;
+      if (this.showFiles) this.showCode = true;
     },
     toggleArtifacts() {
       this.showArtifacts = !this.showArtifacts;
@@ -198,6 +207,7 @@ export function watchLayoutPersist() {
   store.$subscribe((_mutation, state) => {
     localStorage.setItem(LS_CODE, state.showCode ? "1" : "0");
     localStorage.setItem(LS_LOG, state.showLog ? "1" : "0");
+    localStorage.setItem(LS_FILES, state.showFiles ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
     localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
   });

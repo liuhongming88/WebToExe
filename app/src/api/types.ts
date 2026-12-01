@@ -550,6 +550,19 @@ export interface SourceBundle {
   truncated: boolean;
 }
 
+/** 项目文件树节点（list_project_files）：只含路径与字节数，内容按需读取 */
+export interface ProjectFileEntry {
+  path: string;
+  bytes: number;
+}
+
+/** 快照文件内容（read_snapshot_file）：Diff 审阅左栏，present=false 表示该轮还没有此文件 */
+export interface SnapshotFileContent {
+  path: string;
+  present: boolean;
+  code: string;
+}
+
 /** 项目目录体检结果：选完目录就知道它是不是真的「项目源码目录」 */
 export interface RootProbe {
   exists: boolean;

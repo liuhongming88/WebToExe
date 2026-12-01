@@ -1,6 +1,6 @@
 // desktop 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { BookExtractResult, ChordResult, ClickResult, ClipboardResult, DesktopActDto, DesktopFindDto, DesktopLookDto, DesktopSnapshotDto, DragResult, EverythingResult, ForegroundResult, KeyResult, PointResult, SizeResult, TailscaleStatus, UpscaleResult, WindowPixels } from "../types";
+import type { BookExtractResult, ChordResult, ClickResult, ClipboardResult, DesktopActDto, DesktopFindDto, DesktopLookDto, DesktopSnapshotDto, DragResult, EverythingResult, ForegroundResult, KeyResult, PointResult, SizeResult, SnapshotFileContent, TailscaleStatus, UpscaleResult, WindowPixels } from "../types";
 export const desktopApi = {
 /** V8.0 Agent Reach · 更新/设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等） */
   apiKeySet: (pluginId: string, apiKey: string) =>
@@ -24,6 +24,9 @@ export const desktopApi = {
 /** 回到第 N 轮：还原该轮快照的文件并删除该轮及更新轮的快照 */
   rollbackSnapshot: (root: string, round: number) =>
     invoke<string[]>("rollback_snapshot", { root, round }),
+/** Diff 审阅：读取某轮快照里的单个文件内容（present=false 表示该轮还没有此文件） */
+  readSnapshotFile: (root: string, round: number, path: string) =>
+    invoke<SnapshotFileContent>("read_snapshot_file", { root, round, path }),
 /** 构建成功后清理全部检查点快照 */
   clearSnapshots: (root: string) => invoke<boolean>("clear_snapshots", { root }),
 /** 模块四 · 独立窗口像素探针：给一个 pid 抓一次窗口，判定空白/黑屏/白屏 */

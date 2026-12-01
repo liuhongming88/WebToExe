@@ -9,6 +9,7 @@ import TraceTimeline from "../trace/TraceTimeline.vue";
 import CodePreview from "../code/CodePreview.vue";
 import LogDrawer from "../code/LogDrawer.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
+import ProjectFilesPanel from "../code/ProjectFilesPanel.vue";
 import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
@@ -1561,6 +1562,7 @@ onBeforeUnmount(() => {
         <!-- 构建产物列表（原中栏板块下沉到左栏） -->
         <div class="rail-list">
           <ArtifactsPanel />
+          <ProjectFilesPanel v-if="layout.showFiles" />
         </div>
 
         <!-- 贴底工具组（margin-top: auto 自动推到底部）：
@@ -1587,6 +1589,19 @@ onBeforeUnmount(() => {
               <path d="M9 6l-4 6 4 6M15 6l4 6-4 6" />
             </svg>
             <span class="txt">代码预览</span>
+          </button>
+          <!-- P0-1 项目文件：右栏文件树 + 检查点 Diff 审阅侧栏（打开时自动展开代码区） -->
+          <button
+            class="rail-btn"
+            :class="{ active: layout.showFiles }"
+            :title="layout.showFiles ? '收起项目文件侧栏' : '显示项目文件树 / Diff 审阅'"
+            @click="layout.toggleFiles()"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
+              <path d="M3 11h18" />
+            </svg>
+            <span class="txt">项目文件</span>
           </button>
           <button
             class="rail-btn"
@@ -2064,7 +2079,7 @@ onBeforeUnmount(() => {
 /* 左栏折叠态：min-width 让位 + 清掉 padding/border，宽度真正为 0（否则 padding 8px+border 仍残留 ~17px） */
 .rail.collapsed { min-width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
-.rail-list { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.rail-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 /* 底部工具组最上面的「项目列表」：与其他开关同一套中性样式，不再常亮蓝色 */
 .rail-btn.new { margin-bottom: 6px; }
 .rail-btn {
