@@ -237,7 +237,8 @@ pub fn png_to_multi_ico(png: &[u8]) -> Result<Vec<u8>, AppError> {
 
     // 组 ICO 容器
     let count = frames.len() as u16;
-    let mut out = Vec::with_capacity(6 + 16 * count as usize + frames.iter().map(|f| f.len()).sum::<usize>());
+    let mut out =
+        Vec::with_capacity(6 + 16 * count as usize + frames.iter().map(|f| f.len()).sum::<usize>());
     out.extend_from_slice(&0u16.to_le_bytes()); // reserved = 0
     out.extend_from_slice(&1u16.to_le_bytes()); // type = 1 (ICON)
     out.extend_from_slice(&count.to_le_bytes());
@@ -317,20 +318,34 @@ mod tests {
         // 最后一个 entry 的 offset + bytesInRes 应落在文件末尾
         let last = 6 + (count - 1) * 16;
         let last_off = u32::from_le_bytes([
-            ico[last + 12], ico[last + 13], ico[last + 14], ico[last + 15],
+            ico[last + 12],
+            ico[last + 13],
+            ico[last + 14],
+            ico[last + 15],
         ]) as usize;
-        let last_len = u32::from_le_bytes([
-            ico[last + 8], ico[last + 9], ico[last + 10], ico[last + 11],
-        ]) as usize;
-        assert_eq!(last_off + last_len, ico.len(), "ICO 数据必须严丝合缝到文件尾");
+        let last_len =
+            u32::from_le_bytes([ico[last + 8], ico[last + 9], ico[last + 10], ico[last + 11]])
+                as usize;
+        assert_eq!(
+            last_off + last_len,
+            ico.len(),
+            "ICO 数据必须严丝合缝到文件尾"
+        );
 
         // 每帧是合法 PNG（PNG 魔数）
         for (i, &size) in ICO_SIZES.iter().enumerate() {
             let base = 6 + i * 16;
             let off = u32::from_le_bytes([
-                ico[base + 12], ico[base + 13], ico[base + 14], ico[base + 15],
+                ico[base + 12],
+                ico[base + 13],
+                ico[base + 14],
+                ico[base + 15],
             ]) as usize;
-            assert_eq!(&ico[off..off + 4], &[0x89, b'P', b'N', b'G'], "尺寸 {size} 帧必须是 PNG");
+            assert_eq!(
+                &ico[off..off + 4],
+                &[0x89, b'P', b'N', b'G'],
+                "尺寸 {size} 帧必须是 PNG"
+            );
         }
     }
 

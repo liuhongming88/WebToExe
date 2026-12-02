@@ -1,39 +1,15 @@
-// 🎁 Token 福利聚合 + 卡牌养成（V8.0 用户增长功能）
+// Token 福利聚合：官方活动清单、真实 HTTP 核实与雷达扫描。
 //
-// 定位：把「全网免费 Token 福利」做成可收集的卡牌，用每日领取的连续天数驱动
-// 卡牌等级进化（白卡 1–6 天 → 蓝卡 7 天 → 金卡 15 天 → 闪卡 30 天），
-// 让用户直观感到「这软件在帮我省钱」，提升留存。
-//
-// 数据来源（V8.0 正式版）：
-// - 活动清单 / 领取状态 / 连续天数 **以后端 `commands/welfare.rs` 为唯一数据源**，
-//   落盘在 `%APPDATA%/WebToExeLhm/welfare/state.json`（原子写）；
-// - 本文件的 `seedCampaigns()` 只是「后端不可用」时的离线兜底（浏览器预览 / 单测环境）；
-// - localStorage 保留为第二副本：JSON 落盘失败时至少不丢当日领取状态。
-//
-// 稳定性约束：纯前端 + 一个独立 JSON 文件，不触碰编译/构建/主脑工具链。
+// 活动缓存与扫描时间以后端 commands/welfare.rs 为唯一数据源；
+// 本文件的 seedCampaigns() 仅用于后端不可用时的浏览器预览和单测。
+// 这里不记录领取行为、不推导用户余额；真实领取和到账额度以平台官方控制台为准。
 import { defineStore } from "pinia";
 import { api, errMsg, type RadarItemDto, type WelfareCampaignDto, type WelfareProbeDto } from "../api/invoke";
 
-const LS_KEY = "webtoexe.token.welfare.v1";
-
-/** 单张福利卡牌的数据形态（与后端 WelfareCampaign 一一对应） */
+/** 一条福利活动的数据形态（与后端 WelfareCampaign 一一对应）。 */
 export type WelfareCampaign = WelfareCampaignDto;
 
-/** 卡牌等级：0 白卡 / 1 蓝卡 / 2 金卡 / 3 闪卡 */
-export type CardLevel = 0 | 1 | 2 | 3;
-
-/** 等级阈值（连续领取天数）→ 等级 */
-export const LEVEL_THRESHOLDS: Array<{ level: CardLevel; min: number; label: string; short: string }> = [
-  { level: 0, min: 1, label: "普通白卡", short: "白卡" },
-  { level: 1, min: 7, label: "稀有蓝卡", short: "蓝卡" },
-  { level: 2, min: 15, label: "史诗金卡", short: "金卡" },
-  { level: 3, min: 30, label: "传说闪卡", short: "闪卡" },
-];
-
-/**
- * 离线兜底福利清单 —— 仅在后端命令不可用时使用。
- * 正式数据源是 Rust 侧 `builtin_campaigns()`（含分步代领指引与核实锚点）。
- */
+/** 离线兜底活动清单，仅在后端命令不可用时使用。 */
 function seedCampaigns(): WelfareCampaign[] {
   return [
     {
@@ -127,46 +103,7 @@ function seedCampaigns(): WelfareCampaign[] {
   ];
 }
 
-/** 本地日期 YYYY-MM-DD（用本地时区，避免 UTC 跨天误判连续打卡） */
-function todayStr(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-/** 指定日期往前推 n 天的 YYYY-MM-DD */
-function dateBack(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  const p = (x: number) => String(x).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-interface Persisted {
-  claimed: Record<string, string>;
-  streak: number;
-  lastClaimDate: string;
-  lastChecked: number;
-}
-
-function loadPersisted(): Persisted {
-  const empty: Persisted = { claimed: {}, streak: 0, lastClaimDate: "", lastChecked: 0 };
-  try {
-    const raw = localStorage.getItem(LS_KEY);
-    if (!raw) return empty;
-    const obj = JSON.parse(raw) as Partial<Persisted>;
-    return {
-      claimed: obj.claimed && typeof obj.claimed === "object" ? obj.claimed : {},
-      streak: Number.isFinite(obj.streak) ? Number(obj.streak) : 0,
-      lastClaimDate: typeof obj.lastClaimDate === "string" ? obj.lastClaimDate : "",
-      lastChecked: Number.isFinite(obj.lastChecked) ? Number(obj.lastChecked) : 0,
-    };
-  } catch {
-    return empty;
-  }
-}
-
-/** 🎫 用户自定义添加的「领取额度卡片」（仅本地保存，不污染后端福利库） */
+/** 用户自定义活动仅在本地保存，不写入后端官方活动库。 */
 const CUSTOM_LS_KEY = "webtoexe.token.welfare.custom.v1";
 const CUSTOM_CAP = 50;
 
@@ -194,33 +131,11 @@ function persistCustomCampaigns(list: WelfareCampaign[]): void {
   try {
     localStorage.setItem(CUSTOM_LS_KEY, JSON.stringify(list.slice(0, CUSTOM_CAP)));
   } catch {
-    /* 配额满 / 隐私模式：自定义卡片不落盘也不影响主流程 */
+    /* 配额满 / 隐私模式：自定义活动不落盘也不影响主流程。 */
   }
 }
 
-/** 连续天数 → 卡牌等级（0 天按白卡处理） */
-function levelOf(streak: number): CardLevel {
-  if (streak >= 30) return 3;
-  if (streak >= 15) return 2;
-  if (streak >= 7) return 1;
-  return 0;
-}
-
-/** 距离下一等级还差几天（已满级返回 null） */
-function daysToNext(streak: number): { next: number | null; days: number; label: string } {
-  const order = [7, 15, 30];
-  for (const t of order) {
-    if (streak < t) return { next: t, days: t - streak, label: levelLabelOf(t) };
-  }
-  return { next: null, days: 0, label: "" };
-}
-
-function levelLabelOf(streak: number): string {
-  const lv = levelOf(streak);
-  return LEVEL_THRESHOLDS[lv].label;
-}
-
-/** 核实状态的中文短标签（UI 角标用） */
+/** 核实状态的中文短标签。 */
 export const PROBE_LABEL: Record<string, { text: string; tone: "ok" | "dead" | "warn" | "bad" }> = {
   live: { text: "活动在线", tone: "ok" },
   ended: { text: "已结束", tone: "dead" },
@@ -229,145 +144,35 @@ export const PROBE_LABEL: Record<string, { text: string; tone: "ok" | "dead" | "
 };
 
 export const useTokenWelfareStore = defineStore("tokenWelfare", {
-  state: () => {
-    const p = loadPersisted();
-    return {
-      campaigns: seedCampaigns(),
-      /** 用户自定义添加的领取额度卡（与内置/雷达卡并列展示，仅本地保存） */
-      customCampaigns: loadCustomCampaigns(),
-      claimed: p.claimed as Record<string, string>,
-      streak: p.streak,
-      lastClaimDate: p.lastClaimDate,
-      /** 上次抓取/核实时间（毫秒） */
-      lastSync: p.lastChecked,
-      /** 每张卡的核实结果：id -> probe */
-      probes: {} as Record<string, WelfareProbeDto>,
-      /** 📡 Token 雷达：上次扫描时间（毫秒；0=从未） */
-      radarAt: 0,
-      /** 📡 Token 雷达：本次/上次提取到的结构化福利条目 */
-      radarItems: [] as RadarItemDto[],
-      /** 📡 Token 雷达：正在扫描中 */
-      radarScanning: false,
-      /** ✨ 本次雷达新发现的卡牌 id（用于「✨ 新发现」角标 + 翻转入库动效，点开后清除） */
-      newCardIds: [] as string[],
-      /** 后端 JSON 库路径（空=未连上后端） */
-      storePath: "",
-      /** 数据落在哪：json=后端落盘 / local=浏览器预览（仅 localStorage） */
-      storage: "local" as "json" | "local",
-      /** 是否已尝试过后端加载（避免重复 init） */
-      inited: false,
-      /** 正在抓取福利源 */
-      syncing: false,
-      /** Demo 用：临时覆盖连续天数（<0 表示不覆盖，用真实值），方便一眼看全四级卡面 */
-      demoStreak: -1,
-    };
-  },
+  state: () => ({
+    campaigns: seedCampaigns(),
+    customCampaigns: loadCustomCampaigns(),
+    /** 上次抓取/核实时间（毫秒）。 */
+    lastSync: 0,
+    probes: {} as Record<string, WelfareProbeDto>,
+    radarAt: 0,
+    radarItems: [] as RadarItemDto[],
+    radarScanning: false,
+    /** 本次雷达新增的活动 id，查看详情后清除标记。 */
+    newCampaignIds: [] as string[],
+    storePath: "",
+    storage: "local" as "json" | "local",
+    inited: false,
+    syncing: false,
+  }),
   getters: {
-    /** 全部可展示卡牌 = 内置/雷达卡 + 用户自定义卡 */
     allCampaigns(state): WelfareCampaign[] {
       return [...state.campaigns, ...state.customCampaigns];
     },
-    /** 已领取（点亮）卡牌数 */
-    claimedCount(state): number {
-      return this.allCampaigns.filter((c) => !!state.claimed[c.id]).length;
-    },
-    totalCount(state): number {
-      return state.campaigns.length + state.customCampaigns.length;
-    },
-    /** 有效连续天数：断签（上次领取早于昨天）则归零 */
-    effectiveStreak(state): number {
-      if (state.demoStreak >= 0) return state.demoStreak;
-      const today = todayStr();
-      const yest = dateBack(1);
-      if (state.lastClaimDate === today || state.lastClaimDate === yest) return state.streak;
-      return 0;
-    },
-    /** 今日是否已至少领过一张（决定顶栏提示） */
-    claimedToday(state): boolean {
-      return state.lastClaimDate === todayStr();
-    },
-    level(): CardLevel {
-      return levelOf(this.effectiveStreak);
-    },
-    /** 当前等级中文名，如「稀有蓝卡」 */
-    levelLabel(): string {
-      return LEVEL_THRESHOLDS[this.level].label;
-    },
-    /** 当前等级短名，如「蓝卡」 */
-    levelShort(): string {
-      return LEVEL_THRESHOLDS[this.level].short;
-    },
-    /** 距离下一级 */
-    nextLevel(): { next: number | null; days: number; label: string } {
-      return daysToNext(this.effectiveStreak);
-    },
-    /** 进度百分比（当前等级区间内的完成度，用于顶部进度条） */
-    progressPct(): number {
-      const s = this.effectiveStreak;
-      const order = [1, 7, 15, 30];
-      // 找到当前所在区间 [lo, hi)
-      if (s >= 30) return 100;
-      let lo = 1;
-      let hi = 7;
-      for (let i = 0; i < order.length; i++) {
-        if (s < order[i]) {
-          hi = order[i];
-          lo = i === 0 ? 0 : order[i - 1];
-          break;
-        }
-      }
-      if (hi <= lo) return 100;
-      return Math.max(0, Math.min(100, Math.round(((s - lo) / (hi - lo)) * 100)));
-    },
-    /** 某张卡今天是否已领取（跨天自动重置：每天可以重新领） */
-    isClaimed(state) {
-      return (id: string): boolean => state.claimed[id] === todayStr();
-    },
-    /** 某张卡当前应显示的等级（今天已领过 → 跟随全局等级；未领 → 0） */
-    cardLevel(state) {
-      return (id: string): CardLevel => (state.claimed[id] === todayStr() ? this.level : 0);
-    },
-    /** 某张卡的核实结果（没核实过返回 undefined） */
     probeOf(state) {
       return (id: string): WelfareProbeDto | undefined => state.probes[id];
     },
-    /** 在线活动数（核实结果为 live 的条数） */
     liveCount(state): number {
       return Object.values(state.probes).filter((p) => p.status === "live").length;
     },
   },
   actions: {
-    /** 仅写 localStorage 副本（后端落盘失败时的保命兜底） */
-    persistLocal() {
-      try {
-        const data: Persisted = {
-          claimed: this.claimed,
-          streak: this.streak,
-          lastClaimDate: this.lastClaimDate,
-          lastChecked: this.lastSync,
-        };
-        localStorage.setItem(LS_KEY, JSON.stringify(data));
-      } catch {
-        /* 持久化失败仅影响下次启动，不影响本次交互 */
-      }
-    },
-    /** 落盘：localStorage 即时写 + 后端 JSON 异步写（不阻塞 UI） */
-    persist() {
-      this.persistLocal();
-      if (this.storage !== "json") return;
-      void api
-        .welfareSave(this.claimed, this.streak, this.lastClaimDate)
-        .then((r) => {
-          if (r?.path) this.storePath = r.path;
-        })
-        .catch(() => {
-          /* 落盘失败不影响交互；下次 claim 会重试 */
-        });
-    },
-    /**
-     * 启动初始化：从后端 JSON 库加载（首次运行则后端返回内置清单）。
-     * 后端不可用（浏览器预览 / 非 Tauri 环境）→ 保持 seed + localStorage。
-     */
+    /** 启动时加载后端活动库；后端不可用时保留内置预览数据。 */
     async init(): Promise<void> {
       if (this.inited) return;
       this.inited = true;
@@ -375,71 +180,20 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         const d = await api.welfareLoad();
         if (!d || !Array.isArray(d.campaigns) || d.campaigns.length === 0) return;
         this.campaigns = d.campaigns;
-        // 后端有记录则以后端为准；后端为空而本地有记录（首次升级）则把本地推上去
-        const backendHasState = !!d.lastClaimDate || Object.keys(d.claimed || {}).length > 0;
-        if (backendHasState) {
-          this.claimed = d.claimed || {};
-          this.streak = d.streak || 0;
-          this.lastClaimDate = d.lastClaimDate || "";
-        }
-        this.lastSync = d.lastSync || this.lastSync;
+        this.lastSync = d.lastSync || 0;
         this.storePath = d.storePath || "";
-        // 📡 Token 雷达：读取上次扫描时间（卡牌页展示「上次雷达扫描于…」）
         this.radarAt = d.lastRadar || 0;
         this.storage = "json";
-        if (!backendHasState && (Object.keys(this.claimed).length > 0 || this.lastClaimDate)) {
-          this.persist(); // 首次升级：把 localStorage 里的旧战绩迁移到 JSON 库
-        } else {
-          this.persistLocal();
-        }
       } catch {
         this.storage = "local";
       }
-      // 距上次抓取超过 24 小时：面板首次打开时静默刷新一次（不弹 toast，不阻塞 UI）
+      // 距上次抓取超过 24 小时，面板首次打开时静默刷新一次。
       const DAY_MS = 86_400_000;
       if (this.storage === "json" && Date.now() - this.lastSync > DAY_MS) {
         void this.sync();
       }
     },
-    /**
-     * 领取一张卡：点亮卡面并推进连续天数。
-     * V8.2：走后端 welfare_claim 原子命令（独占读写 store，落 claims.json 供联邦聚合）。
-     * 后端不可用时（浏览器预览）降级为 localStorage 本地逻辑。
-     * @returns already=true 表示这张卡已领过（重复点击不重复计数）
-     */
-    async claim(id: string): Promise<{ ok: boolean; already: boolean }> {
-      // 后端可用（Tauri 环境）→ 走原子命令
-      if (this.storage === "json") {
-        try {
-          const r = await api.welfareClaim(id);
-          if (r.ok) {
-            this.claimed = { ...this.claimed, [id]: new Date().toISOString().slice(0, 10) };
-            this.streak = r.streak;
-            this.lastClaimDate = r.lastClaimDate;
-            this.persistLocal();
-            return { ok: true, already: r.already };
-          }
-        } catch {
-          // 后端临时不可用 → 降级到本地逻辑（跟下面浏览器预览同路径）
-        }
-      }
-      // 降级路径：localStorage 本地逻辑（浏览器预览 / 后端不可用）
-      const today = todayStr();
-      const yest = dateBack(1);
-      const alreadyToday = this.lastClaimDate === today;
-      const alreadyCard = !!this.claimed[id];
-      if (!alreadyToday) {
-        this.streak = this.lastClaimDate === yest ? Math.max(1, this.streak + 1) : 1;
-        this.lastClaimDate = today;
-      }
-      this.claimed = { ...this.claimed, [id]: today };
-      this.persist();
-      return { ok: true, already: alreadyCard };
-    },
-    /**
-     * 抓取福利源 + 全量核实（真实 HTTP）：并发探测各平台活动页，
-     * 判定 live/ended/unknown/unreachable，抓到截止日则刷新卡面。
-     */
+    /** 并发核实全部官方活动页，并刷新真实截止日期缓存。 */
     async sync(): Promise<{ ok: boolean; msg: string }> {
       if (this.syncing) return { ok: false, msg: "正在抓取中，请稍候…" };
       if (this.storage !== "json") {
@@ -453,7 +207,6 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         for (const p of r.results) map[p.id] = p;
         this.probes = map;
         this.lastSync = r.lastSync;
-        this.persistLocal();
         const secs = (r.elapsedMs / 1000).toFixed(1);
         return {
           ok: true,
@@ -465,7 +218,7 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         this.syncing = false;
       }
     },
-    /** 单条重新核实 */
+    /** 单条重新核实。 */
     async verify(id: string): Promise<{ ok: boolean; msg: string }> {
       if (this.storage !== "json") return { ok: false, msg: "浏览器预览模式无法核实" };
       try {
@@ -478,11 +231,7 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         return { ok: false, msg: "核实失败：" + errMsg(e) };
       }
     },
-    /**
-     * 📡 Token 雷达扫描（V8.1 隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON
-     * → 落盘 free_tokens.json → 合并回卡牌列表。安全红线：不抓 AIHOT（后端白名单硬编码）；
-     * 节流 300s（后端 rate_limited 时给出剩余秒数）。
-     */
+    /** 抓白名单官方页，经本地免费池提取结构化活动；后端固定白名单并节流 300 秒。 */
     async radar(): Promise<{ ok: boolean; msg: string }> {
       if (this.radarScanning) return { ok: false, msg: "雷达扫描中，请稍候…" };
       if (this.storage !== "json") {
@@ -491,18 +240,15 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       this.radarScanning = true;
       try {
         const r = await api.welfareRadar();
-        // 合并回卡牌列表（内置为基底 + 雷达覆盖/追加；雷达 0 条时保持内置数据不空白）
         const prevIds = new Set(this.campaigns.map((c) => c.id));
         if (r.campaigns && r.campaigns.length > 0) {
           this.campaigns = r.campaigns;
         }
-        // ✨ 开盲盒：对比扫描前后，找出「之前不存在、这次凭空多出来」的雷达卡
-        this.newCardIds = this.campaigns
+        this.newCampaignIds = this.campaigns
           .filter((c) => !prevIds.has(c.id) && c.id.startsWith("radar-"))
           .map((c) => c.id);
         this.radarItems = r.items || [];
         this.radarAt = r.lastRadar || this.radarAt;
-        this.persistLocal();
         const secs = (r.elapsedMs / 1000).toFixed(1);
         if (r.rateLimited) {
           return {
@@ -513,23 +259,22 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         if (!r.ok) return { ok: false, msg: "雷达扫描未完成，请查看各源状态" };
         const okN = (r.sources || []).filter((s) => s.ok).length;
         const failN = (r.sources || []).length - okN;
-        // 刘总验收指标：fetched（成功 X 条）/ filtered（已过滤 Y 条无效数据）/ timeout
         const fetched = r.fetched ?? 0;
         const filtered = r.filtered ?? 0;
         if (r.timeout && fetched === 0) {
-          return { ok: true, msg: `🌐 网络超时，已使用本地数据（${secs}s）` };
+          return { ok: true, msg: `网络超时，已使用本地数据（${secs}s）` };
         }
         if (fetched > 0) {
-          const newN = this.newCardIds.length;
-          const newTxt = newN > 0 ? ` · ✨ 新发现 ${newN} 张卡牌！` : "";
+          const newN = this.newCampaignIds.length;
+          const newTxt = newN > 0 ? ` · 新发现 ${newN} 条活动` : "";
           return {
             ok: true,
-            msg: `✅ 成功获取 ${fetched} 条新福利，已过滤 ${filtered} 条无效数据${newTxt}（${secs}s）`,
+            msg: `成功获取 ${fetched} 条新福利，已过滤 ${filtered} 条无效数据${newTxt}（${secs}s）`,
           };
         }
         return {
           ok: true,
-          msg: `📡 扫描完成：${okN} 源可读 / ${failN} 失败，免费池暂未识别出结构化福利（${secs}s）。卡牌保留内置数据`,
+          msg: `扫描完成：${okN} 源可读 / ${failN} 失败，免费池暂未识别出结构化福利（${secs}s）。保留现有活动数据`,
         };
       } catch (e) {
         return { ok: false, msg: "雷达扫描失败：" + errMsg(e) };
@@ -537,35 +282,19 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         this.radarScanning = false;
       }
     },
-    /** 兼容旧调用：等价于 sync() */
+    /** 兼容旧调用：等价于 sync()。 */
     async refresh(): Promise<void> {
       await this.sync();
     },
-    /** ✨ 点开新卡后清除「新发现」角标 */
     markSeen(id: string) {
-      this.newCardIds = this.newCardIds.filter((x) => x !== id);
+      this.newCampaignIds = this.newCampaignIds.filter((x) => x !== id);
     },
-    /** Demo：模拟连续天数（预览白/蓝/金/闪四级卡面），传 -1 恢复正常 */
-    setDemoStreak(n: number) {
-      this.demoStreak = n;
-    },
-    /** Demo：清空领取记录与连续天数（方便反复演示；同时写回后端库） */
-    resetAll() {
-      this.claimed = {};
-      this.streak = 0;
-      this.lastClaimDate = "";
-      this.demoStreak = -1;
-      this.persist();
-    },
-    /**
-     * 🎫 自定义添加一张「领取额度卡片」（平台名 + 额度说明必填）。
-     * 只写本地、不污染后端福利库；删掉后可随时重新添加。
-     */
+    /** 添加一条本地自定义活动，平台名和额度说明必填。 */
     addCustomCampaign(partial: { platform: string; quota: string; desc?: string; emoji?: string }) {
       const platform = String(partial.platform ?? "").trim();
       const quota = String(partial.quota ?? "").trim();
       if (!platform || !quota) return;
-      const card: WelfareCampaign = {
+      const campaign: WelfareCampaign = {
         id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         platform,
         emoji: String(partial.emoji ?? "").trim() || "🎫",
@@ -576,10 +305,9 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         tags: ["自定义"],
         guide: [],
       };
-      this.customCampaigns = [card, ...this.customCampaigns];
+      this.customCampaigns = [campaign, ...this.customCampaigns];
       persistCustomCampaigns(this.customCampaigns);
     },
-    /** 🎫 删除一张自定义卡片 */
     removeCustomCampaign(id: string) {
       if (!id.startsWith("custom-")) return;
       this.customCampaigns = this.customCampaigns.filter((c) => c.id !== id);

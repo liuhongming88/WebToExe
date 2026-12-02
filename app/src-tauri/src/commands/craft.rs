@@ -15,10 +15,14 @@ use tauri::Manager;
 
 /// 对 HWND 做 PrintWindow（PW_RENDERFULLCONTENT）→ GetDIBits → 返回整窗 RGBA（w×h）。
 #[cfg(windows)]
-fn capture_window_rgba(hwnd: windows_sys::Win32::Foundation::HWND, width: u32, height: u32) -> Result<Vec<u8>, AppError> {
+fn capture_window_rgba(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, AppError> {
     use windows_sys::Win32::Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
-        DeleteObject, DIB_RGB_COLORS, GetDIBits, GetWindowDC, HDC, HBITMAP, ReleaseDC, SelectObject,
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HDC,
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
 
@@ -46,7 +50,10 @@ fn capture_window_rgba(hwnd: windows_sys::Win32::Foundation::HWND, width: u32, h
             DeleteObject(hbmp as _);
             DeleteDC(hdc_mem);
             ReleaseDC(hwnd, hdc_window);
-            return Err(AppError::new("CRAFT_CAPTURE", "PrintWindow 失败（窗口可能正在重绘，请稍后再试）"));
+            return Err(AppError::new(
+                "CRAFT_CAPTURE",
+                "PrintWindow 失败（窗口可能正在重绘，请稍后再试）",
+            ));
         }
         let mut bmi: BITMAPINFO = std::mem::zeroed();
         bmi.bmiHeader = BITMAPINFOHEADER {
@@ -59,7 +66,15 @@ fn capture_window_rgba(hwnd: windows_sys::Win32::Foundation::HWND, width: u32, h
             ..std::mem::zeroed()
         };
         let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
-        let got = GetDIBits(hdc_mem, hbmp, 0, height, bgra.as_mut_ptr() as *mut core::ffi::c_void, &mut bmi, DIB_RGB_COLORS);
+        let got = GetDIBits(
+            hdc_mem,
+            hbmp,
+            0,
+            height,
+            bgra.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
         SelectObject(hdc_mem, old_obj);
         DeleteObject(hbmp as _);
         DeleteDC(hdc_mem);
@@ -76,7 +91,15 @@ fn capture_window_rgba(hwnd: windows_sys::Win32::Foundation::HWND, width: u32, h
 /// 水平方向按 `avail_w = min(w, win_w - x)` 逐行取列（绝不跨行回绕）；
 /// 垂直方向碰到窗口底边即停。输出 = 实际取到的像素，不越界。
 #[cfg(windows)]
-fn crop_bgra_to_rgba(bgra: &[u8], win_w: u32, win_h: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+fn crop_bgra_to_rgba(
+    bgra: &[u8],
+    win_w: u32,
+    win_h: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Vec<u8> {
     // 每行实际可取的列数（裁到窗口右边界）
     let avail_w = (win_w.saturating_sub(x)).min(w);
     let mut rgba = Vec::with_capacity((avail_w as usize) * (h as usize) * 4);
@@ -92,8 +115,8 @@ fn crop_bgra_to_rgba(bgra: &[u8], win_w: u32, win_h: u32, x: u32, y: u32, w: u32
             }
             rgba.push(bgra[i + 2]); // R
             rgba.push(bgra[i + 1]); // G
-            rgba.push(bgra[i]);     // B
-            rgba.push(255);         // A（不透明）
+            rgba.push(bgra[i]); // B
+            rgba.push(255); // A（不透明）
             i += 4;
         }
     }
@@ -122,7 +145,9 @@ pub async fn capture_web_pixels(app: tauri::AppHandle) -> Result<serde_json::Val
     #[cfg(not(windows))]
     {
         let _ = (pos, width, height);
-        return Ok(serde_json::json!({ "ok": false, "mounted": true, "message": "像素裁图仅支持 Windows" }));
+        return Ok(
+            serde_json::json!({ "ok": false, "mounted": true, "message": "像素裁图仅支持 Windows" }),
+        );
     }
 
     #[cfg(windows)]
@@ -132,7 +157,7 @@ pub async fn capture_web_pixels(app: tauri::AppHandle) -> Result<serde_json::Val
             .hwnd()
             .map_err(|e| AppError::internal().with_detail(format!("取主窗口句柄失败：{e}")))?
             .0; // windows::Win32::Foundation::HWND(pub *mut c_void) → windows-sys HWND（= *mut c_void）
-        // 客户区原点（窗口坐标）：用 Win32 直接算，避免依赖 tauri::Window 的位置 API
+                // 客户区原点（窗口坐标）：用 Win32 直接算，避免依赖 tauri::Window 的位置 API
         let (origin_x, origin_y, win_w, win_h) = unsafe {
             use windows_sys::Win32::Foundation::POINT;
             use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
@@ -197,12 +222,18 @@ pub async fn save_pixel_png(
 ) -> Result<serde_json::Value, AppError> {
     use tauri_plugin_dialog::DialogExt;
 
-    let payload = data_uri.split_once("base64,").map(|(_, p)| p).unwrap_or(data_uri.as_str());
+    let payload = data_uri
+        .split_once("base64,")
+        .map(|(_, p)| p)
+        .unwrap_or(data_uri.as_str());
     let bytes = {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD
             .decode(payload.trim())
-            .map_err(|e| AppError::new("CRAFT_SAVE_INVALID", "PNG base64 解码失败").with_detail(e.to_string()))?
+            .map_err(|e| {
+                AppError::new("CRAFT_SAVE_INVALID", "PNG base64 解码失败")
+                    .with_detail(e.to_string())
+            })?
     };
     if bytes.is_empty() {
         return Err(AppError::new("CRAFT_SAVE_INVALID", "裁切结果为空"));
@@ -228,8 +259,9 @@ pub async fn save_pixel_png(
     let Some(dst) = picked else {
         return Ok(serde_json::json!({ "saved": false }));
     };
-    std::fs::write(&dst, &bytes)
-        .map_err(|e| AppError::new("CRAFT_SAVE_FAILED", "写入文件失败").with_detail(e.to_string()))?;
+    std::fs::write(&dst, &bytes).map_err(|e| {
+        AppError::new("CRAFT_SAVE_FAILED", "写入文件失败").with_detail(e.to_string())
+    })?;
     Ok(serde_json::json!({
         "saved": true,
         "path": dst.to_string_lossy().to_string(),

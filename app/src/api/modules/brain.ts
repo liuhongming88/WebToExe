@@ -46,7 +46,7 @@ export const brainApi = {
   gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
 /** 设备级今日免费额度（请求次数 / Token 估算，UTC 跨天重置） */
   gatewayQuotaUsage: () => invoke<GatewayQuotaUsage>("gateway_quota_usage"),
-/** 赛博账本（额度内核 v2 三段式水位：平台赠送 / 免费池节点 / 个人福利金） */
+/** 真实额度账本：设备级窗口与免费池节点水位。 */
   quotaInventory: () => invoke<QuotaInventoryDto>("quota_inventory"),
   gatewayProbeProvider: (id: string) => invoke<ProviderProbeResult>("gateway_probe_provider", { id }),
   /** 🧪 免费池端到端自检（开发期按钮：model=auto 走完整免费池链路，返回真实模型/耗时/原话） */

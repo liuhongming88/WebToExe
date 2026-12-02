@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api, errMsg, type BrainConfig, type GatewayQuotaUsage, type Provider } from "../api/invoke";
 import { useProviderHealthStore } from "../stores/providerHealth";
-import { useTokenWelfareStore } from "../stores/tokenWelfare";
 import { useLayoutStore } from "../stores/layout";
 
 /**
@@ -192,7 +191,6 @@ function priceText(ch: ApiChannel): string {
 const router = useRouter();
 const layout = useLayoutStore();
 const health = useProviderHealthStore();
-const welfare = useTokenWelfareStore();
 
 const freeRows = computed(() => health.rows.filter((r) => !r.private));
 const freeGreen = computed(() => freeRows.value.filter((r) => r.tone === "green").length);
@@ -572,7 +570,6 @@ function goWelfare() {
 onMounted(async () => {
   loading.value = true;
   health.startPolling();
-  void welfare.init();
   void loadQuota();
   quotaTimer = setInterval(loadQuota, 5000);
   try {

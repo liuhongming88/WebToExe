@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   saveBrainConfig: vi.fn(),
   quota: vi.fn(),
   health: vi.fn(),
-  welfareLoad: vi.fn(),
   fetchModels: vi.fn(),
   testBrain: vi.fn(),
   routerPush: vi.fn(),
@@ -28,8 +27,6 @@ vi.mock("../src/api/invoke", () => ({
     saveBrainConfig: (...a: unknown[]) => mocks.saveBrainConfig(...a),
     gatewayQuotaUsage: (...a: unknown[]) => mocks.quota(...a),
     gatewayProviderHealth: (...a: unknown[]) => mocks.health(...a),
-    welfareLoad: (...a: unknown[]) => mocks.welfareLoad(...a),
-    welfareSave: vi.fn().mockResolvedValue({ ok: true, path: "" }),
     fetchGatewayModels: (...a: unknown[]) => mocks.fetchModels(...a),
     testBrainConnection: (...a: unknown[]) => mocks.testBrain(...a),
   },
@@ -139,7 +136,6 @@ beforeEach(() => {
     tokenLimit: 100000,
   });
   mocks.health.mockResolvedValue(healthPayload());
-  mocks.welfareLoad.mockResolvedValue({ ok: true, campaigns: [] });
   mocks.fetchModels.mockResolvedValue({
     ok: true,
     message: "获取到 2 个模型",

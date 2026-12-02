@@ -4,6 +4,7 @@
 // 变更页按快照轮次列出改动文件，点击打开 Monaco DiffEditor，支持一键回滚。
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, errMsg } from "../../api/invoke";
+import type { GitCommit, GitFileEntry, GitStatus } from "../../api/modules/git";
 import { useBuildStore } from "../../stores/build";
 import { useLayoutStore } from "../../stores/layout";
 import { useLogStore } from "../../stores/log";
@@ -40,7 +41,7 @@ const problems = useProblemsStore();
 const tabsStore = useEditorTabsStore();
 const cp = useCommandPaletteStore();
 
-const tab = ref<"files" | "changes" | "problems">("files");
+const tab = ref<"files" | "changes" | "git" | "problems">("files");
 const filter = ref("");
 const loading = ref(false);
 const opening = ref("");
@@ -68,6 +69,23 @@ const changesLoading = ref(false);
 const rollingBack = ref(false);
 /** 正在查看 Diff 的文件；null = 未打开 */
 const diffPath = ref<string | null>(null);
+
+// ---------- Git 集成 ----------
+const gitState = ref<GitStatus | null>(null);
+const gitBranches = ref<string[]>([]);
+const gitLogs = ref<GitCommit[]>([]);
+const gitMsg = ref("");
+const gitBusy = ref(false);
+const gitError = ref("");
+/** 正在查看的 Git Diff；staged=true 对比暂存区与 HEAD */
+const gitDiffTarget = ref<{ path: string; staged: boolean } | null>(null);
+
+/** 已暂存文件（同一文件可能同时出现在两个分组里） */
+const gitStaged = computed(() => (gitState.value?.files ?? []).filter((f) => f.staged));
+/** 未暂存 / 未跟踪文件 */
+const gitUnstaged = computed(() =>
+  (gitState.value?.files ?? []).filter((f) => !f.staged && (f.untracked || f.worktree !== " ")),
+);
 
 /** 目录优先、同类型按名称排序 */
 function sortNodes(nodes: FileNode[]) {
@@ -610,8 +628,152 @@ async function rollbackRound() {
   }
 }
 
+// ---------- Git 操作 ----------
+async function loadGit() {
+  const root = project.root;
+  if (!root) {
+    gitState.value = null;
+    gitBranches.value = [];
+    gitLogs.value = [];
+    gitError.value = "";
+    return;
+  }
+  gitBusy.value = true;
+  gitError.value = "";
+  try {
+    const st = await api.gitStatus(root);
+    gitState.value = st;
+    if (st.isRepo) {
+      const [br, logs] = await Promise.all([api.gitBranches(root), api.gitLog(root, 20)]);
+      gitBranches.value = br.branches;
+      gitLogs.value = logs;
+    } else {
+      gitBranches.value = [];
+      gitLogs.value = [];
+    }
+  } catch (e) {
+    gitError.value = errMsg(e);
+    gitState.value = null;
+    gitBranches.value = [];
+    gitLogs.value = [];
+  } finally {
+    gitBusy.value = false;
+  }
+}
+
+/** 状态徽标：未跟踪显示 ??，否则取有内容的一列 */
+function gitBadge(f: GitFileEntry): string {
+  if (f.untracked) return "??";
+  return f.index.trim() || f.worktree.trim() || "M";
+}
+
+async function gitInitRepo() {
+  if (!project.root || gitBusy.value) return;
+  gitBusy.value = true;
+  try {
+    await api.gitInit(project.root);
+    log.push("SYS", "已初始化 Git 仓库", "ok");
+  } catch (e) {
+    log.push("SYS", `初始化 Git 失败：${errMsg(e)}`, "err");
+  } finally {
+    gitBusy.value = false;
+  }
+  await loadGit();
+}
+
+async function gitStagePath(path: string) {
+  if (!project.root || gitBusy.value) return;
+  gitBusy.value = true;
+  try {
+    await api.gitStage(project.root, [path]);
+  } catch (e) {
+    log.push("SYS", `暂存失败：${errMsg(e)}`, "err");
+  } finally {
+    gitBusy.value = false;
+  }
+  await loadGit();
+}
+
+async function gitUnstagePath(path: string) {
+  if (!project.root || gitBusy.value) return;
+  gitBusy.value = true;
+  try {
+    await api.gitUnstage(project.root, [path]);
+  } catch (e) {
+    log.push("SYS", `取消暂存失败：${errMsg(e)}`, "err");
+  } finally {
+    gitBusy.value = false;
+  }
+  await loadGit();
+}
+
+async function gitStageAll() {
+  if (!project.root || gitBusy.value) return;
+  gitBusy.value = true;
+  try {
+    await api.gitStage(project.root);
+  } catch (e) {
+    log.push("SYS", `暂存失败：${errMsg(e)}`, "err");
+  } finally {
+    gitBusy.value = false;
+  }
+  await loadGit();
+}
+
+async function gitUnstageAll() {
+  if (!project.root || gitBusy.value) return;
+  gitBusy.value = true;
+  try {
+    await api.gitUnstage(project.root);
+  } catch (e) {
+    log.push("SYS", `取消暂存失败：${errMsg(e)}`, "err");
+  } finally {
+    gitBusy.value = false;
+  }
+  await loadGit();
+}
+
+async function gitCommitStaged() {
+  if (!project.root || gitBusy.value) return;
+  if (!gitState.value?.stagedCount) {
+    log.push("SYS", "请先暂存要提交的文件", "warn");
+    return;
+  }
+  const msg = gitMsg.value.trim();
+  if (!msg) {
+    log.push("SYS", "请先填写提交信息", "warn");
+    return;
+  }
+  gitBusy.value = true;
+  try {
+    const hash = await api.gitCommit(project.root, msg);
+    gitMsg.value = "";
+    log.push("SYS", `已提交 ${hash}`, "ok");
+  } catch (e) {
+    log.push("SYS", `提交失败：${errMsg(e)}`, "err");
+  } finally {
+    gitBusy.value = false;
+  }
+  await loadGit();
+}
+
+/** 逐 hunk 写回后同步编辑器、预览与两侧列表，避免仍显示审阅前内容 */
+async function onDiffApplied(p: { path: string; newCode: string }) {
+  if (tabsStore.tabs.some((t) => t.path === p.path)) {
+    tabsStore.reload(p.path, p.newCode, new TextEncoder().encode(p.newCode).length);
+  }
+  preview.setActive(p.newCode, p.path, `文件 · ${p.path.split("/").pop() ?? p.path}`);
+  diffPath.value = null;
+  gitDiffTarget.value = null;
+  log.push("SYS", `已按逐块决定写回 ${p.path}`, "ok");
+  await refreshFiles();
+  if (tab.value === "changes") await loadSnapshots();
+  if (tab.value === "git") await loadGit();
+}
+
 watch(tab, (v) => {
   if (v === "changes") void loadSnapshots();
+  if (v === "git") void loadGit();
 });
 watch(round, () => {
   if (tab.value === "changes") void loadChanges();
@@ -625,6 +787,10 @@ watch(
     collapsedDirs.value = new Set();
     round.value = null;
     diffPath.value = null;
+    gitDiffTarget.value = null;
+    gitMsg.value = "";
+    gitState.value = null;
+    gitError.value = "";
     problems.clear();
     if (project.root) {
       restoreCollapsed();
@@ -632,6 +798,7 @@ watch(
     }
     void refreshFiles();
     if (tab.value === "changes") void loadSnapshots();
+    if (tab.value === "git") void loadGit();
   },
 );
 // 构建完成：源码可能已变，文件树与改动列表静默刷新
@@ -641,6 +808,7 @@ watch(
     if (s !== "done") return;
     void refreshFiles();
     if (tab.value === "changes") void loadSnapshots();
+    if (tab.value === "git") void loadGit();
   },
 );
 // 新诊断到达：自动切到「问题」页，避免报错藏在页签后面
@@ -687,6 +855,18 @@ onUnmounted(() => {
         @click="tab = 'changes'"
       >
         🔀 变更
+      </button>
+      <button
+        class="fp-tab"
+        :class="{ active: tab === 'git' }"
+        title="Git 状态 / 暂存 / 提交 / 日志"
+        @click="tab = 'git'"
+      >
+        ⎇ Git
+        <span
+          v-if="gitState?.isRepo && gitState.files.length"
+          class="fp-badge"
+        >{{ gitState.files.length }}</span>
       </button>
       <button
         class="fp-tab"
@@ -831,6 +1011,100 @@ onUnmounted(() => {
       </div>
     </template>
 
+    <!-- Git：状态 / 暂存 / 提交 / 分支 / 日志 -->
+    <template v-else-if="tab === 'git'">
+      <div class="fp-tools">
+        <span
+          v-if="gitState?.isRepo"
+          class="fp-git-branch"
+          :title="gitBranches.length ? `本地分支：${gitBranches.join('、')}` : '当前分支'"
+        >⎇ {{ gitState.branch || "（无分支）" }}</span>
+        <span v-else class="fp-count">Git 仓库</span>
+        <button class="fp-icon" title="刷新 Git 状态" :disabled="gitBusy" @click="loadGit">⟳</button>
+      </div>
+
+      <div v-if="!project.root" class="fp-empty">还没有项目目录</div>
+      <div v-else-if="gitError" class="fp-empty err">{{ gitError }}</div>
+      <div v-else-if="!gitState" class="fp-empty">正在读取 Git 状态…</div>
+      <div v-else-if="!gitState.isRepo" class="fp-git-init">
+        <div class="fp-empty">当前项目还没有 Git 仓库，初始化后即可暂存、提交与查看历史。</div>
+        <button class="fp-rollback" :disabled="gitBusy" @click="gitInitRepo">
+          {{ gitBusy ? "初始化中…" : "初始化 Git 仓库" }}
+        </button>
+      </div>
+      <template v-else>
+        <div class="fp-git-commit">
+          <input
+            v-model="gitMsg"
+            class="fp-search"
+            placeholder="提交信息…"
+            spellcheck="false"
+            @keydown.enter="gitCommitStaged"
+          />
+          <button
+            class="fp-rollback"
+            :disabled="gitBusy || !gitState.stagedCount"
+            :title="gitState.stagedCount ? '提交已暂存的文件' : '请先暂存要提交的文件'"
+            @click="gitCommitStaged"
+          >
+            提交{{ gitState.stagedCount ? ` (${gitState.stagedCount})` : "" }}
+          </button>
+        </div>
+
+        <div class="fp-git-head">
+          <span class="fp-count">
+            已暂存 {{ gitStaged.length }} · 未暂存 {{ gitUnstaged.length }}
+          </span>
+          <button class="fp-icon" title="全部暂存" :disabled="gitBusy || !gitUnstaged.length" @click="gitStageAll">＋全部</button>
+          <button class="fp-icon" title="全部取消暂存" :disabled="gitBusy || !gitStaged.length" @click="gitUnstageAll">－全部</button>
+        </div>
+
+        <div class="fp-tree">
+          <div v-if="!gitState.files.length" class="fp-empty">
+            工作区干净，没有待提交的改动
+          </div>
+          <div
+            v-for="f in gitState.files"
+            :key="f.path"
+            class="fp-row git"
+            :title="f.path"
+          >
+            <span class="fp-git-st" :class="{ staged: f.staged, untracked: f.untracked }">
+              {{ gitBadge(f) }}
+            </span>
+            <span class="fp-name" @click="gitDiffTarget = { path: f.path, staged: f.staged && !f.untracked }">
+              {{ f.path }}
+            </span>
+            <span class="fp-ops always">
+              <button
+                v-if="!f.staged || (!f.untracked && f.worktree !== ' ')"
+                class="fp-op"
+                title="暂存此文件"
+                :disabled="gitBusy"
+                @click.stop="gitStagePath(f.path)"
+              >＋</button>
+              <button
+                v-if="f.staged"
+                class="fp-op"
+                title="取消暂存"
+                :disabled="gitBusy"
+                @click.stop="gitUnstagePath(f.path)"
+              >－</button>
+            </span>
+          </div>
+
+          <div v-if="gitLogs.length" class="fp-git-log">
+            <div class="fp-git-log-head">最近提交</div>
+            <div v-for="c in gitLogs" :key="c.hash" class="fp-git-commit-row" :title="c.hash">
+              <span class="fp-git-hash">{{ c.shortHash }}</span>
+              <span class="fp-git-subj">{{ c.subject }}</span>
+              <span class="fp-git-time">{{ fmtTs(c.timeMs) }}</span>
+            </div>
+          </div>
+        </div>
+      </template>
+    </template>
+
     <!-- 诊断 / 问题：编译失败后解析出的报错，点击定位 -->
     <template v-else>
       <div class="fp-tools">
@@ -900,7 +1174,20 @@ onUnmounted(() => {
       :root="project.root"
       :round="round"
       :path="diffPath"
+      reviewable
       @close="diffPath = null"
+      @applied="onDiffApplied"
+    />
+
+    <DiffReviewModal
+      v-if="gitDiffTarget && project.root"
+      :root="project.root"
+      :path="gitDiffTarget.path"
+      source="git"
+      :staged="gitDiffTarget.staged"
+      :reviewable="!gitDiffTarget.staged"
+      @close="gitDiffTarget = null"
+      @applied="onDiffApplied"
     />
   </aside>
 </template>
@@ -1187,4 +1474,78 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Git 页签 */
+.fp-empty.err { color: var(--c-alert); }
+.fp-git-branch {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.fp-git-init {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 12px;
+}
+.fp-git-init .fp-empty { padding: 0; }
+.fp-git-commit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.fp-git-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.fp-git-head .fp-count { margin-right: auto; }
+.fp-row.git { cursor: default; }
+.fp-git-st {
+  flex-shrink: 0;
+  width: 20px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--c-warn, #d29922);
+}
+.fp-git-st.staged { color: var(--c-ok, #3fb950); }
+.fp-git-st.untracked { color: var(--accent); }
+.fp-row.git .fp-name { cursor: pointer; }
+.fp-row.git .fp-name:hover { color: var(--accent); }
+.fp-ops.always { opacity: 1; }
+.fp-git-log {
+  margin: 8px 8px 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.fp-git-log-head { color: var(--t2); font-size: 11px; margin-bottom: 4px; }
+.fp-git-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 11.5px;
+  color: var(--t2);
+}
+.fp-git-hash { flex-shrink: 0; color: var(--accent); font-family: var(--font-mono); }
+.fp-git-subj {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t1);
+}
+.fp-git-time { margin-left: auto; flex-shrink: 0; font-size: 10.5px; }
 </style>

@@ -58,7 +58,10 @@ pub async fn create_project_dir(root: String, path: String) -> Result<PathOpResu
     std::fs::create_dir_all(&abs).map_err(|e| {
         AppError::new("DIR_CREATE_FAILED", "创建目录失败").with_detail(e.to_string())
     })?;
-    Ok(PathOpResult { path: rel, kind: "dir".into() })
+    Ok(PathOpResult {
+        path: rel,
+        kind: "dir".into(),
+    })
 }
 
 #[tauri::command]
@@ -66,15 +69,25 @@ pub async fn delete_project_path(root: String, path: String) -> Result<PathOpRes
     let root_abs = security::validate_project_root(&root)?;
     let rel = sanitize_rel_path(&path)?;
     if is_protected_rel(&rel) {
-        return Err(AppError::new("PATH_PROTECTED", format!("{rel} 是受保护的目录，禁止删除")));
+        return Err(AppError::new(
+            "PATH_PROTECTED",
+            format!("{rel} 是受保护的目录，禁止删除"),
+        ));
     }
     let abs = security::normalize_inside(&root_abs, &rel)?;
     let meta = std::fs::symlink_metadata(&abs)
         .map_err(|_| AppError::new("PATH_NOT_FOUND", format!("不存在：{rel}")))?;
     let is_dir = meta.is_dir();
-    let res = if is_dir { std::fs::remove_dir_all(&abs) } else { std::fs::remove_file(&abs) };
+    let res = if is_dir {
+        std::fs::remove_dir_all(&abs)
+    } else {
+        std::fs::remove_file(&abs)
+    };
     res.map_err(|e| AppError::new("PATH_DELETE_FAILED", "删除失败").with_detail(e.to_string()))?;
-    Ok(PathOpResult { path: rel, kind: if is_dir { "dir" } else { "file" }.into() })
+    Ok(PathOpResult {
+        path: rel,
+        kind: if is_dir { "dir" } else { "file" }.into(),
+    })
 }
 
 #[tauri::command]
@@ -97,15 +110,24 @@ pub async fn rename_project_path(
     }
     // 禁止把目录移进自身子目录
     let from_lower = from_rel.to_ascii_lowercase();
-    if to_rel.to_ascii_lowercase().starts_with(&format!("{from_lower}/")) {
-        return Err(AppError::new("PATH_INTO_SELF", "不能把目录移动到它自己的子目录"));
+    if to_rel
+        .to_ascii_lowercase()
+        .starts_with(&format!("{from_lower}/"))
+    {
+        return Err(AppError::new(
+            "PATH_INTO_SELF",
+            "不能把目录移动到它自己的子目录",
+        ));
     }
     let from_abs = security::normalize_inside(&root_abs, &from_rel)?;
     let to_abs = security::normalize_inside(&root_abs, &to_rel)?;
     let from_meta = std::fs::symlink_metadata(&from_abs)
         .map_err(|_| AppError::new("PATH_NOT_FOUND", format!("源路径不存在：{from_rel}")))?;
     if to_abs.exists() {
-        return Err(AppError::new("PATH_EXISTS", format!("目标已存在：{to_rel}")));
+        return Err(AppError::new(
+            "PATH_EXISTS",
+            format!("目标已存在：{to_rel}"),
+        ));
     }
     if let Some(parent) = to_abs.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -115,7 +137,10 @@ pub async fn rename_project_path(
     std::fs::rename(&from_abs, &to_abs).map_err(|e| {
         AppError::new("PATH_RENAME_FAILED", "重命名失败").with_detail(e.to_string())
     })?;
-    Ok(PathOpResult { path: to_rel, kind: if from_meta.is_dir() { "dir" } else { "file" }.into() })
+    Ok(PathOpResult {
+        path: to_rel,
+        kind: if from_meta.is_dir() { "dir" } else { "file" }.into(),
+    })
 }
 
 #[cfg(test)]
@@ -126,7 +151,10 @@ mod tests {
 
     fn temp_root() -> PathBuf {
         let mut p = std::env::temp_dir();
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         p.push(format!("wte-fileops-{}-{}", std::process::id(), nanos));
         std::fs::create_dir_all(&p).expect("创建临时目录失败");
         p
@@ -137,7 +165,9 @@ mod tests {
         let root = temp_root();
         let root_s = root.to_string_lossy().to_string();
 
-        create_project_dir(root_s.clone(), "src/utils".into()).await.expect("建目录");
+        create_project_dir(root_s.clone(), "src/utils".into())
+            .await
+            .expect("建目录");
         assert!(root.join("src/utils").is_dir());
 
         std::fs::write(root.join("src/utils/a.cpp"), "int main(){}").unwrap();
@@ -147,11 +177,17 @@ mod tests {
         assert!(root.join("src/b.cpp").is_file());
         assert!(!root.join("src/utils/a.cpp").exists());
 
-        delete_project_path(root_s.clone(), "src/utils".into()).await.expect("删目录");
+        delete_project_path(root_s.clone(), "src/utils".into())
+            .await
+            .expect("删目录");
         assert!(!root.join("src/utils").exists());
 
-        assert!(delete_project_path(root_s.clone(), "src".into()).await.is_err());
-        assert!(delete_project_path(root_s.clone(), "../evil".into()).await.is_err());
+        assert!(delete_project_path(root_s.clone(), "src".into())
+            .await
+            .is_err());
+        assert!(delete_project_path(root_s.clone(), "../evil".into())
+            .await
+            .is_err());
         assert!(
             rename_project_path(root_s.clone(), "src/b.cpp".into(), "src/b.cpp".into())
                 .await

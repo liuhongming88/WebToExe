@@ -80,11 +80,9 @@ pub fn gateway_quota_usage() -> serde_json::Value {
     })
 }
 
-/// 额度总览（Step 2 · 赛博账本面板）：三段式水位一次性喂给前端。
+/// 额度总览：设备级窗口与免费池各节点的真实执法账本。
 ///
-/// - 【平台今日赠送】= `quota_core` 设备层（10 万 Token/日）；
-/// - 【免费池节点水位】= `provider:kilo / ovh / pollinations` 各自的独立窗口；
-/// - 【个人福利金】= `welfare/state.json` 已领卡数 + 额度文案（金额型绝不折算 token）。
+/// 活动页的本地查看或领取说明不参与这里，避免把未核实的活动文案当作可调度余额。
 ///
 /// `resetsAt` 是 UTC 秒（次日 00:00），`nowTs` 供前端算「距离重置 XXh XXm」倒计时。
 /// 额度耗尽由 `remaining == 0 && limit > 0` 判定，前端对应渠道卡片直接置灰，不弹红字。
@@ -124,30 +122,11 @@ pub fn quota_inventory() -> serde_json::Value {
         }
     }
 
-    let (store, _fresh) = crate::commands::welfare::read_store();
-    let claimed_count = store.claimed.len() as u32;
-    let quotas: Vec<String> = store
-        .campaigns
-        .iter()
-        .filter(|c| store.claimed.contains_key(&c.id))
-        .map(|c| c.quota.clone())
-        .collect();
-
     json!({
         "ok": true,
         "nowTs": now_ts,
         "device": device,
         "providers": providers,
-        "welfare": {
-            "claimedCount": claimed_count,
-            "quotas": quotas,
-            "streak": store.streak,
-            "note": if claimed_count == 0 {
-                "尚未领取福利金".to_string()
-            } else {
-                format!("已领 {claimed_count} 张福利卡（金额型额度，不折算 Token）")
-            }
-        }
     })
 }
 
@@ -162,7 +141,12 @@ pub async fn gateway_probe_provider(id: String) -> Result<serde_json::Value, App
         .iter()
         .find(|e| e.id == id)
         .cloned()
-        .ok_or_else(|| AppError::new("PROBE_NOT_FOUND", format!("渠道 {id} 不存在（可能已被移除）")))?;
+        .ok_or_else(|| {
+            AppError::new(
+                "PROBE_NOT_FOUND",
+                format!("渠道 {id} 不存在（可能已被移除）"),
+            )
+        })?;
     let out = toolprobe::probe_connection(&entry).await;
     if out.conclusive {
         if let Some(pool) = toolprobe::global() {
@@ -412,7 +396,10 @@ fn sanitize_channel_id(raw: &str) -> Option<String> {
     if id.is_empty() || id.len() > 48 {
         return None;
     }
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return None;
     }
     Some(id.to_string())
@@ -459,9 +446,17 @@ fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel
             format!("渠道 {id} 的地址必须以 http:// 或 https:// 开头"),
         ));
     }
-    let source = ch.get("source").and_then(|v| v.as_str()).unwrap_or("custom").trim();
+    let source = ch
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("custom")
+        .trim();
     let source = if source.is_empty() { "custom" } else { source };
-    let priority = ch.get("priority").and_then(|v| v.as_u64()).unwrap_or(0).min(99);
+    let priority = ch
+        .get("priority")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(99);
     // 上游协议：显式 apiKind 优先（openai / anthropic），缺省按端点特征推断。
     let api_kind = ch
         .get("apiKind")
@@ -470,11 +465,23 @@ fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel
         .unwrap_or_else(|| crate::anthropic::infer_kind_from_endpoint(&endpoint));
 
     let ref_id = format!("gateway-src-{id}");
-    let plain_key = ch.get("apiKey").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let clear_key = ch.get("clearKey").and_then(|v| v.as_bool()).unwrap_or(false);
+    let plain_key = ch
+        .get("apiKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let clear_key = ch
+        .get("clearKey")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let (api_key_ref, save_key, clear) = if !plain_key.is_empty() {
         // 新填/更新 Key：加密落盘，配置只写引用
-        (Some(ref_id.clone()), Some((ref_id.clone(), plain_key)), None)
+        (
+            Some(ref_id.clone()),
+            Some((ref_id.clone(), plain_key)),
+            None,
+        )
     } else if clear_key {
         (None, None, Some(ref_id))
     } else {
@@ -482,7 +489,11 @@ fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel
         (old_api_key_ref(old_channels, &id), None, None)
     };
 
-    let models = ch.get("models").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let models = ch
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     if models.is_empty() {
         return Err(AppError::new(
             "UPSTREAMS_MODELS",
@@ -523,7 +534,11 @@ fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel
     if let Some(r) = &api_key_ref {
         chj["apiKeyRef"] = json!(r);
     }
-    Ok(PreparedChannel { json: chj, save_key, clear_key: clear })
+    Ok(PreparedChannel {
+        json: chj,
+        save_key,
+        clear_key: clear,
+    })
 }
 
 /// 读取用户的 upstreams.json（不存在/损坏 → 空渠道列表）。
@@ -569,9 +584,16 @@ pub fn gateway_upstreams_get() -> Value {
 /// 保存「我的模型源」：校验 → 加密私有 Key → 写 upstreams.json → 热重载模型池。
 #[tauri::command]
 pub fn gateway_upstreams_save(config: Value) -> Result<Value, AppError> {
-    let channels = config.get("channels").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let channels = config
+        .get("channels")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     if channels.len() > 20 {
-        return Err(AppError::new("UPSTREAMS_LIMIT", "自定义模型源最多 20 个渠道"));
+        return Err(AppError::new(
+            "UPSTREAMS_LIMIT",
+            "自定义模型源最多 20 个渠道",
+        ));
     }
     let old_channels = read_user_channels();
     let mut prepared: Vec<PreparedChannel> = Vec::with_capacity(channels.len());
@@ -641,8 +663,7 @@ pub fn gateway_upstreams_save(config: Value) -> Result<Value, AppError> {
 /// 获取网关外部固定 Key（供 Cursor / Cline 等外部 Agent 使用；不存在则生成）。
 #[tauri::command]
 pub fn gateway_external_key_get() -> Result<Value, AppError> {
-    let key = gateway::external_key_get()
-        .map_err(|e| AppError::new("GATEWAY_EXT_KEY", e))?;
+    let key = gateway::external_key_get().map_err(|e| AppError::new("GATEWAY_EXT_KEY", e))?;
     Ok(json!({
         "ok": true,
         "key": key,
@@ -654,8 +675,7 @@ pub fn gateway_external_key_get() -> Result<Value, AppError> {
 /// 轮换网关外部固定 Key（旧 Key 立即失效）。
 #[tauri::command]
 pub fn gateway_external_key_rotate() -> Result<Value, AppError> {
-    let key = gateway::external_key_rotate()
-        .map_err(|e| AppError::new("GATEWAY_EXT_KEY", e))?;
+    let key = gateway::external_key_rotate().map_err(|e| AppError::new("GATEWAY_EXT_KEY", e))?;
     Ok(json!({
         "ok": true,
         "key": key,
@@ -685,7 +705,6 @@ pub fn gateway_test_unlimited_set(enabled: bool) -> bool {
     gateway::set_test_unlimited(enabled)
 }
 
-
 /// 显式授权 / 撤销付费渠道参与 auto 调度（充值额度绝不在后台静默使用）。
 #[tauri::command]
 pub fn gateway_paid_channels_set(allow: bool) -> Value {
@@ -709,7 +728,10 @@ mod tests {
     /// 路径规范化：兼容裸路径 / 完整 URL / 带端口前缀 / 空串。
     #[test]
     fn normalize_path_variants() {
-        assert_eq!(normalize_gateway_path("/v1/multimodal/pair"), "/v1/multimodal/pair");
+        assert_eq!(
+            normalize_gateway_path("/v1/multimodal/pair"),
+            "/v1/multimodal/pair"
+        );
         assert_eq!(normalize_gateway_path("v1/usage"), "/v1/usage");
         // 完整 URL：剥离 127.0.0.1 前缀与端口
         assert_eq!(
@@ -811,9 +833,18 @@ mod tests {
     /// V8.1：渠道标识必须能安全用作密钥文件名。
     #[test]
     fn channel_id_whitelist() {
-        assert_eq!(sanitize_channel_id(" my-deepseek ").as_deref(), Some("my-deepseek"));
-        assert_eq!(sanitize_channel_id("dashscope_2").as_deref(), Some("dashscope_2"));
-        assert!(sanitize_channel_id("我的渠道").is_none(), "中文不能做文件名");
+        assert_eq!(
+            sanitize_channel_id(" my-deepseek ").as_deref(),
+            Some("my-deepseek")
+        );
+        assert_eq!(
+            sanitize_channel_id("dashscope_2").as_deref(),
+            Some("dashscope_2")
+        );
+        assert!(
+            sanitize_channel_id("我的渠道").is_none(),
+            "中文不能做文件名"
+        );
         assert!(sanitize_channel_id("a/b").is_none());
         assert!(sanitize_channel_id("").is_none());
         assert!(sanitize_channel_id(&"x".repeat(49)).is_none());
@@ -837,8 +868,14 @@ mod tests {
         });
         let p = prepare_channel(&with_key, &old).expect("应通过校验");
         assert_eq!(p.json["apiKeyRef"], "gateway-src-my-ds");
-        assert_eq!(p.save_key.as_ref().map(|(r, _)| r.as_str()), Some("gateway-src-my-ds"));
-        assert!(!p.json.to_string().contains("sk-test-123"), "配置文件不得含明文 Key");
+        assert_eq!(
+            p.save_key.as_ref().map(|(r, _)| r.as_str()),
+            Some("gateway-src-my-ds")
+        );
+        assert!(
+            !p.json.to_string().contains("sk-test-123"),
+            "配置文件不得含明文 Key"
+        );
 
         // ② 不改 Key：沿用旧引用、不重复落盘
         let untouched = json!({
@@ -899,7 +936,8 @@ mod tests {
         let empty_models = json!({ "id": "x", "endpoint": "https://a.com/v1", "models": [] });
         assert!(prepare_channel(&empty_models, &[]).is_err());
 
-        let reserved = json!({ "id": "x", "endpoint": "https://a.com/v1", "models": [{ "id": "auto" }] });
+        let reserved =
+            json!({ "id": "x", "endpoint": "https://a.com/v1", "models": [{ "id": "auto" }] });
         assert!(prepare_channel(&reserved, &[]).is_err());
     }
 }

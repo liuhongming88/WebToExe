@@ -9,7 +9,7 @@
 // 拆分说明：本文件 + devmode.ts 合计约 8000 行，属于已知的大体量 store。
 // 进一步物理拆分（把流式缓冲等模块级状态抽独立文件）需单独规划，避免一次性大改引入回归。
 import { defineStore } from "pinia";
-import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/invoke";
+import { api, errMsg, type BookExtractResult, type BrainConfig, type SourceBundle } from "../api/invoke";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
@@ -606,21 +606,35 @@ export function jobModel(job: DevJob, dispatch?: Record<string, string>): string
  * 平台自动读取 projectStore.root 下的源码（用户无需提供 URL/路径）。
  * 项目不可读或为空时仍返回可读占位，绝不抛错；返回空串表示「无项目可注入」。
  */
-export async function buildLocalProjectContext(root: string): Promise<string> {
+export async function buildLocalProjectContext(root: string, requirement = ""): Promise<string> {
   if (!root) return "";
-  let bundle;
-  try {
-    // 全量扫描（扫整个项目根、认全量语言）：分析任意项目时能把前端/脚本项目
-    // 的真实源码注入上下文，而不是得到「暂无源码文件」让模型反过来瞎问。
-    bundle = await api.readProjectSourcesAll(root);
-  } catch {
-    return "\n【本地项目分析上下文】\n项目目录：" + root + "\n文件列表：（项目源码读取失败）\n";
+  let bundle: SourceBundle | null = null;
+  let indexNote = "";
+  if (requirement.trim()) {
+    try {
+      const indexed = await api.searchProjectCode(root, requirement, 8);
+      if (indexed.files.length) {
+        bundle = await api.readProjectFiles(root, indexed.files);
+        indexNote = `检索方式：本地语义索引（${indexed.indexedFiles} 文件 / ${indexed.indexedChunks} 块，${indexed.cacheHit ? "缓存复用" : "增量建索引"}）`;
+      }
+    } catch {
+      // 索引或按需读取失败时退回原全量上下文链路
+    }
+  }
+  if (!bundle) {
+    try {
+      // 无语义命中时保留原兜底：扫整个项目根、认全量语言。
+      bundle = await api.readProjectSourcesAll(root);
+    } catch {
+      return "\n【本地项目分析上下文】\n项目目录：" + root + "\n文件列表：（项目源码读取失败）\n";
+    }
   }
   const header = [
     "",
     "【本地项目分析上下文】",
     `项目目录：${root}`,
-  ];
+    indexNote,
+  ].filter(Boolean);
   if (!bundle.files.length) {
     return [...header, "文件列表：（暂无源码文件）", ""].join("\n");
   }

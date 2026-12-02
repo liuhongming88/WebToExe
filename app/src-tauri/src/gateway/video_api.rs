@@ -39,6 +39,7 @@ pub const VIDEO_API_PORT: u16 = 8792;
 pub const VIDEO_API_MAX_PORT: u16 = 8796;
 
 const TOKEN_FILE: &str = "video_api.json";
+static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 接口信息：外部客户端读这个文件拿地址与 token。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,6 +310,16 @@ fn build_router(state: ApiState) -> Router {
 /// 启动视频接口服务；端口从 8792 起顺延到 8796。
 /// 成功后把 `{port, url, token, pid}` 落盘，外部客户端读文件即可。
 pub async fn start() -> Result<VideoApiInfo, String> {
+    // 串行化启动：并发启用时，后一次必须等前一次完成监听再复用，不能读到半截状态。
+    let _guard = START_LOCK.lock().await;
+    // 同一进程重复启用/指定目录时复用现有监听，不能顺延端口再起一套服务。
+    if let Some(info) = read_info() {
+        if info.pid == std::process::id()
+            && std::net::TcpStream::connect(("127.0.0.1", info.port)).is_ok()
+        {
+            return Ok(info);
+        }
+    }
     let token = load_or_create_token();
     let mut last_err = String::new();
     for candidate in VIDEO_API_PORT..=VIDEO_API_MAX_PORT {

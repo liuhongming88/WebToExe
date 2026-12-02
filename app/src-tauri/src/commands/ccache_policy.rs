@@ -94,7 +94,8 @@ pub fn decide(input: &CcachePolicyInput<'_>) -> CcacheDecision {
     let mut note: Option<String> = None;
     if !input.ascii_dir {
         note = Some(
-            "项目目录含非 ASCII 字符（中文/空格），ccache 命中率可能偏低；建议将项目放在纯英文目录".to_string(),
+            "项目目录含非 ASCII 字符（中文/空格），ccache 命中率可能偏低；建议将项目放在纯英文目录"
+                .to_string(),
         );
     }
     // 首次构建必 MISS（写缓存），提示一句避免用户误以为「没生效」。
@@ -164,7 +165,10 @@ mod tests {
         i.last_selftest = Some("miss");
         let d = decide(&i);
         assert!(!d.use_ccache, "自检 miss 本轮必须全量（实测判定不猜）");
-        assert!(d.note.unwrap().contains("英文目录"), "miss 提示建议英文目录");
+        assert!(
+            d.note.unwrap().contains("英文目录"),
+            "miss 提示建议英文目录"
+        );
     }
 
     #[test]

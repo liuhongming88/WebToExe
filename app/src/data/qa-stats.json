@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-02 22:36",
-  "rustTests": 1226,
+  "generatedAt": "2026-12-03 06:25",
+  "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2596,
-  "specFiles": 236,
-  "ipcCommands": 388,
+  "frontendTests": 2603,
+  "specFiles": 237,
+  "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 219790,
-  "frontendLines": 110787,
-  "rustLines": 109003,
+  "codeLines": 225630,
+  "frontendLines": 110833,
+  "rustLines": 114797,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 977,
-  "commitsLast7d": 252,
-  "commitsToday": 9,
+  "gitCommits": 979,
+  "commitsLast7d": 209,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "c5a9c8a",
+      "date": "2026-12-02",
+      "subject": "fix: 修复语音实例竞态与浅色主题，开发者中栏 IDE 化"
+    },
+    {
+      "hash": "f256a71",
+      "date": "2026-12-02",
+      "subject": "fix(mobile): 修复手机直连链路 8 个 bug（断线重连/artifact id/心跳死代码/隧道存活轮询等）"
+    },
     {
       "hash": "860c66c",
       "date": "2026-12-02",
@@ -61,26 +71,12 @@
       "hash": "bbdf21c",
       "date": "2026-12-02",
       "subject": "fix(gateway): 免费池清理失效模型 + 连接失败不再 6 小时冷宫 + 预算向可用来源倾斜"
-    },
-    {
-      "hash": "de6d979",
-      "date": "2026-12-02",
-      "subject": "fix(ui): 网页默认不跟随平台换肤 + 助手只留 emoji + 终端防重复回复"
-    },
-    {
-      "hash": "d4b05f8",
-      "date": "2026-12-01",
-      "subject": "fix(intent): 调侃/自嘲词判成纯对话 + 对话框和工具按钮间加行距"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-19",
-      "n": 2
-    },
-    {
       "date": "11-20",
-      "n": 29
+      "n": 25
     },
     {
       "date": "11-21",
@@ -128,14 +124,18 @@
     },
     {
       "date": "12-02",
-      "n": 9
+      "n": 11
+    },
+    {
+      "date": "12-03",
+      "n": 0
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-12-02",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 384 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 386 次提交",
       "untagged": true
     },
     {
@@ -179,13 +179,13 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 144,
-  "stores": 102,
-  "components": 94,
-  "apiModules": 20,
+  "rustFiles": 147,
+  "stores": 103,
+  "components": 95,
+  "apiModules": 22,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（144 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（236 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（237 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

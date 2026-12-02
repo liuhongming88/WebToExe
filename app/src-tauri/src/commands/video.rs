@@ -89,8 +89,12 @@ fn save_deps_config(cfg: &DepsConfig) -> Result<PathBuf, AppError> {
     }
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| AppError::new("DEPS_CONFIG_WRITE", format!("依赖配置序列化失败：{e}")))?;
-    std::fs::write(&p, json)
-        .map_err(|e| AppError::new("DEPS_CONFIG_WRITE", format!("依赖配置写不进 {}：{e}", p.display())))?;
+    std::fs::write(&p, json).map_err(|e| {
+        AppError::new(
+            "DEPS_CONFIG_WRITE",
+            format!("依赖配置写不进 {}：{e}", p.display()),
+        )
+    })?;
     Ok(p)
 }
 
@@ -155,7 +159,9 @@ pub fn probe_deps(root_hint: Option<&Path>) -> VideoDeps {
         ffmpeg: ffmpeg.map(|p| p.display().to_string()).unwrap_or_default(),
         ffprobe: ffprobe.map(|p| p.display().to_string()).unwrap_or_default(),
         chrome: chrome.map(|p| p.display().to_string()).unwrap_or_default(),
-        hyperframes: hyperframes.map(|p| p.display().to_string()).unwrap_or_default(),
+        hyperframes: hyperframes
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
         missing,
     }
 }
@@ -183,7 +189,10 @@ pub async fn video_set_deps(kind: String, path: String) -> Result<VideoDeps, App
     let mut cfg = load_deps_config();
     match kind.as_str() {
         "ffmpeg" | "ffprobe" => {
-            let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+            let dir = p
+                .parent()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
             if kind == "ffmpeg" {
                 cfg.ffmpeg = p.display().to_string();
                 if let Some(s) = sibling_of(&p, "ffprobe") {
@@ -197,7 +206,10 @@ pub async fn video_set_deps(kind: String, path: String) -> Result<VideoDeps, App
             }
             // 同目录的 ffmpeg 需要能跑（不是只判存在）：这是 ffprobe 回读与出片的真实依赖
             if cfg.ffmpeg.is_empty() && cfg.ffprobe.is_empty() {
-                return Err(AppError::new("DEP_INVALID", format!("目录 {dir} 里找不到 ffmpeg/ffprobe")));
+                return Err(AppError::new(
+                    "DEP_INVALID",
+                    format!("目录 {dir} 里找不到 ffmpeg/ffprobe"),
+                ));
             }
         }
         "chrome" => cfg.chrome = p.display().to_string(),
@@ -281,10 +293,18 @@ pub struct Scene {
     #[serde(alias = "intent", alias = "purpose", alias = "shot_intent")]
     pub intent: String,
     /// 是否有真实运动素材
-    #[serde(alias = "has_motion", alias = "video", deserialize_with = "de_bool_like")]
+    #[serde(
+        alias = "has_motion",
+        alias = "video",
+        deserialize_with = "de_bool_like"
+    )]
     pub motion: bool,
     /// 该镜时长（秒）
-    #[serde(alias = "duration_s", alias = "seconds", deserialize_with = "de_f64_like")]
+    #[serde(
+        alias = "duration_s",
+        alias = "seconds",
+        deserialize_with = "de_f64_like"
+    )]
     pub duration: f64,
     /// 旁白/字幕文本（空 = 纯装饰）
     #[serde(alias = "narration", alias = "voiceover", alias = "text")]
@@ -349,7 +369,14 @@ pub struct QualityGateInput {
     pub target_duration: Option<f64>,
 }
 
-const TEXT_KINDS: [&str; 6] = ["text_card", "title", "hero_title", "quote", "subtitle", "lower_third"];
+const TEXT_KINDS: [&str; 6] = [
+    "text_card",
+    "title",
+    "hero_title",
+    "quote",
+    "subtitle",
+    "lower_third",
+];
 
 fn kind_is_text(kind: &str) -> bool {
     let k = kind.to_ascii_lowercase();
@@ -539,8 +566,7 @@ pub fn evaluate(input: &QualityGateInput) -> QualityGateResult {
     } else {
         "fail"
     };
-    let blocked = verdict == "fail"
-        || promise_violations.iter().any(|v| v.level == "blocked");
+    let blocked = verdict == "fail" || promise_violations.iter().any(|v| v.level == "blocked");
     let message = if blocked {
         let mut why = Vec::new();
         if verdict == "fail" {
@@ -815,11 +841,14 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
         cmd.env("FFPROBE_PATH", &deps.ffprobe);
     }
     if !path_prefix.is_empty() {
-        cmd.env("PATH", format!(
-            "{};{}",
-            path_prefix.join(";"),
-            std::env::var("PATH").unwrap_or_default()
-        ));
+        cmd.env(
+            "PATH",
+            format!(
+                "{};{}",
+                path_prefix.join(";"),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
     }
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -838,7 +867,7 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
                 error: format!("hyperframes 启动失败：{e}"),
                 log_tail: String::new(),
                 elapsed_seconds: elapsed,
-            })
+            });
         }
     };
     // tokio 子进程管道是异步句柄（tokio::process::ChildStdout/Stderr），用后台任务异步读尽，
@@ -885,14 +914,20 @@ pub async fn video_render(req: RenderRequest) -> Result<RenderResult, AppError> 
                     error: format!("hyperframes 等待失败：{e}"),
                     log_tail: String::new(),
                     elapsed_seconds: elapsed,
-                })
+                });
             }
         }
     };
     // 等两路异步读尽（kill 后管道 EOF，任务立即返回）
     // JoinError（任务 panic）时回退空缓冲，不影响主流程（子进程已 kill 终止）
-    let out_bytes = match out_h { Some(h) => h.await.ok().unwrap_or_default(), None => Vec::new() };
-    let err_bytes = match err_h { Some(h) => h.await.ok().unwrap_or_default(), None => Vec::new() };
+    let out_bytes = match out_h {
+        Some(h) => h.await.ok().unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let err_bytes = match err_h {
+        Some(h) => h.await.ok().unwrap_or_default(),
+        None => Vec::new(),
+    };
     let elapsed = started.elapsed().as_secs_f64();
     let (ok_proc, stdout, stderr) = if timeout_hit {
         (
@@ -980,9 +1015,11 @@ pub struct VideoHandoff {
 
 /// 交接单落盘位置：`%APPDATA%\WebToExeLhm\video_handoff.json`
 fn handoff_path() -> Option<PathBuf> {
-    std::env::var("APPDATA")
-        .ok()
-        .map(|a| PathBuf::from(a).join("WebToExeLhm").join("video_handoff.json"))
+    std::env::var("APPDATA").ok().map(|a| {
+        PathBuf::from(a)
+            .join("WebToExeLhm")
+            .join("video_handoff.json")
+    })
 }
 
 /// 写交接单（供 HTTP `/video/open` 调用）。写失败返回中文原因，不静默。
@@ -1036,12 +1073,8 @@ pub async fn video_load_plan(path: String) -> Result<PlanFile, AppError> {
             AppError::new("PLAN_NO_SCENES", "分镜文件里没有 scenes 数组".to_string())
         })?
     };
-    let scenes: Vec<Scene> = serde_json::from_value(arr).map_err(|e| {
-        AppError::new(
-            "PLAN_BAD_SCENES",
-            format!("scenes 字段格式不对：{e}"),
-        )
-    })?;
+    let scenes: Vec<Scene> = serde_json::from_value(arr)
+        .map_err(|e| AppError::new("PLAN_BAD_SCENES", format!("scenes 字段格式不对：{e}")))?;
     Ok(PlanFile {
         path: p.display().to_string(),
         scenes,
@@ -1556,7 +1589,10 @@ mod tests {
         let got = take_handoff().expect("刚写的交接单应该读得回来");
         assert_eq!(got.scene_plan, h.scene_plan);
         assert_eq!(got.project, h.project);
-        assert!(take_handoff().is_none(), "取过一次就该消失，否则会重复跳板块");
+        assert!(
+            take_handoff().is_none(),
+            "取过一次就该消失，否则会重复跳板块"
+        );
     }
 
     /// 合成工程：时间窗必须首尾相接、总时长等于各镜之和。
@@ -1568,7 +1604,10 @@ mod tests {
             scene("text_card", "落标题", false, "三年前的雨夜"),
         ];
         let (html, total) = build_html(&scenes, "第12章", 1920, 1080, BUILD_FPS);
-        assert!((total - 9.0).abs() < 1e-6, "三镜各 3 秒应合计 9，实际 {total}");
+        assert!(
+            (total - 9.0).abs() < 1e-6,
+            "三镜各 3 秒应合计 9，实际 {total}"
+        );
         // 每镜一条 clip，start 依次是 0 / 3 / 6
         assert!(html.contains("data-start=\"0.000\" data-duration=\"3.000\""));
         assert!(html.contains("data-start=\"3.000\" data-duration=\"3.000\""));
@@ -1577,13 +1616,22 @@ mod tests {
         assert!(html.contains("data-duration=\"9.000\""));
         // 时间轴注册名必须与合成 id 一致，否则 hyperframes 不驱动动画
         assert!(html.contains("window.__timelines[\"main\"] = tl"));
-        assert!(html.contains(BUILD_MARK), "生成物必须带标记，否则下次会误备份");
+        assert!(
+            html.contains(BUILD_MARK),
+            "生成物必须带标记，否则下次会误备份"
+        );
     }
 
     /// 文字卡走独立布局，不该带背景渐变（否则一排卡看着像幻灯）。
     #[test]
     fn text_card_uses_card_layout() {
-        let (html, _) = build_html(&[scene("text_card", "落标题", false, "雨夜")], "t", 1920, 1080, 30);
+        let (html, _) = build_html(
+            &[scene("text_card", "落标题", false, "雨夜")],
+            "t",
+            1920,
+            1080,
+            30,
+        );
         assert!(html.contains("card-clip"));
         assert!(!html.contains("--hue:0"), "文字卡不该输出渐变色调");
         assert!(html.contains("雨夜"));
@@ -1603,7 +1651,12 @@ mod tests {
     /// 分镜文案里的尖括号/引号在写进 HTML 前必须转义，否则工程直接坏掉。
     #[test]
     fn html_escapes_scene_text() {
-        let mut s = scene("video", "<script>alert(1)</script>", false, "他说：\"走\" & <完>");
+        let mut s = scene(
+            "video",
+            "<script>alert(1)</script>",
+            false,
+            "他说：\"走\" & <完>",
+        );
         s.say = "他说：\"走\" & <完>".into();
         let (html, _) = build_html(&[s], "t", 1920, 1080, 30);
         assert!(!html.contains("<script>alert(1)</script>"));
@@ -1636,8 +1689,8 @@ mod tests {
         let a: BuildRequest =
             serde_json::from_str(r#"{"dir":"D:\\a","scenes":[]}"#).expect("dir 应可解析");
         assert_eq!(a.dir, "D:\\a");
-        let b: BuildRequest =
-            serde_json::from_str(r#"{"workspace":"D:\\b","scenes":[]}"#).expect("workspace 应可解析");
+        let b: BuildRequest = serde_json::from_str(r#"{"workspace":"D:\\b","scenes":[]}"#)
+            .expect("workspace 应可解析");
         assert_eq!(b.dir, "D:\\b");
     }
 }

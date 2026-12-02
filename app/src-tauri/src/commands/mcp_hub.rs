@@ -88,7 +88,9 @@ pub fn custom_add_in(
 ) -> Result<McpCustomServer, String> {
     let command = command.trim().to_string();
     if command.is_empty() {
-        return Err("请填写 MCP 启动命令（可执行文件，如 npx / node / C:\\xxx\\server.exe）".into());
+        return Err(
+            "请填写 MCP 启动命令（可执行文件，如 npx / node / C:\\xxx\\server.exe）".into(),
+        );
     }
     if command.split_whitespace().count() > 1 {
         return Err("「命令」只填可执行文件；参数请填到 args（每行一个）".into());
@@ -267,7 +269,9 @@ pub fn external_tool_digest(limit: usize) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut total = 0usize;
     for s in &servers {
-        let Some(tools) = index.get(&s.id) else { continue };
+        let Some(tools) = index.get(&s.id) else {
+            continue;
+        };
         for t in tools {
             if total >= limit {
                 break;
@@ -366,12 +370,12 @@ async fn list_tools(app: &AppHandle, server: &McpHubServer) -> Result<Vec<McpToo
     }
     let out = res.result.unwrap_or(Value::Null);
     if out["ok"].as_bool() == Some(false) {
-        return Err(out["error"].as_str().unwrap_or("MCP tools/list 失败").to_string());
+        return Err(out["error"]
+            .as_str()
+            .unwrap_or("MCP tools/list 失败")
+            .to_string());
     }
-    let tools = out["json"]["tools"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let tools = out["json"]["tools"].as_array().cloned().unwrap_or_default();
     Ok(tools
         .into_iter()
         .filter_map(|t| {
@@ -417,10 +421,7 @@ pub fn mcp_hub_servers() -> Vec<McpHubServer> {
 
 /// 扫某个 MCP 服务的 tools/list（会 spawn 一次 MCP 进程，慢但准确）。
 #[tauri::command]
-pub async fn mcp_hub_tools(
-    app: AppHandle,
-    server_id: String,
-) -> Result<Vec<McpToolInfo>, String> {
+pub async fn mcp_hub_tools(app: AppHandle, server_id: String) -> Result<Vec<McpToolInfo>, String> {
     let server = installed_servers()
         .into_iter()
         .find(|s| s.id == server_id)
@@ -566,10 +567,7 @@ mod tests {
     use super::*;
 
     fn temp_base(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "wte-mcp-hub-{tag}-{}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("wte-mcp-hub-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -593,14 +591,21 @@ mod tests {
             "",
         )
         .expect("注册应成功");
-        assert!(rec.id.starts_with("local-api-"), "自定义插件 id：{}", rec.id);
+        assert!(
+            rec.id.starts_with("local-api-"),
+            "自定义插件 id：{}",
+            rec.id
+        );
 
         let raw = std::fs::read_to_string(base.join(&rec.id).join("plugin.json")).unwrap();
         let v: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["apiKind"], "mcp");
         assert_eq!(v["endpoint"], "node", "endpoint 只存可执行文件");
         assert_eq!(v["mcpArgs"][1], "a b", "参数可含空格");
-        assert_eq!(v["env"]["GITHUB_TOKEN"], "secret-value", "env 必须结构化落盘");
+        assert_eq!(
+            v["env"]["GITHUB_TOKEN"], "secret-value",
+            "env 必须结构化落盘"
+        );
 
         let list = read_custom_store(&store);
         assert_eq!(list.len(), 1);
@@ -620,16 +625,8 @@ mod tests {
     fn custom_command_with_spaces_is_rejected() {
         let base = temp_base("custom-bad");
         let store = base.join("s.json");
-        let e = custom_add_in(
-            &base,
-            &store,
-            "",
-            "npx -y foo",
-            vec![],
-            HashMap::new(),
-            "",
-        )
-        .unwrap_err();
+        let e =
+            custom_add_in(&base, &store, "", "npx -y foo", vec![], HashMap::new(), "").unwrap_err();
         assert!(e.contains("可执行文件"), "应提示命令只填可执行文件：{e}");
         let _ = std::fs::remove_dir_all(&base);
     }

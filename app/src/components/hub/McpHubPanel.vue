@@ -49,6 +49,9 @@
           {{ omBusy === "install" ? "接入中…" : "一键接入（免注册）" }}
         </button>
         <button v-else class="mh-btn om-main" type="button" :disabled="!!omBusy" @click="loadOm">🔄 刷新状态</button>
+        <button v-if="videoPlugin.enabled" class="mh-btn primary" type="button" :disabled="!!omBusy" @click="openVideo">
+          打开视频工作台
+        </button>
         <button class="mh-btn" type="button" :disabled="!!omBusy" @click="omLog">看日志</button>
         <button v-if="om?.mounted" class="mh-btn danger" type="button" :disabled="!!omBusy" @click="omUnmount">卸载挂载</button>
       </div>
@@ -158,7 +161,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { api, errMsg, type McpToolInfo, type OpenMotionStatus } from "../../api/invoke";
+import { isVideoPluginEnabled, useVideoPluginStore } from "../../stores/videoPlugin";
 
 interface HubServer {
   id: string;
@@ -194,6 +199,8 @@ const om = ref<OpenMotionStatus | null>(null);
 const omRoot = ref("");
 const omBusy = ref("");
 const omLogText = ref("");
+const router = useRouter();
+const videoPlugin = useVideoPluginStore();
 
 /** 四步状态机：源码就位 → 技能包注册 → 渲染依赖 → 自托管服务（可选，不计入组网成败） */
 const omSteps = computed(() => {
@@ -228,14 +235,16 @@ const omSteps = computed(() => {
   ];
 });
 
-const omReady = computed(() => {
-  const s = om.value;
-  return !!(s?.valid && s?.kitRegistered);
-});
+const omReady = computed(() => isVideoPluginEnabled(om.value));
+
+function openVideo() {
+  void router.push("/video");
+}
 
 async function loadOm() {
   try {
     om.value = await api.openmotionStatus();
+    videoPlugin.apply(om.value);
     if (om.value?.root) omRoot.value = om.value.root;
   } catch (e) {
     err.value = errMsg(e);
@@ -257,6 +266,7 @@ async function runOm(action: "setRoot" | "start" | "stop" | "mount" | "unmount")
       om.value = await api.openmotionUnmount();
       await reload();
     }
+    videoPlugin.apply(om.value);
   } catch (e) {
     err.value = errMsg(e);
   } finally {
@@ -276,6 +286,7 @@ async function omInstall() {
   err.value = "";
   try {
     om.value = await api.openmotionInstall();
+    videoPlugin.apply(om.value);
     await reload();
   } catch (e) {
     err.value = errMsg(e);

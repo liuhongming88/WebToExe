@@ -56,8 +56,8 @@ pub async fn heal_selector(
     } else {
         "reply_selector"
     };
-    let old = crate::web_sites::effective_selector(&state.adapters, &site_id, field)
-        .unwrap_or_default();
+    let old =
+        crate::web_sites::effective_selector(&state.adapters, &site_id, field).unwrap_or_default();
     let new_selector = brain::heal_selector(&kind, &old, &dom).await?;
     // 跨站点污染守卫：选择器指向别的站点就拒绝落盘
     if let Some(other) = foreign_site_conflict(&site_id, &new_selector) {
@@ -89,8 +89,9 @@ pub async fn pick_brain_pack(app: tauri::AppHandle) -> Result<Option<serde_json:
     let path = p
         .into_path()
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    let body = std::fs::read_to_string(&path)
-        .map_err(|e| AppError::new("BRAIN_PACK_INVALID", "扩展包读取失败").with_detail(e.to_string()))?;
+    let body = std::fs::read_to_string(&path).map_err(|e| {
+        AppError::new("BRAIN_PACK_INVALID", "扩展包读取失败").with_detail(e.to_string())
+    })?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
         AppError::new("BRAIN_PACK_INVALID", "扩展包不是合法 JSON").with_detail(e.to_string())
     })?;
@@ -101,7 +102,9 @@ pub async fn pick_brain_pack(app: tauri::AppHandle) -> Result<Option<serde_json:
     };
     let base_url = pick(&["baseUrl", "base_url"]);
     let model = pick(&["model"]);
-    if base_url.as_deref().map(str::is_empty).unwrap_or(true) || model.as_deref().map(str::is_empty).unwrap_or(true) {
+    if base_url.as_deref().map(str::is_empty).unwrap_or(true)
+        || model.as_deref().map(str::is_empty).unwrap_or(true)
+    {
         return Err(AppError::new(
             "BRAIN_PACK_INVALID",
             "扩展包缺少必填字段 baseUrl / model",
@@ -189,7 +192,9 @@ pub async fn generate_test_cases(root: String, language: String) -> brain::TestC
         Err(e) => return empty(&e.message),
     };
     let python = language.eq_ignore_ascii_case("python");
-    let entry = root.join("src").join(if python { "main.py" } else { "main.cpp" });
+    let entry = root
+        .join("src")
+        .join(if python { "main.py" } else { "main.cpp" });
     let path = if entry.is_file() {
         entry
     } else {
@@ -235,13 +240,7 @@ pub async fn chat_with_tools(
     max_tokens: Option<u32>,
     role: Option<String>,
 ) -> Result<brain::ToolChatOutcome, AppError> {
-    brain::chat_with_tools(
-        messages,
-        tools,
-        max_tokens.unwrap_or(8192),
-        role.as_deref(),
-    )
-    .await
+    brain::chat_with_tools(messages, tools, max_tokens.unwrap_or(8192), role.as_deref()).await
 }
 
 /// 语义召回：把一组文本批量嵌入成向量（复用 API 兜底通道的 baseUrl + Key，端点 /embeddings）。
@@ -374,7 +373,10 @@ pub async fn route_intent(requirement: String, context: Option<String>) -> brain
 /// 免 Key 免费池意图兜底（方案①）：副脑不可用/未命中语言时，免费池静默判断用户意图。
 /// 零成本、免配置、永不抛错（失败静默回退本地关键词）。
 #[tauri::command]
-pub async fn free_pool_intent(requirement: String, context: Option<String>) -> brain::IntentOutcome {
+pub async fn free_pool_intent(
+    requirement: String,
+    context: Option<String>,
+) -> brain::IntentOutcome {
     brain::free_pool_intent(&requirement, context.as_deref()).await
 }
 
@@ -392,7 +394,11 @@ fn route_targets(state: &AppState) -> Vec<(String, String, String)> {
             } else {
                 format!("（强项：{}）", s.strengths.join("、"))
             };
-            (s.id.clone(), s.name.clone(), format!("{}{}", s.description, strengths))
+            (
+                s.id.clone(),
+                s.name.clone(),
+                format!("{}{}", s.description, strengths),
+            )
         })
         .collect();
     if list.is_empty() {
@@ -452,14 +458,29 @@ mod heal_guard_tests {
 
     #[test]
     fn accepts_own_site_selector() {
-        assert_eq!(foreign_site_conflict("tongyi", "#qianwen-main-area textarea"), None);
-        assert_eq!(foreign_site_conflict("doubao", "div.tiptap.ProseMirror"), None);
-        assert_eq!(foreign_site_conflict("deepseek", "textarea#chat-input"), None);
+        assert_eq!(
+            foreign_site_conflict("tongyi", "#qianwen-main-area textarea"),
+            None
+        );
+        assert_eq!(
+            foreign_site_conflict("doubao", "div.tiptap.ProseMirror"),
+            None
+        );
+        assert_eq!(
+            foreign_site_conflict("deepseek", "textarea#chat-input"),
+            None
+        );
     }
 
     #[test]
     fn rejects_english_token_variants() {
-        assert_eq!(foreign_site_conflict("doubao", "textarea#tongyi-input"), Some("qianwen"));
-        assert_eq!(foreign_site_conflict("tongyi", "div.moonshot-reply"), Some("kimi"));
+        assert_eq!(
+            foreign_site_conflict("doubao", "textarea#tongyi-input"),
+            Some("qianwen")
+        );
+        assert_eq!(
+            foreign_site_conflict("tongyi", "div.moonshot-reply"),
+            Some("kimi")
+        );
     }
 }

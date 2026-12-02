@@ -98,9 +98,18 @@ impl PyLauncher {
 
 fn py_candidates() -> Vec<PyLauncher> {
     vec![
-        PyLauncher { prog: "python".into(), pre: vec![] },
-        PyLauncher { prog: "python3".into(), pre: vec![] },
-        PyLauncher { prog: "py".into(), pre: vec!["-3".into()] },
+        PyLauncher {
+            prog: "python".into(),
+            pre: vec![],
+        },
+        PyLauncher {
+            prog: "python3".into(),
+            pre: vec![],
+        },
+        PyLauncher {
+            prog: "py".into(),
+            pre: vec!["-3".into()],
+        },
     ]
 }
 
@@ -116,7 +125,11 @@ fn find_tool(names: &[&str]) -> Option<PathBuf> {
             bases.push(dir.join("bin"));
         }
     }
-    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("bin"));
+    bases.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("bin"),
+    );
     for name in names {
         for base in &bases {
             let p = base.join(name);
@@ -145,7 +158,8 @@ fn validate_url(url: &str) -> Result<String, AppError> {
 }
 
 fn clamp_timeout(secs: Option<u64>) -> u64 {
-    secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(3, MAX_TIMEOUT_SECS)
+    secs.unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(3, MAX_TIMEOUT_SECS)
 }
 
 #[cfg(windows)]
@@ -194,7 +208,13 @@ async fn run_python(
 
 /// 一次 Python 启动同时探测所有依赖模块，避免起 5 个子进程。
 async fn probe_python() -> (Option<PyLauncher>, HashMap<String, bool>) {
-    const MODULES: [&str; 5] = ["crawl4ai", "markitdown", "autoscraper", "scrapy", "browser_use"];
+    const MODULES: [&str; 5] = [
+        "crawl4ai",
+        "markitdown",
+        "autoscraper",
+        "scrapy",
+        "browser_use",
+    ];
     let code = format!(
         "import importlib.util,json,sys\n\
          mods={mods:?}\n\
@@ -203,9 +223,7 @@ async fn probe_python() -> (Option<PyLauncher>, HashMap<String, bool>) {
         mods = MODULES
     );
     for py in py_candidates() {
-        if let Ok((0, stdout, _)) =
-            run_python(&py, &code, &[], Duration::from_secs(6)).await
-        {
+        if let Ok((0, stdout, _)) = run_python(&py, &code, &[], Duration::from_secs(6)).await {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
                 let mut mods = HashMap::new();
                 for m in MODULES {
@@ -225,14 +243,25 @@ async fn probe_python() -> (Option<PyLauncher>, HashMap<String, bool>) {
 }
 
 fn is_document_url(url: &str) -> bool {
-    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
-    [".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".xls", ".csv", ".md", ".txt"]
-        .iter()
-        .any(|ext| path.ends_with(ext))
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    [
+        ".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".xls", ".csv", ".md", ".txt",
+    ]
+    .iter()
+    .any(|ext| path.ends_with(ext))
 }
 
 /// 纯函数路由：方便单测，不涉及 IO。
-fn pick_engine(url: &str, mode: &str, requested: &str, available: &HashMap<String, bool>) -> String {
+fn pick_engine(
+    url: &str,
+    mode: &str,
+    requested: &str,
+    available: &HashMap<String, bool>,
+) -> String {
     let req = requested.trim().to_ascii_lowercase();
     if !req.is_empty() && req != "auto" {
         return req;
@@ -453,10 +482,16 @@ async fn detect_capabilities() -> WebCapabilities {
         ),
     ];
 
-    let available: HashMap<String, bool> =
-        engines.iter().map(|e| (e.id.clone(), e.available)).collect();
+    let available: HashMap<String, bool> = engines
+        .iter()
+        .map(|e| (e.id.clone(), e.available))
+        .collect();
     let recommended = pick_engine("", "markdown", "auto", &available);
-    WebCapabilities { engines, recommended, python: py_label }
+    WebCapabilities {
+        engines,
+        recommended,
+        python: py_label,
+    }
 }
 
 const CAP_TTL: Duration = Duration::from_secs(30);
@@ -499,11 +534,16 @@ pub async fn web_acquire(
     let url = validate_url(&url)?;
     let started = Instant::now();
     let requested = engine.unwrap_or_else(|| "auto".into());
-    let mode = mode.unwrap_or_else(|| "markdown".into()).to_ascii_lowercase();
+    let mode = mode
+        .unwrap_or_else(|| "markdown".into())
+        .to_ascii_lowercase();
     let timeout = clamp_timeout(timeout_secs);
     let caps = cached_capabilities(false).await;
-    let available: HashMap<String, bool> =
-        caps.engines.iter().map(|e| (e.id.clone(), e.available)).collect();
+    let available: HashMap<String, bool> = caps
+        .engines
+        .iter()
+        .map(|e| (e.id.clone(), e.available))
+        .collect();
     let picked = pick_engine(&url, &mode, &requested, &available);
     let name = caps
         .engines
@@ -549,13 +589,19 @@ pub async fn web_acquire(
             ok = r.ok;
             content = r.output;
             title = Some(r.title);
-            content_type = if r.format == "markdown" { "markdown".into() } else { r.format };
+            content_type = if r.format == "markdown" {
+                "markdown".into()
+            } else {
+                r.format
+            };
             degraded_reason = r.degraded_reason;
         }
         "scrapling" => {
-            let r =
-                crate::commands::scrapling_bridge::fetch_via_scrapling(url.clone(), Some(mode.clone()))
-                    .await?;
+            let r = crate::commands::scrapling_bridge::fetch_via_scrapling(
+                url.clone(),
+                Some(mode.clone()),
+            )
+            .await?;
             ok = r.ok;
             content = r.text;
             title = r.title;
@@ -636,7 +682,10 @@ pub async fn web_acquire(
             let wanted = examples.unwrap_or_default();
             if wanted.is_empty() {
                 ok = false;
-                notes.push("AutoScraper 需要至少 1 个示例值（examples），例如商品标题 / 价格 / 链接".into());
+                notes.push(
+                    "AutoScraper 需要至少 1 个示例值（examples），例如商品标题 / 价格 / 链接"
+                        .into(),
+                );
             } else {
                 let py = py_candidates();
                 let script = "import json,sys\n\
@@ -644,7 +693,10 @@ pub async fn web_acquire(
                     s = AutoScraper()\n\
                     s.build(sys.argv[1], json.loads(sys.argv[2]))\n\
                     print(json.dumps(s.get_result_similar(sys.argv[1], grouped=False), ensure_ascii=False))";
-                let args = vec![url.clone(), serde_json::to_string(&wanted).unwrap_or_else(|_| "[]".into())];
+                let args = vec![
+                    url.clone(),
+                    serde_json::to_string(&wanted).unwrap_or_else(|_| "[]".into()),
+                ];
                 match run_first_python(&py, script, &args, timeout).await {
                     Ok(out) => {
                         content = out;
@@ -675,7 +727,9 @@ pub async fn web_acquire(
                         timeout.to_string(),
                         url.clone(),
                     ];
-                    match run_program(&bin.to_string_lossy(), &args, Duration::from_secs(timeout)).await {
+                    match run_program(&bin.to_string_lossy(), &args, Duration::from_secs(timeout))
+                        .await
+                    {
                         Ok((0, out, _)) => {
                             content = out;
                             content_type = "html".into();
@@ -692,7 +746,9 @@ pub async fn web_acquire(
                 }
                 None => {
                     ok = false;
-                    notes.push("curl-impersonate 未安装；下载二进制放入 resources/bin/ 后即可启用".into());
+                    notes.push(
+                        "curl-impersonate 未安装；下载二进制放入 resources/bin/ 后即可启用".into(),
+                    );
                 }
             }
         }
@@ -705,14 +761,18 @@ pub async fn web_acquire(
                 let client = reqwest::Client::builder()
                     .timeout(Duration::from_secs(timeout))
                     .build()
-                    .map_err(|e| AppError::new("WEB_HTTP_BUILD", format!("构建 HTTP 客户端失败：{e}")))?;
+                    .map_err(|e| {
+                        AppError::new("WEB_HTTP_BUILD", format!("构建 HTTP 客户端失败：{e}"))
+                    })?;
                 let resp = client
                     .post("https://api.firecrawl.dev/v1/scrape")
                     .bearer_auth(key)
                     .json(&serde_json::json!({ "url": url, "formats": ["markdown"] }))
                     .send()
                     .await
-                    .map_err(|e| AppError::new("WEB_FIRECRAWL", format!("Firecrawl 请求失败：{e}")))?;
+                    .map_err(|e| {
+                        AppError::new("WEB_FIRECRAWL", format!("Firecrawl 请求失败：{e}"))
+                    })?;
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
@@ -751,10 +811,15 @@ pub async fn web_acquire(
         }
         "scrcpy" => {
             ok = false;
-            notes.push("scrcpy 用于安卓真机镜像，不是网页采集器；请配合 ADB 命令抓取 App 内数据".into());
+            notes.push(
+                "scrcpy 用于安卓真机镜像，不是网页采集器；请配合 ADB 命令抓取 App 内数据".into(),
+            );
         }
         other => {
-            return Err(AppError::new("WEB_BAD_ENGINE", format!("未知采集引擎：{other}")));
+            return Err(AppError::new(
+                "WEB_BAD_ENGINE",
+                format!("未知采集引擎：{other}"),
+            ));
         }
     }
 
@@ -869,25 +934,37 @@ mod tests {
     #[test]
     fn auto_prefers_markitdown_for_documents() {
         let a = avail(&["markitdown", "wte"]);
-        assert_eq!(pick_engine("https://x.com/a.pdf", "markdown", "auto", &a), "markitdown");
+        assert_eq!(
+            pick_engine("https://x.com/a.pdf", "markdown", "auto", &a),
+            "markitdown"
+        );
     }
 
     #[test]
     fn auto_prefers_scrapling_for_stealth() {
         let a = avail(&["scrapling", "wte"]);
-        assert_eq!(pick_engine("https://x.com", "browser", "auto", &a), "scrapling");
+        assert_eq!(
+            pick_engine("https://x.com", "browser", "auto", &a),
+            "scrapling"
+        );
     }
 
     #[test]
     fn auto_falls_back_to_builtin() {
         let a = HashMap::new();
-        assert_eq!(pick_engine("https://x.com", "markdown", "auto", &a), "builtin_http");
+        assert_eq!(
+            pick_engine("https://x.com", "markdown", "auto", &a),
+            "builtin_http"
+        );
     }
 
     #[test]
     fn explicit_engine_wins() {
         let a = avail(&["wte"]);
-        assert_eq!(pick_engine("https://x.com", "markdown", "crawl4ai", &a), "crawl4ai");
+        assert_eq!(
+            pick_engine("https://x.com", "markdown", "crawl4ai", &a),
+            "crawl4ai"
+        );
     }
 
     #[test]

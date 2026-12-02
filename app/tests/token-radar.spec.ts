@@ -114,7 +114,7 @@ describe("Token 雷达 · 三级降级（刘总保底策略）", () => {
   });
 });
 
-describe("Token 雷达 · 无限扩列模式（追加 + 新卡视觉）", () => {
+describe("Token 雷达 · 活动追加与提示", () => {
   it("白名单覆盖 7 家大厂官方页（新增智谱/千帆/混元/火山/MiniMax）", () => {
     const src = read(WELFARE);
     for (const url of [
@@ -152,19 +152,19 @@ describe("Token 雷达 · 无限扩列模式（追加 + 新卡视觉）", () => 
     expect(src).toContain("退回静态正文继续走 Tier3");
   });
 
-  it("前端记录 newCardIds 并支持点开清除角标", () => {
+  it("前端记录 newCampaignIds 并支持查看后清除标记", () => {
     const src = read(STORE);
-    expect(src).toContain("newCardIds: [] as string[]");
-    expect(src).toContain("newCardIds = this.campaigns");
+    expect(src).toContain("newCampaignIds: [] as string[]");
+    expect(src).toContain("newCampaignIds = this.campaigns");
     expect(src).toContain("markSeen(id: string)");
   });
 
-  it("面板渲染「✨ 新发现」角标 + 翻转入库动效", () => {
+  it("面板只显示新活动信息标记，不使用盲盒或翻卡动效", () => {
     const src = read(PANEL);
-    expect(src).toContain("✨ 新发现");
+    expect(src).toContain("新发现");
     expect(src).toContain("is-new");
-    expect(src).toContain("tw-new-in");
     expect(src).toContain("store.markSeen(c.id)");
+    expect(src).not.toMatch(/tw-new-in|盲盒|翻卡|翻转/);
   });
 });
 
@@ -177,8 +177,9 @@ describe("Token 雷达 · 命令注册与落盘", () => {
     const src = read(WELFARE);
     expect(src).toContain("free_tokens.json");
     expect(src).toContain("fn write_radar_store");
-    // welfare_load 走 apply_radar_to_campaigns（卡牌页数据源=内置+雷达覆盖）
-    const load = src.slice(src.indexOf("pub fn welfare_load"), src.indexOf("pub fn welfare_save"));
+    // welfare_load 走 apply_radar_to_campaigns（活动列表=内置+雷达覆盖）
+    const loadAt = src.indexOf("pub fn welfare_load");
+    const load = src.slice(loadAt, loadAt + 1200);
     expect(load).toContain("apply_radar_to_campaigns");
     expect(load).toContain("last_radar");
   });

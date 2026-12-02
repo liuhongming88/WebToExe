@@ -103,10 +103,12 @@ pub static PRESETS: [McpPreset; 5] = [
 
 fn preset_of(preset_id: &str) -> Result<&'static McpPreset, AppError> {
     let id = preset_id.trim().to_lowercase();
-    PRESETS
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| AppError::new("MCP_PRESET_UNKNOWN", format!("未知的内置 MCP 预设：{preset_id}")))
+    PRESETS.iter().find(|p| p.id == id).ok_or_else(|| {
+        AppError::new(
+            "MCP_PRESET_UNKNOWN",
+            format!("未知的内置 MCP 预设：{preset_id}"),
+        )
+    })
 }
 
 /// 列内置预设（前端【核心 MCP 推荐】分类渲染用）。
@@ -205,7 +207,10 @@ fn which_python() -> Option<PathBuf> {
 /// Python 的「用户级 Scripts」目录（pip install --user 会把 graphify.exe 放这里）。
 fn user_scripts_dir(py: &Path) -> Option<PathBuf> {
     let out = Command::new(py)
-        .args(["-c", "import sysconfig;print(sysconfig.get_path('scripts','nt_user'))"])
+        .args([
+            "-c",
+            "import sysconfig;print(sysconfig.get_path('scripts','nt_user'))",
+        ])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -356,7 +361,15 @@ fn graphify_kind(install: bool) -> Result<GraphifyKind, AppError> {
         .map_err(|e| AppError::new("MCP_PRESET_DEPS", format!("启动 pip 失败：{e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let tail: String = err.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        let tail: String = err
+            .lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
         return Err(AppError::new(
             "MCP_PRESET_DEPS",
             format!("pip 安装 graphifyy 失败（可手动执行 pip install graphifyy）：{tail}"),
@@ -384,7 +397,12 @@ fn graphify_argv(install: bool, mcp_server: bool, sub: &[&str]) -> Result<Vec<St
             uvx.display().to_string(),
             "--from".to_string(),
             "graphifyy".to_string(),
-            if mcp_server { "graphify-mcp" } else { "graphify" }.to_string(),
+            if mcp_server {
+                "graphify-mcp"
+            } else {
+                "graphify"
+            }
+            .to_string(),
         ],
         GraphifyKind::Scripts { py, dir } => {
             if mcp_server {
@@ -551,7 +569,10 @@ pub(crate) fn normalize_codegraph_query(raw: &str) -> (String, Option<String>) {
     } else {
         (
             cleaned,
-            Some(format!("已自动把中文关键词映射为英文标识符：{}", hits.join("、"))),
+            Some(format!(
+                "已自动把中文关键词映射为英文标识符：{}",
+                hits.join("、")
+            )),
         )
     }
 }
@@ -617,7 +638,15 @@ pub(crate) fn resolve_index_root(cwd: &Path) -> PathBuf {
             if name.starts_with('.')
                 || matches!(
                     name.as_str(),
-                    "node_modules" | "target" | "dist" | "build" | "out" | "vendor" | "third_party" | "third-party" | "coverage"
+                    "node_modules"
+                        | "target"
+                        | "dist"
+                        | "build"
+                        | "out"
+                        | "vendor"
+                        | "third_party"
+                        | "third-party"
+                        | "coverage"
                 )
             {
                 continue;
@@ -636,7 +665,10 @@ pub(crate) fn resolve_index_root(cwd: &Path) -> PathBuf {
         .and_then(|x| x.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if matches!(name.as_str(), "src" | "source" | "sources" | "lib" | "include" | "app" | "apps") {
+    if matches!(
+        name.as_str(),
+        "src" | "source" | "sources" | "lib" | "include" | "app" | "apps"
+    ) {
         if let Some(parent) = cwd.parent() {
             if has_manifest(parent) {
                 return parent.to_path_buf();
@@ -663,9 +695,16 @@ fn precheck_of(p: &McpPreset) -> serde_json::Value {
                 "未装 uv：将用 Python 自动 pip 安装 graphifyy[mcp,chinese]（首次需联网数分钟）；建图走本地 AST，不需要大模型 Key".to_string(),
             )
         } else {
-            (false, "缺少 uv 或 Python 3.10+，请先安装其一后重试".to_string())
+            (
+                false,
+                "缺少 uv 或 Python 3.10+，请先安装其一后重试".to_string(),
+            )
         };
-        let missing: Vec<String> = if ok { vec![] } else { vec!["uv|python".to_string()] };
+        let missing: Vec<String> = if ok {
+            vec![]
+        } else {
+            vec!["uv|python".to_string()]
+        };
         return serde_json::json!({
             "id": p.id,
             "ok": ok,
@@ -710,7 +749,10 @@ pub fn mcp_preset_precheck(preset_id: String) -> Result<serde_json::Value, AppEr
 }
 
 /// 一键接入的内核（便于单测：base = plugins 根目录）。
-pub fn install_preset_in(base: &Path, preset_id: &str) -> Result<crate::commands::plugins::PluginInfo, AppError> {
+pub fn install_preset_in(
+    base: &Path,
+    preset_id: &str,
+) -> Result<crate::commands::plugins::PluginInfo, AppError> {
     let p = preset_of(preset_id)?;
     // Graphify 的 endpoint 依赖运行时（uvx 或 pip 装出的 exe）：接入前先把运行时准备好，
     // 否则插件是「指到一个不存在的命令」，点接入成功、调用必失败。
@@ -774,8 +816,12 @@ pub fn dedupe_preset_plugins(p: &McpPreset, base: &Path) -> usize {
     if let Ok(entries) = std::fs::read_dir(base) {
         for e in entries.flatten() {
             let manifest = e.path().join("plugin.json");
-            let Ok(raw) = std::fs::read_to_string(&manifest) else { continue };
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+            let Ok(raw) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
             if v.get("apiKind").and_then(|x| x.as_str()) != Some("mcp") {
                 continue;
             }
@@ -800,18 +846,14 @@ pub fn dedupe_preset_plugins(p: &McpPreset, base: &Path) -> usize {
 
 /// 判断 preset 是否已接入（按 endpoint 命令匹配 plugins 目录里的 mcp 插件）。
 fn installed_plugin_id(p: &McpPreset) -> Option<String> {
-    preset_plugin_entry(&crate::commands::plugins::plugins_dir(), p)
-        .map(|(id, _, _)| id)
+    preset_plugin_entry(&crate::commands::plugins::plugins_dir(), p).map(|(id, _, _)| id)
 }
 
 /// 找到预设对应的已装插件（id、目录、当前 endpoint）。
 ///
 /// 单独抽出来是为了「旧插件就地升级」：早期 CodeGraph 的 endpoint 缺 `serve --mcp`，
 /// MCP 进程会直接退出 → tools/list 永远 0 个工具。挂载时必须能识别并修正它。
-fn preset_plugin_entry(
-    base: &Path,
-    p: &McpPreset,
-) -> Option<(String, std::path::PathBuf, String)> {
+fn preset_plugin_entry(base: &Path, p: &McpPreset) -> Option<(String, std::path::PathBuf, String)> {
     let entries = std::fs::read_dir(base).ok()?;
     for e in entries.flatten() {
         let manifest = e.path().join("plugin.json");
@@ -827,7 +869,10 @@ fn preset_plugin_entry(
         let ep = v.get("endpoint").and_then(|x| x.as_str()).unwrap_or("");
         if endpoint_matches(p, ep) {
             return Some((
-                v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                v.get("id")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 e.path(),
                 ep.to_string(),
             ));
@@ -874,7 +919,10 @@ fn spawn_argv(
     }
     if ms > timeout.as_millis() as u64 {
         // 不 kill（Node 子进程可能仍在收尾），只如实标注超时，交给调用方判断
-        stderr = format!("{stderr}\n[超时] 本次耗时 {ms}ms 超过预期 {}ms", timeout.as_millis());
+        stderr = format!(
+            "{stderr}\n[超时] 本次耗时 {ms}ms 超过预期 {}ms",
+            timeout.as_millis()
+        );
     }
     Ok((
         out.status.success(),
@@ -901,7 +949,10 @@ fn ensure_indexed(p: &McpPreset, work: &Path, timeout: Duration) -> String {
         let argv = match preset_argv(p, &[step, "."], true) {
             Ok(v) => v,
             Err(e) => {
-                log.push_str(&format!("[索引] codegraph {step} 命令准备失败：{}\n", e.to_string()));
+                log.push_str(&format!(
+                    "[索引] codegraph {step} 命令准备失败：{}\n",
+                    e.to_string()
+                ));
                 break;
             }
         };
@@ -924,7 +975,10 @@ fn ensure_indexed(p: &McpPreset, work: &Path, timeout: Duration) -> String {
                 }
             }
             Err(e) => {
-                log.push_str(&format!("[索引] codegraph {step} 启动失败：{}\n", e.to_string()));
+                log.push_str(&format!(
+                    "[索引] codegraph {step} 启动失败：{}\n",
+                    e.to_string()
+                ));
                 break;
             }
         }
@@ -943,7 +997,10 @@ fn ensure_graphify_graph(work: &Path, timeout: Duration) -> String {
     let argv = match graphify_argv(true, false, &["extract", ".", "--code-only", "--no-viz"]) {
         Ok(v) => v,
         Err(e) => {
-            log.push_str(&format!("[图谱] graphify extract 命令准备失败：{}\n", e.to_string()));
+            log.push_str(&format!(
+                "[图谱] graphify extract 命令准备失败：{}\n",
+                e.to_string()
+            ));
             return log;
         }
     };
@@ -965,7 +1022,10 @@ fn ensure_graphify_graph(work: &Path, timeout: Duration) -> String {
                 log.push('\n');
             }
         }
-        Err(e) => log.push_str(&format!("[图谱] graphify extract 启动失败：{}\n", e.to_string())),
+        Err(e) => log.push_str(&format!(
+            "[图谱] graphify extract 启动失败：{}\n",
+            e.to_string()
+        )),
     }
     log
 }
@@ -985,7 +1045,9 @@ pub fn run_preset_in(
     if pre.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return Err(AppError::new(
             "MCP_PRESET_DEPS",
-            pre.get("detail").and_then(|v| v.as_str()).unwrap_or("前置依赖缺失"),
+            pre.get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("前置依赖缺失"),
         ));
     }
 
@@ -1010,8 +1072,10 @@ pub fn run_preset_in(
     let mut note: Option<String> = None;
     if p.id == "codegraph" && !parts.is_empty() {
         let sub = parts[0].to_ascii_lowercase();
-        if matches!(sub.as_str(), "context" | "query" | "explore" | "node" | "callers" | "callees" | "impact")
-            && parts[1..].iter().any(|x| x.chars().any(is_cjk))
+        if matches!(
+            sub.as_str(),
+            "context" | "query" | "explore" | "node" | "callers" | "callees" | "impact"
+        ) && parts[1..].iter().any(|x| x.chars().any(is_cjk))
         {
             let raw = parts[1..].join(" ");
             let (mapped, n) = normalize_codegraph_query(&raw);
@@ -1023,7 +1087,10 @@ pub fn run_preset_in(
     let sub_refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
     let argv = preset_argv(&p, &sub_refs, true)?;
     let graph_log = if p.id == "graphify"
-        && parts.first().map(|s| matches!(s.as_str(), "query" | "explain" | "path")).unwrap_or(false)
+        && parts
+            .first()
+            .map(|s| matches!(s.as_str(), "query" | "explain" | "path"))
+            .unwrap_or(false)
     {
         ensure_graphify_graph(&work, timeout)
     } else {
@@ -1058,7 +1125,9 @@ pub fn analyze_preset_in(
     if pre.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return Err(AppError::new(
             "MCP_PRESET_DEPS",
-            pre.get("detail").and_then(|v| v.as_str()).unwrap_or("前置依赖缺失"),
+            pre.get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("前置依赖缺失"),
         ));
     }
     let work = match cwd {
@@ -1090,19 +1159,28 @@ pub fn analyze_preset_in(
         // 1) status：永远是确定的事实（文件数/节点数/边数/语言分布）
         let argv = preset_argv(p, &["status", "."], true)?;
         let (ok_s, code_s, so_s, se_s, ms_s, cmd_s) = spawn_argv(argv, &work, timeout)?;
-        log.push_str(&format!("[分析] codegraph status → {}（{ms_s}ms）\n", if ok_s { "OK" } else { "失败" }));
+        log.push_str(&format!(
+            "[分析] codegraph status → {}（{ms_s}ms）\n",
+            if ok_s { "OK" } else { "失败" }
+        ));
         out.push_str(&so_s);
         steps.push(serde_json::json!({"step":"status","ok":ok_s,"code":code_s,"ms":ms_s,"command":cmd_s,"stdout":so_s,"stderr":se_s}));
 
         // 2) context：中文先确定性映射成英文标识符（codegraph 检索层只认英文）
-        let raw_q = query.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("plugin loading and tool loop");
+        let raw_q = query
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("plugin loading and tool loop");
         let (q, note) = normalize_codegraph_query(raw_q);
         if let Some(n) = &note {
             log.push_str(&format!("[分析] {n}\n"));
         }
         let argv = preset_argv(p, &["context", &q], true)?;
         let (ok_c, code_c, so_c, se_c, ms_c, cmd_c) = spawn_argv(argv, &work, timeout)?;
-        log.push_str(&format!("[分析] codegraph context \"{q}\" → {}（{ms_c}ms）\n", if ok_c { "OK" } else { "失败" }));
+        log.push_str(&format!(
+            "[分析] codegraph context \"{q}\" → {}（{ms_c}ms）\n",
+            if ok_c { "OK" } else { "失败" }
+        ));
         out.push('\n');
         out.push_str(&so_c);
         if !so_c.contains("###") {
@@ -1132,10 +1210,16 @@ pub fn analyze_preset_in(
 
     // graphify：支持中文（自带 jieba），不需要映射；首次 query 前先 extract 建图。
     let mut log = ensure_graphify_graph(&work, timeout);
-    let q = query.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("平台与网关之间的调用关系");
+    let q = query
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("平台与网关之间的调用关系");
     let argv = preset_argv(p, &["query", q], true)?;
     let (ok, code, so, se, ms, cmd) = spawn_argv(argv, &work, timeout)?;
-    log.push_str(&format!("[分析] graphify query \"{q}\" → {}（{ms}ms）\n", if ok {"OK"} else {"失败"}));
+    log.push_str(&format!(
+        "[分析] graphify query \"{q}\" → {}（{ms}ms）\n",
+        if ok { "OK" } else { "失败" }
+    ));
     let mut out = so;
     if !se.trim().is_empty() {
         out.push_str("\n[stderr] ");
@@ -1163,7 +1247,12 @@ pub async fn mcp_preset_analyze(
 ) -> Result<serde_json::Value, AppError> {
     tokio::task::spawn_blocking(move || {
         let cwd_path = cwd.map(PathBuf::from);
-        analyze_preset_in(&preset_id, query.as_deref(), cwd_path.as_deref(), timeout_ms)
+        analyze_preset_in(
+            &preset_id,
+            query.as_deref(),
+            cwd_path.as_deref(),
+            timeout_ms,
+        )
     })
     .await
     .map_err(|e| AppError::internal().with_detail(format!("mcp_preset_analyze join 失败：{e}")))?
@@ -1201,10 +1290,7 @@ pub fn ensure_preset_installed(preset_id: &str) -> Result<(String, bool), AppErr
 ///
 /// 若已存在旧版插件（endpoint 与当前预设命令不一致，如 CodeGraph 早期缺 `serve --mcp`），
 /// 就地升级 plugin.json 的 endpoint，而不是把它们当作「已接入」继续用坏命令。
-pub fn ensure_preset_installed_in(
-    base: &Path,
-    p: &McpPreset,
-) -> Result<(String, bool), AppError> {
+pub fn ensure_preset_installed_in(base: &Path, p: &McpPreset) -> Result<(String, bool), AppError> {
     dedupe_preset_plugins(p, base);
     let want = preset_mcp_command(p).unwrap_or_else(|_| p.command.to_string());
     if let Some((id, dir, ep)) = preset_plugin_entry(base, p) {
@@ -1218,17 +1304,19 @@ pub fn ensure_preset_installed_in(
             let mut desc = p.summary.to_string();
             if let Ok(raw) = std::fs::read_to_string(&manifest) {
                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                    name = v.get("name").and_then(|x| x.as_str()).unwrap_or(&name).to_string();
+                    name = v
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&name)
+                        .to_string();
                     desc = v
                         .get("description")
                         .and_then(|x| x.as_str())
                         .unwrap_or(&desc)
                         .to_string();
                     v["endpoint"] = serde_json::Value::String(want);
-                    let _ = std::fs::write(
-                        &manifest,
-                        serde_json::to_string_pretty(&v).unwrap_or(raw),
-                    );
+                    let _ =
+                        std::fs::write(&manifest, serde_json::to_string_pretty(&v).unwrap_or(raw));
                 }
             }
             // 旧适配器只会 spawn 一次、不产出 tools/list：必须同步换成当前 JSON-RPC 客户端，
@@ -1262,20 +1350,47 @@ mod tests {
     #[test]
     fn presets_are_hardcoded_and_offline() {
         let list = mcp_presets();
-        assert_eq!(list.len(), 5, "内置五条核心 MCP 预设（codegraph/graphify/context7/fetch/memory）");
+        assert_eq!(
+            list.len(),
+            5,
+            "内置五条核心 MCP 预设（codegraph/graphify/context7/fetch/memory）"
+        );
         assert_eq!(list[0].id, "codegraph");
         assert!(list[0].command.contains("@colbymchenry/codegraph"));
-        assert!(list[0].command.contains("serve --mcp"), "codegraph 必须是真 MCP 服务：{}", list[0].command);
+        assert!(
+            list[0].command.contains("serve --mcp"),
+            "codegraph 必须是真 MCP 服务：{}",
+            list[0].command
+        );
         assert_eq!(list[1].id, "graphify");
-        assert!(list[1].command.contains("graphifyy"), "Graphify 走 pypi 包 graphifyy");
-        assert!(list[1].command.contains("graphify-mcp"), "Graphify 必须是 MCP 服务入口：{}", list[1].command);
-        assert!(list[1].cli.contains("graphify"), "CLI 前缀用于一次性 query：{}", list[1].cli);
+        assert!(
+            list[1].command.contains("graphifyy"),
+            "Graphify 走 pypi 包 graphifyy"
+        );
+        assert!(
+            list[1].command.contains("graphify-mcp"),
+            "Graphify 必须是 MCP 服务入口：{}",
+            list[1].command
+        );
+        assert!(
+            list[1].cli.contains("graphify"),
+            "CLI 前缀用于一次性 query：{}",
+            list[1].cli
+        );
         // 新增 npx 类预设：包名正确、依赖是 node+npx。
         for (i, id) in ["context7", "fetch", "memory"].into_iter().enumerate() {
             let p = &list[2 + i];
             assert_eq!(p.id, id);
-            assert!(p.command.starts_with("npx"), "{id} 必须是 npx 类预设：{}", p.command);
-            assert!(p.requires.contains(&"node") && p.requires.contains(&"npx"), "{id} 依赖 node+npx：{:?}", p.requires);
+            assert!(
+                p.command.starts_with("npx"),
+                "{id} 必须是 npx 类预设：{}",
+                p.command
+            );
+            assert!(
+                p.requires.contains(&"node") && p.requires.contains(&"npx"),
+                "{id} 依赖 node+npx：{:?}",
+                p.requires
+            );
         }
     }
 
@@ -1303,7 +1418,10 @@ mod tests {
     fn chinese_query_is_mapped_to_english_identifiers() {
         let (q, note) = normalize_codegraph_query("插件加载与工具循环");
         assert!(q.contains("plugin"), "中文应映射成英文：{q}");
-        assert!(q.contains("loading") || q.contains("loop"), "应保留可检索的英文词：{q}");
+        assert!(
+            q.contains("loading") || q.contains("loop"),
+            "应保留可检索的英文词：{q}"
+        );
         assert!(!q.chars().any(is_cjk), "映射后不应残留中文：{q}");
         assert!(note.is_some(), "发生映射时应给出提示");
 
@@ -1322,19 +1440,35 @@ mod tests {
         let p = preset_of("context7").unwrap();
         let argv = preset_argv(p, &["docs"], true).unwrap();
         assert_eq!(argv.len(), 4, "argv 应是 [npx, -y, pkg, sub]：{argv:?}");
-        assert_eq!(argv[2], "@upstash/context7-mcp", "包名应确定性提取自 command：{}", argv[2]);
+        assert_eq!(
+            argv[2], "@upstash/context7-mcp",
+            "包名应确定性提取自 command：{}",
+            argv[2]
+        );
         let mcp = preset_mcp_command(p).unwrap();
-        assert!(mcp.contains("@upstash/context7-mcp"), "endpoint 复用预设 command：{mcp}");
+        assert!(
+            mcp.contains("@upstash/context7-mcp"),
+            "endpoint 复用预设 command：{mcp}"
+        );
 
         // endpoint_matches：带不带 serve --mcp 都算（npx 类按包名匹配）
-        assert!(endpoint_matches(p, &format!("{} -y @upstash/context7-mcp serve", npx_exe())));
+        assert!(endpoint_matches(
+            p,
+            &format!("{} -y @upstash/context7-mcp serve", npx_exe())
+        ));
         assert!(endpoint_matches(p, "@upstash/context7-mcp"));
 
         // fetch / memory 同理
         let pf = preset_of("fetch").unwrap();
-        assert_eq!(preset_npx_pkg(pf).unwrap(), "@modelcontextprotocol/server-fetch");
+        assert_eq!(
+            preset_npx_pkg(pf).unwrap(),
+            "@modelcontextprotocol/server-fetch"
+        );
         let pm = preset_of("memory").unwrap();
-        assert_eq!(preset_npx_pkg(pm).unwrap(), "@modelcontextprotocol/server-memory");
+        assert_eq!(
+            preset_npx_pkg(pm).unwrap(),
+            "@modelcontextprotocol/server-memory"
+        );
 
         // codegraph 包名仍从 command 提取（写死 1.6.2 的锁版）
         let pc = preset_of("codegraph").unwrap();
@@ -1349,8 +1483,16 @@ mod tests {
         std::fs::create_dir_all(app.join("src")).unwrap();
         std::fs::create_dir_all(app.join("src-tauri")).unwrap();
         std::fs::write(app.join("package.json"), "{}").unwrap();
-        std::fs::write(app.join("src-tauri").join("Cargo.toml"), "[package]\nname=\"x\"").unwrap();
-        assert_eq!(resolve_index_root(&app.join("src")), app, "src 应上提到项目根");
+        std::fs::write(
+            app.join("src-tauri").join("Cargo.toml"),
+            "[package]\nname=\"x\"",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_index_root(&app.join("src")),
+            app,
+            "src 应上提到项目根"
+        );
         assert_eq!(resolve_index_root(&app), app, "本身是项目根时保持不变");
 
         // 仓库根没有清单、只有一个子项目 → 用子项目（避免根目录扫描漏语言）
@@ -1384,7 +1526,10 @@ mod tests {
         assert_eq!(v["apiKind"], "mcp");
         let endpoint = v["endpoint"].as_str().unwrap();
         assert!(endpoint.contains("@colbymchenry/codegraph"), "{endpoint}");
-        assert!(endpoint.contains("serve --mcp"), "接入的必须是真 MCP 服务：{endpoint}");
+        assert!(
+            endpoint.contains("serve --mcp"),
+            "接入的必须是真 MCP 服务：{endpoint}"
+        );
         assert_eq!(v["type"], "api");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1489,9 +1634,18 @@ mod tests {
 
     #[test]
     fn run_rejects_missing_cwd() {
-        let e = run_preset_in("codegraph", "status", Some(Path::new("Z:\\no-such-dir")), None).unwrap_err();
+        let e = run_preset_in(
+            "codegraph",
+            "status",
+            Some(Path::new("Z:\\no-such-dir")),
+            None,
+        )
+        .unwrap_err();
         let msg = format!("{e:?}");
-        assert!(msg.contains("MCP_PRESET_DEPS") || msg.contains("MCP_PRESET_CWD"), "应报依赖或目录错误：{msg}");
+        assert!(
+            msg.contains("MCP_PRESET_DEPS") || msg.contains("MCP_PRESET_CWD"),
+            "应报依赖或目录错误：{msg}"
+        );
     }
 
     #[test]

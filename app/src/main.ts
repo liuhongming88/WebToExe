@@ -147,7 +147,7 @@ listen("tray://open-settings", () => {
   void router.push("/settings");
 });
 
-// 托盘右键「极客白嫖控制台 / 圆桌日志」：目标是扩展中心里的某个 Tab。
+// 托盘右键「算力巡航 / 圆桌日志」：目标是扩展中心里的某个 Tab。
 // 若当前停在设置页，先切回工作台（MainLayout 挂载后消费标志并 focusTab）。
 listen("tray://open-hub", async (e) => {
   const tab = String(e.payload ?? "").trim();

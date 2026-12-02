@@ -133,16 +133,25 @@ mod tests {
         let _guard = crate::test_guard::toolchain();
         let r = abort_descendants_blocking(std::process::id());
         let allowed = [
-            "g++", "gcc", "cc1plus", "as", "ld", "collect2", "node", "python", "pythonw",
-            "pyinstaller", "cargo", "rustc", "windres", "makensis",
+            "g++",
+            "gcc",
+            "cc1plus",
+            "as",
+            "ld",
+            "collect2",
+            "node",
+            "python",
+            "pythonw",
+            "pyinstaller",
+            "cargo",
+            "rustc",
+            "windres",
+            "makensis",
         ];
         for item in &r.killed {
             let name = item.split(':').nth(1).unwrap_or("").to_ascii_lowercase();
             let base = name.trim_end_matches(".exe");
-            assert!(
-                allowed.contains(&base),
-                "强杀了白名单之外的进程：{item}"
-            );
+            assert!(allowed.contains(&base), "强杀了白名单之外的进程：{item}");
             assert!(
                 !base.contains("web-to-exe") && !base.contains("webtoexe"),
                 "强杀了主程序/产物，属重大反向失误：{item}"

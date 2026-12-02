@@ -120,11 +120,13 @@ pub async fn install_toolchain(
 
     tauri::async_runtime::spawn(async move {
         // install() 内部统一发射 toolchain://done（ready/error/missing），此处不再重复发
-        let _ = mgr
-            .install(&id, &manifest, cancel.clone(), &handle)
-            .await;
+        let _ = mgr.install(&id, &manifest, cancel.clone(), &handle).await;
         let installs = handle.state::<AppState>();
-        installs.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        installs
+            .installs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     });
 
     Ok(InstallAccepted { accepted: true })
@@ -145,12 +147,20 @@ pub async fn uninstall_toolchain(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<UninstallResult, AppError> {
-    if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) {
+    if state
+        .installs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&id)
+    {
         return Err(AppError::internal().with_detail("工具链安装进行中，暂不能卸载"));
     }
     let mgr = ToolchainManager::new();
     let freed_bytes = mgr.uninstall(&id)?;
-    Ok(UninstallResult { ok: true, freed_bytes })
+    Ok(UninstallResult {
+        ok: true,
+        freed_bytes,
+    })
 }
 
 /// cancel_toolchain_install({ id }) -> { ok }
@@ -229,24 +239,42 @@ pub async fn ensure_runtime(
         return Ok(st);
     }
     // 去重：已在安装中则等待其完成（轮询状态，避免重复下载）
-    if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) {
+    if state
+        .installs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&id)
+    {
         for _ in 0..600 {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             let s = mgr.status(&id, &state.manifest);
             if s.state == crate::toolchain::ToolchainState::Ready {
                 return Ok(s);
             }
-            if !state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) {
+            if !state
+                .installs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&id)
+            {
                 break;
             }
         }
         return Ok(mgr.status(&id, &state.manifest));
     }
     let cancel = Arc::new(AtomicBool::new(false));
-    state.installs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), cancel.clone());
+    state
+        .installs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone(), cancel.clone());
     let manifest = state.manifest.clone();
     let result = mgr.install(&id, &manifest, cancel.clone(), &app).await;
-    state.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    state
+        .installs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
     result?;
     Ok(mgr.status(&id, &state.manifest))
 }
@@ -268,7 +296,12 @@ pub async fn fix_all_env(
         if st.state == crate::toolchain::ToolchainState::Ready {
             continue;
         }
-        if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id_str) {
+        if state
+            .installs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id_str)
+        {
             continue;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -278,7 +311,11 @@ pub async fn fix_all_env(
             .unwrap_or_else(|e| e.into_inner())
             .insert(id_str.to_string(), cancel.clone());
         let _ = mgr.install(id_str, &manifest, cancel.clone(), &app).await;
-        state.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(id_str);
+        state
+            .installs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id_str);
     }
     Ok(ids
         .iter()
@@ -307,7 +344,12 @@ pub async fn startup_auto_ensure(
         if st.state == crate::toolchain::ToolchainState::Ready {
             continue;
         }
-        if state.installs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id) {
+        if state
+            .installs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id)
+        {
             continue;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -317,7 +359,11 @@ pub async fn startup_auto_ensure(
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_string(), cancel.clone());
         let _ = mgr.install(id, &manifest, cancel.clone(), &app).await;
-        state.installs.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        state
+            .installs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
     }
     Ok(HEALTH_IDS
         .iter()
@@ -328,10 +374,7 @@ pub async fn startup_auto_ensure(
 /// runtime_bin_path({ id }) -> "C:\\...\\node.exe" ｜ 空
 /// 解析运行时主 bin 绝对路径（内部安装或系统探测），供构建流水线注入局部 PATH / 绝对路径调用。
 #[tauri::command]
-pub fn runtime_bin_path(
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<String, AppError> {
+pub fn runtime_bin_path(state: tauri::State<'_, AppState>, id: String) -> Result<String, AppError> {
     let mgr = ToolchainManager::new();
     match mgr.runtime_bin_path(&id, &state.manifest) {
         Ok(p) => Ok(p.to_string_lossy().to_string()),

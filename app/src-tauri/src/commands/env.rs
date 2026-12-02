@@ -279,11 +279,7 @@ pub async fn pick_model_file(
 ) -> Result<Option<ModelPickResult>, AppError> {
     use tauri_plugin_dialog::DialogExt;
 
-    let title = match lib_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let title = match lib_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(l) => format!("选择 {l} 本地模型文件"),
         None => "选择本地模型文件".to_string(),
     };
@@ -301,9 +297,7 @@ pub async fn pick_model_file(
     let Some(path) = picked else {
         return Ok(None); // 用户取消
     };
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string());
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string());
     let path_text = path.to_string_lossy().to_string();
 
     match std::fs::metadata(&path) {

@@ -134,7 +134,7 @@ describe("统一算力调度台", () => {
     w.unmount();
   });
 
-  it("齿轮留在扩展中心：切到 Token 福利并展开我的模型源", async () => {
+  it("齿轮留在扩展中心：切到算力调度并展开我的模型源", async () => {
     const w = shallowMount(ExtensionHub, {
       props: { visible: true },
       global: {
@@ -153,7 +153,7 @@ describe("统一算力调度台", () => {
     // 模型源已迁到扩展中心：不再关闭弹层、不再跳全局设置
     expect(w.emitted("update:visible")).toBeUndefined();
     expect(mocks.routerPush).not.toHaveBeenCalled();
-    expect((w.find(".ext-section-token").element as HTMLElement).style.display).not.toBe("none");
+    expect((w.find(".ext-section-models").element as HTMLElement).style.display).not.toBe("none");
     const sources = w.find("details.ext-sources");
     expect(sources.exists()).toBe(true);
     // 默认收起，但齿轮/编辑入口会显式展开

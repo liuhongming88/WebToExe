@@ -48,10 +48,7 @@ fn which(cmd: &str) -> Option<PathBuf> {
 }
 
 fn first_existing(candidates: &[&str]) -> Option<PathBuf> {
-    candidates
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
 fn local_app_data() -> String {
@@ -75,16 +72,21 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
     let mut out = Vec::new();
 
     // 1. Everything（CLI: es.exe 优先，其次 Everything.exe）
-    let es = which("es").or_else(|| first_existing(&[
-        &format!(r"{pf}\Everything\es.exe"),
-        &format!(r"{pf}\Everything\Everything.exe"),
-        &format!(r"{pf86}\Everything\es.exe"),
-    ]));
+    let es = which("es").or_else(|| {
+        first_existing(&[
+            &format!(r"{pf}\Everything\es.exe"),
+            &format!(r"{pf}\Everything\Everything.exe"),
+            &format!(r"{pf86}\Everything\es.exe"),
+        ])
+    });
     out.push(ToolStatus {
         id: "everything".into(),
         name: "Everything 文件搜索".into(),
         available: es.is_some(),
-        path: es.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: es
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "cli".into(),
         note: if es.is_some() {
             "读取 NTFS 主文件表，按文件名/路径毫秒级搜索".into()
@@ -102,7 +104,10 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         id: "pixpin".into(),
         name: "PixPin 截图".into(),
         available: pixpin.is_some(),
-        path: pixpin.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: pixpin
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "gui".into(),
         note: "长截图/贴图/本地 OCR 适合人工操作；平台截图与桌面眼手已覆盖自动化场景".into(),
     });
@@ -116,20 +121,29 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         id: "localsend".into(),
         name: "LocalSend 局域网传输".into(),
         available: localsend.is_some(),
-        path: localsend.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: localsend
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "gui".into(),
         note: "开源局域网直传；接收端需人工确认，平台不自动代发".into(),
     });
 
     // 4. Geek Uninstaller（GUI；卸载有破坏性，不自动执行）
     let geek = which("geek").or_else(|| {
-        first_existing(&[&format!(r"{pf}\Geek Uninstaller\geek.exe"), &format!(r"{local}\Programs\Geek\geek.exe")])
+        first_existing(&[
+            &format!(r"{pf}\Geek Uninstaller\geek.exe"),
+            &format!(r"{local}\Programs\Geek\geek.exe"),
+        ])
     });
     out.push(ToolStatus {
         id: "geek".into(),
         name: "Geek Uninstaller".into(),
         available: geek.is_some(),
-        path: geek.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: geek
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "gui".into(),
         note: "深度卸载会删注册表/残留，必须人工确认；平台不自动驱动".into(),
     });
@@ -145,7 +159,10 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         id: "potplayer".into(),
         name: "PotPlayer 播放器".into(),
         available: pot.is_some(),
-        path: pot.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: pot
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "gui".into(),
         note: "媒体播放属人工场景；可用 open_app 打开".into(),
     });
@@ -155,14 +172,19 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         first_existing(&[
             &format!(r"{local}\Programs\Upscayl\resources\bin\realesrgan-ncnn-vulkan.exe"),
             &format!(r"{pf}\Upscayl\resources\bin\realesrgan-ncnn-vulkan.exe"),
-            &format!(r"{pf}\Upscayl\resources\app.asar.unpacked\resources\bin\realesrgan-ncnn-vulkan.exe"),
+            &format!(
+                r"{pf}\Upscayl\resources\app.asar.unpacked\resources\bin\realesrgan-ncnn-vulkan.exe"
+            ),
         ])
     });
     out.push(ToolStatus {
         id: "upscayl".into(),
         name: "Upscayl AI 放大".into(),
         available: upscale.is_some(),
-        path: upscale.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: upscale
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "cli".into(),
         note: if upscale.is_some() {
             "本地 ncnn 超分，图片不出本机".into()
@@ -180,20 +202,26 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         id: "obsidian".into(),
         name: "Obsidian 笔记库".into(),
         available: obsidian.is_some(),
-        path: obsidian.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: obsidian
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "duplicate".into(),
-        note: "笔记库就是 Markdown 文件夹：把 vault 设为项目根，直接用 read_file/write_text/grep".into(),
+        note: "笔记库就是 Markdown 文件夹：把 vault 设为项目根，直接用 read_file/write_text/grep"
+            .into(),
     });
 
     // 8. Tailscale（CLI）
-    let ts = which("tailscale").or_else(|| {
-        first_existing(&[&format!(r"{pf}\Tailscale\tailscale.exe")])
-    });
+    let ts =
+        which("tailscale").or_else(|| first_existing(&[&format!(r"{pf}\Tailscale\tailscale.exe")]));
     out.push(ToolStatus {
         id: "tailscale".into(),
         name: "Tailscale 异地组网".into(),
         available: ts.is_some(),
-        path: ts.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: ts
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "cli".into(),
         note: "complements cloudflared：内网 IP 直连，不用公网端口映射".into(),
     });
@@ -207,7 +235,10 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         id: "deskflow".into(),
         name: "Deskflow 跨机键鼠".into(),
         available: deskflow.is_some(),
-        path: deskflow.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: deskflow
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "gui".into(),
         note: "跨设备输入共享，涉及多机控制，平台不自动接管".into(),
     });
@@ -223,7 +254,10 @@ pub async fn external_tools_probe() -> Vec<ToolStatus> {
         id: "vscode".into(),
         name: "VS Code".into(),
         available: code.is_some(),
-        path: code.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: code
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         kind: "duplicate".into(),
         note: "本平台已覆盖「自然语言 → 代码 → 编译 → 交付」，不重复接入".into(),
     });
@@ -285,7 +319,10 @@ pub async fn everything_search(
     if !output.status.success() {
         return Err(AppError::new(
             "EV_FAILED",
-            format!("es.exe 返回失败：{}", String::from_utf8_lossy(&output.stderr).trim()),
+            format!(
+                "es.exe 返回失败：{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -339,8 +376,14 @@ pub struct UpscaleResult {
 fn upscale_bin() -> Option<PathBuf> {
     which("realesrgan-ncnn-vulkan").or_else(|| {
         first_existing(&[
-            &format!(r"{}\Programs\Upscayl\resources\bin\realesrgan-ncnn-vulkan.exe", local_app_data()),
-            &format!(r"{}\Upscayl\resources\bin\realesrgan-ncnn-vulkan.exe", program_files()),
+            &format!(
+                r"{}\Programs\Upscayl\resources\bin\realesrgan-ncnn-vulkan.exe",
+                local_app_data()
+            ),
+            &format!(
+                r"{}\Upscayl\resources\bin\realesrgan-ncnn-vulkan.exe",
+                program_files()
+            ),
         ])
     })
 }
@@ -355,7 +398,10 @@ pub async fn upscale_image(
 ) -> Result<UpscaleResult, AppError> {
     let src = PathBuf::from(input.trim());
     if !src.is_file() {
-        return Err(AppError::new("UP_INPUT", format!("输入图片不存在：{}", src.display())));
+        return Err(AppError::new(
+            "UP_INPUT",
+            format!("输入图片不存在：{}", src.display()),
+        ));
     }
     let Some(bin) = upscale_bin() else {
         return Err(AppError::new(
@@ -393,7 +439,11 @@ pub async fn upscale_image(
             "UP_FAILED",
             format!(
                 "放大失败：{}",
-                String::from_utf8_lossy(&result.stderr).trim().chars().take(300).collect::<String>()
+                String::from_utf8_lossy(&result.stderr)
+                    .trim()
+                    .chars()
+                    .take(300)
+                    .collect::<String>()
             ),
         ));
     }
@@ -418,9 +468,9 @@ pub struct TailscaleStatus {
 /// Tailscale 状态：只读查询（`tailscale status --json` + `tailscale ip -4`）。
 #[tauri::command]
 pub async fn tailscale_status() -> Result<TailscaleStatus, AppError> {
-    let Some(bin) = which("tailscale").or_else(|| {
-        first_existing(&[&format!(r"{}\Tailscale\tailscale.exe", program_files())])
-    }) else {
+    let Some(bin) = which("tailscale")
+        .or_else(|| first_existing(&[&format!(r"{}\Tailscale\tailscale.exe", program_files())]))
+    else {
         return Err(AppError::new(
             "TS_NOT_INSTALLED",
             "未找到 tailscale CLI：安装后可在 PATH 或 C:\\Program Files\\Tailscale\\tailscale.exe 找到。",
@@ -442,7 +492,10 @@ pub async fn tailscale_status() -> Result<TailscaleStatus, AppError> {
     if !st.status.success() {
         return Err(AppError::new(
             "TS_FAILED",
-            format!("tailscale 未就绪：{}", String::from_utf8_lossy(&st.stderr).trim()),
+            format!(
+                "tailscale 未就绪：{}",
+                String::from_utf8_lossy(&st.stderr).trim()
+            ),
         ));
     }
     let json: Value = serde_json::from_slice(&st.stdout)
@@ -452,7 +505,11 @@ pub async fn tailscale_status() -> Result<TailscaleStatus, AppError> {
         .and_then(|v| v.as_str())
         .unwrap_or("Unknown")
         .to_string();
-    let peers = json.get("Peer").and_then(|v| v.as_object()).map(|m| m.len()).unwrap_or(0);
+    let peers = json
+        .get("Peer")
+        .and_then(|v| v.as_object())
+        .map(|m| m.len())
+        .unwrap_or(0);
     let online_peers = json
         .get("Peer")
         .and_then(|v| v.as_object())
@@ -464,7 +521,14 @@ pub async fn tailscale_status() -> Result<TailscaleStatus, AppError> {
         .unwrap_or(0);
     let ip = run(&["ip", "-4"]).await.ok().filter(|o| o.status.success());
     let self_ip = ip
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().to_string())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        })
         .unwrap_or_default();
     Ok(TailscaleStatus {
         backend_state,
@@ -488,7 +552,9 @@ mod tests {
     #[test]
     fn empty_query_is_rejected_without_touching_tools() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let err = rt.block_on(everything_search("  ".into(), None)).unwrap_err();
+        let err = rt
+            .block_on(everything_search("  ".into(), None))
+            .unwrap_err();
         assert_eq!(err.code, "EV_EMPTY");
     }
 

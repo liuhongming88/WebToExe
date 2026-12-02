@@ -216,7 +216,8 @@ mod tests {
     use super::*;
 
     fn tmp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("webtoexe-syntax-{tag}-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("webtoexe-syntax-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -281,8 +282,16 @@ mod tests {
         let report = run_syntax_check(&dir, Some(test_gpp())).await;
         assert!(!report.ok);
         assert_eq!(report.checked, 2);
-        let good = report.files.iter().find(|f| f.file == "src/good.cpp").unwrap();
-        let bad = report.files.iter().find(|f| f.file == "src/bad.cpp").unwrap();
+        let good = report
+            .files
+            .iter()
+            .find(|f| f.file == "src/good.cpp")
+            .unwrap();
+        let bad = report
+            .files
+            .iter()
+            .find(|f| f.file == "src/bad.cpp")
+            .unwrap();
         assert!(good.ok);
         assert!(good.errors.is_empty());
         assert!(!bad.ok);

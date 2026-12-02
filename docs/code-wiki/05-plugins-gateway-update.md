@@ -254,11 +254,11 @@ MCP 适配器采用标准 JSON-RPC stdio：`initialize → tools/list → tools/
 - LLM 输出必须为严格 JSON 数组，解析失败不臆造、只记 error；
 - 判重：同活动链接或「同平台 + 同额度文案」；
 - ID：`radar-<平台词>-<链接哈希>`；
-- 追加模式，不覆盖已有福利；
-- 新卡返回 `✨ 新发现` 角标 + 翻转动效；
-- 领取按日期区分：同日重复点击只提示已领取，次日重置。
+- 追加模式，不覆盖已有活动；
+- 新活动只做信息标记，不包含翻卡、等级或连续领取状态；
+- 实际领取与到账以平台官方页面和控制台为准，本地不保存领取记录、不推导可调度余额。
 
-命令：`welfare_load` / `welfare_save` / `welfare_claim` / `welfare_sync` / `welfare_verify` / `welfare_radar`。
+命令：`welfare_load` / `welfare_sync` / `welfare_verify` / `welfare_radar`。
 
 ## 6. 发布与自动更新
 

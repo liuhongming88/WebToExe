@@ -6,6 +6,8 @@ const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
 // P0-1 项目文件树：右栏代码区左侧的文件树 / Diff 审阅侧栏（默认关闭，避免挤占 Monaco）
 const LS_FILES = "webtoexe.layout.showFiles";
+// P0 内嵌系统终端：中栏底部真实 shell 面板（与 AI 开发者终端不同）
+const LS_TERMINAL = "webtoexe.layout.showTerminal";
 // v2：产物列表面板改为默认可显隐（左栏唯一的常驻板块），升 key 让旧的隐式 "0" 失效一次
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts.v2";
 // 新手引导是否已完成（"1"=已登录完成，与 OnboardingOverlay 旧 key 保持一致）
@@ -50,6 +52,8 @@ export const useLayoutStore = defineStore("layout", {
       showLog: blankRight ? true : logOn,
       /** 是否显示右栏「项目文件」侧栏（文件树 + Diff 审阅；默认关） */
       showFiles: readBool(LS_FILES, false),
+      /** 是否显示中栏底部的项目系统终端（默认关） */
+      showTerminal: readBool(LS_TERMINAL, false),
       /** 是否显示构建产物（左栏产物列表；默认开，可折叠/隐藏） */
       showArtifacts: readBool(LS_ARTIFACTS, true),
       /**
@@ -93,7 +97,7 @@ export const useLayoutStore = defineStore("layout", {
        */
       pendingOpenPrompts: false,
       /**
-       * 托盘右键「极客白嫖控制台 / 圆桌日志」跨路由请求：
+       * 托盘右键「算力巡航 / 圆桌日志」跨路由请求：
        * 托盘回调在 Rust 侧发事件，主进程（main.ts）负责路由回工作台并置位；
        * MainLayout 挂载或标志变化时消费 → showExtension + focusTab。
        * null = 无请求；字符串 = 目标 Tab（"cruise" / "roundtable"）。
@@ -118,6 +122,9 @@ export const useLayoutStore = defineStore("layout", {
     toggleFiles() {
       this.showFiles = !this.showFiles;
       if (this.showFiles) this.showCode = true;
+    },
+    toggleTerminal() {
+      this.showTerminal = !this.showTerminal;
     },
     toggleArtifacts() {
       this.showArtifacts = !this.showArtifacts;
@@ -208,6 +215,7 @@ export function watchLayoutPersist() {
     localStorage.setItem(LS_CODE, state.showCode ? "1" : "0");
     localStorage.setItem(LS_LOG, state.showLog ? "1" : "0");
     localStorage.setItem(LS_FILES, state.showFiles ? "1" : "0");
+    localStorage.setItem(LS_TERMINAL, state.showTerminal ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
     localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
   });

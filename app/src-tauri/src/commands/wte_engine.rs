@@ -79,9 +79,11 @@ pub(crate) fn resolve_binary() -> Option<PathBuf> {
         }
     }
     // 开发版（cargo run / 单元测试）：源码树里就地取
-    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("bin"));
+    bases.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("bin"),
+    );
     let mut candidates: Vec<PathBuf> = Vec::new();
     for name in names.iter() {
         for base in bases.iter() {
@@ -161,10 +163,7 @@ fn spawn_reader(mut reader: impl Read + Send + 'static, cap: usize) -> Pipe {
         }
         let _ = tx.send(());
     });
-    Pipe {
-        sink,
-        done: rx,
-    }
+    Pipe { sink, done: rx }
 }
 
 impl Pipe {
@@ -341,7 +340,14 @@ fn html_to_text(html: &str) -> String {
 }
 
 /// 组 WTE 引擎 命令行：`wte_hunter fetch <url> --dump <fmt> [--selector X] [--eval Y] --timeout N --quiet`
-fn build_command(bin: &PathBuf, url: &str, selector: Option<&str>, eval: Option<&str>, fmt: &str, timeout_secs: u64) -> Command {
+fn build_command(
+    bin: &PathBuf,
+    url: &str,
+    selector: Option<&str>,
+    eval: Option<&str>,
+    fmt: &str,
+    timeout_secs: u64,
+) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("fetch")
         .arg(url)
@@ -375,7 +381,8 @@ fn normalize_format(fmt: Option<&str>) -> String {
 }
 
 fn clamp_timeout(secs: Option<u64>) -> u64 {
-    secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS)
+    secs.unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(1, MAX_TIMEOUT_SECS)
 }
 
 /// 补一次 `--eval document.title` 拿真标题（仅在 markdown 抽不到标题时用）
@@ -388,7 +395,10 @@ fn eval_title(bin: &PathBuf, url: &str, budget_secs: u64) -> Option<String> {
         .arg("--timeout")
         .arg(budget_secs.to_string())
         .arg("--quiet");
-    match run_child(cmd, Duration::from_secs(budget_secs) + Duration::from_millis(500)) {
+    match run_child(
+        cmd,
+        Duration::from_secs(budget_secs) + Duration::from_millis(500),
+    ) {
         Ok(ChildOutcome::Done { stdout, .. }) => {
             let raw = String::from_utf8_lossy(&stdout).trim().to_string();
             // eval 结果可能是 JSON 字符串（带引号）
@@ -560,7 +570,14 @@ pub async fn wte_fetch(
             let fmt_cl = fmt.clone();
             // 子进程调用是阻塞的，别卡住 tokio worker
             tokio::task::spawn_blocking(move || {
-                fetch_with_engine(&bin, &url, selector.as_deref(), eval.as_deref(), &fmt_cl, timeout)
+                fetch_with_engine(
+                    &bin,
+                    &url,
+                    selector.as_deref(),
+                    eval.as_deref(),
+                    &fmt_cl,
+                    timeout,
+                )
             })
             .await
             .map_err(|e| AppError::new("WTE_INTERNAL", format!("任务调度失败：{e}")))?

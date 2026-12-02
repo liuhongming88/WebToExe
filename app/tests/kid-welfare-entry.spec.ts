@@ -87,11 +87,13 @@ describe("儿童模式 🎁 Token 福利入口归属", () => {
     expect(src.slice(navStart, navEnd)).not.toContain("<ExtensionHub");
   });
 
-  it("ExtensionHub 暴露 focusTab 且 token 是合法 Tab", () => {
+  it("ExtensionHub 暴露 focusTab，旧 token 深链定位到统一算力页的福利区", () => {
     const src = read(HUB);
     expect(src).toContain("defineExpose({ focusTab })");
     expect(src).toMatch(/type ExtTab = [^;]*"token"/);
-    expect(src).toContain('{ id: "token"');
+    expect(src).toContain('token: "models"');
+    expect(src).toContain("if (id === \"token\") void nextTick(scrollToWelfare)");
+    expect(src).not.toContain('{ id: "token"');
   });
 });
 

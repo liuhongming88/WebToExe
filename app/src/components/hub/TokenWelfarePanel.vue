@@ -1,63 +1,18 @@
-<!-- 🎁 Token 福利卡牌面板（V8.0 用户增长 · 正式版）
-     扩展中心【Token 福利】Tab 的内嵌面板：
-       · 顶部横幅：已连续领取 X 天 + 距离下一级卡牌还差 Y 天 + 进度条 + 当前卡牌等级
-       · 卡牌网格：未领取灰色带锁 → 点「一键领取」翻转点亮；
-                   已领取卡面随连续天数进化（白 → 蓝 → 金 → 闪，CSS 流光）
-       · 数据源：后端 commands/welfare.rs，落盘 %APPDATA%/WebToExeLhm/welfare/state.json
-       · 抓取并核实：Rust 并发 HTTP 探测 8 家平台活动页 → 角标显示 在线/已结束/待确认/不可达
-       · 点卡牌：详情（额度/说明/截止/核实结果/代领三步指引/打开官方页）
-       · Demo：演示连续天数 + 一键点亮全部，方便一眼看全四级卡面
-     不触碰编译/构建/主脑工具链。 -->
+<!-- Token 福利活动面板：官方活动入口、真实 HTTP 核实、Token 雷达与 API 通道接入。
+     只展示公开活动信息，不记录领取行为，不把本地操作换算成余额。
+     实际领取需要对应平台登录态，到账额度以平台官方控制台为准。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { api, errMsg, type BrainConfig, type Provider, type QuotaInventoryDto } from "../../api/invoke";
+import { api, errMsg, type BrainConfig, type Provider } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
-import {
-  useTokenWelfareStore,
-  LEVEL_THRESHOLDS,
-  PROBE_LABEL,
-  type WelfareCampaign,
-} from "../../stores/tokenWelfare";
+import { PROBE_LABEL, useTokenWelfareStore, type WelfareCampaign } from "../../stores/tokenWelfare";
 
 const store = useTokenWelfareStore();
 const toast = useToastStore();
 
-/** 🧮 赛博账本：个人福利金（额度水位/节点健康已收口到算力调度页，不再重复拉两份） */
-const inv = ref<QuotaInventoryDto | null>(null);
-const invLoading = ref(false);
-const invErr = ref("");
-
-async function loadInventory() {
-  invLoading.value = true;
-  invErr.value = "";
-  try {
-    const r = await api.quotaInventory();
-    if (r.ok) {
-      inv.value = r;
-    } else {
-      inv.value = null;
-      invErr.value = r.note || "额度内核尚未就绪（网关未启动）";
-    }
-  } catch (e) {
-    inv.value = null;
-    invErr.value = errMsg(e);
-  } finally {
-    invLoading.value = false;
-  }
-}
-
-/** 📍 打卡：滚动到下方卡牌领取区；卡牌未加载则先拉一次 */
-const cardsEl = ref<HTMLElement | null>(null);
-function punchIn() {
-  cardsEl.value?.scrollIntoView({ behavior: "smooth", block: "start" });
-  if (!store.allCampaigns.length) void store.init();
-  toast.push("🎯 已定位到福利卡牌领取区", 2400);
-}
-
-/** 🎫 自定义添加领取额度卡片（仅本地，不污染官方福利库） */
 const customOpen = ref(false);
 const customForm = ref({ platform: "", quota: "", emoji: "🎫", desc: "" });
-function addCustomCard() {
+function addCustomCampaign() {
   const platform = customForm.value.platform.trim();
   const quota = customForm.value.quota.trim();
   if (!platform || !quota) {
@@ -72,16 +27,12 @@ function addCustomCard() {
   });
   customForm.value = { platform: "", quota: "", emoji: "🎫", desc: "" };
   customOpen.value = false;
-  toast.push("✅ 已添加自定义额度卡", 2600);
+  toast.push("已添加自定义活动", 2600);
 }
 
-/** 详情弹窗当前卡牌 */
 const detail = ref<WelfareCampaign | null>(null);
 
-/** 演示连续天数预设（覆盖 0/白/蓝/金/闪 各级） */
-const demoOptions = [0, 3, 8, 18, 33];
-
-/** 🔌 福利平台 → API 通道预设（OpenAI 兼容端点；领到 Key 后一键接入网关，衔接多通道配置） */
+/** 已取得 Key 的平台可接入网关；预设只提供端点和默认模型，不保存或展示明文 Key。 */
 const API_PRESETS: Record<
   string,
   { baseUrl: string; model: string; apiKind: "openai" | "anthropic"; hint: string }
@@ -105,13 +56,10 @@ function apiPresetOf(id: string) {
   return API_PRESETS[id] ?? null;
 }
 
-/** 启动即从后端 JSON 库加载（首次运行后端返回内置清单） */
 onMounted(() => {
   void store.init();
-  void loadInventory();
 });
 
-/** 距上次抓取/核实多久 */
 const checkedAgo = computed(() => {
   if (!store.lastSync) return "";
   const ms = Date.now() - store.lastSync;
@@ -123,7 +71,6 @@ const checkedAgo = computed(() => {
   return `${Math.floor(h / 24)} 天前`;
 });
 
-/** 📡 距上次雷达扫描多久 */
 const radarAgo = computed(() => {
   if (!store.radarAt) return "";
   const ms = Date.now() - store.radarAt;
@@ -135,30 +82,20 @@ const radarAgo = computed(() => {
   return `${Math.floor(h / 24)} 天前`;
 });
 
-/** 📡 雷达提取到的平台名摘要（卡牌页顶栏提示「雷达识别到 N 家」） */
 const radarPlatforms = computed(() =>
-  store.radarItems.map((i) => i.platform).filter(Boolean).slice(0, 3).join("、")
+  store.radarItems.map((i) => i.platform).filter(Boolean).slice(0, 3).join("、"),
 );
 
-/** 某张卡已领取后的等级短名（未领取返回空） */
-function cardLevelShort(id: string): string {
-  if (!store.isClaimed(id)) return "";
-  return LEVEL_THRESHOLDS[store.cardLevel(id)].short;
-}
-
-/** 核实角标文案（没核实过返回空） */
 function probeText(id: string): string {
   const p = store.probeOf(id);
   return p ? (PROBE_LABEL[p.status]?.text ?? p.status) : "";
 }
 
-/** 核实角标色调 */
 function probeTone(id: string): string {
   const p = store.probeOf(id);
   return p ? (PROBE_LABEL[p.status]?.tone ?? "warn") : "";
 }
 
-/** 核实角标 tooltip */
 function probeTip(id: string): string {
   const p = store.probeOf(id);
   if (!p) return "尚未核实";
@@ -168,37 +105,19 @@ function probeTip(id: string): string {
   return parts.join(" · ");
 }
 
-/** 领取一张卡（点亮 + 推进连续天数 + 闪光爆点反馈），随后弹详情引导去官方页领取 */
-const flashingId = ref<string | null>(null);
-async function claim(c: WelfareCampaign) {
-  // 光效：先让按钮有个微反馈（CSS :active 不够，手动加 class 更可控）
-  const r = await store.claim(c.id);
-  if (r.already) {
-    toast.push(`「${c.platform}」今天已经点亮过啦～`, 2600);
-  } else {
-    // 领取成功 → 触发闪光爆点（0.8s 后自动清除）
-    flashingId.value = c.id;
-    setTimeout(() => {
-      flashingId.value = null;
-    }, 820);
-    toast.push(`✅ 已点亮「${c.platform}」卡牌！连续 ${store.effectiveStreak} 天`, 3200);
-  }
-  detail.value = c;
-}
-
-/** 打开详情 */
 function openDetail(c: WelfareCampaign) {
   detail.value = c;
-  // 🔌 接入网关表单：每次打开详情重置 Key，模型带出平台默认
   importKey.value = "";
   importModel.value = apiPresetOf(c.id)?.model ?? "";
   importShowKey.value = false;
-  // ✨ 点开即视为「已看到」，清掉新发现角标
   store.markSeen(c.id);
 }
 
-/** 跳转官方领取页（Tauri 系统浏览器） */
 async function gotoClaim(c: WelfareCampaign) {
+  if (!c.claimUrl) {
+    toast.push("该自定义活动未填写官方链接", 3200);
+    return;
+  }
   try {
     await api.openUrl(c.claimUrl);
   } catch {
@@ -206,7 +125,7 @@ async function gotoClaim(c: WelfareCampaign) {
   }
 }
 
-/** 🔌 领到 Key 后一键接入网关：把该平台作为 API 通道写入 providers（衔接多通道配置） */
+/** 用户粘贴真实 Key 后，将其写入主脑通道和本地网关模型池。 */
 async function importToGateway(c: WelfareCampaign) {
   const preset = apiPresetOf(c.id);
   if (!preset) return;
@@ -252,9 +171,6 @@ async function importToGateway(c: WelfareCampaign) {
       },
     };
     await api.saveBrainConfig(next);
-    // 链路互通：同一把 Key 同步进「算力总控台 · 我的模型源」，
-    // 让领到的福利额度直接进入网关模型池（参与免费池优先 / 429 自动切换）。
-    // 网关未启动或测试环境下静默跳过：脑通道已生效，不影响主流程。
     try {
       const up = await api.gatewayUpstreamsGet();
       const channels = (up?.channels ?? []).filter((x) => x.id !== c.id);
@@ -269,9 +185,9 @@ async function importToGateway(c: WelfareCampaign) {
       });
       await api.gatewayUpstreamsSave(channels);
     } catch {
-      /* 忽略：脑通道已保存成功即可 */
+      /* 主脑通道已经保存；网关未启动时不把接入结果误报为整体失败。 */
     }
-    toast.push(`⚡ 已接入「${c.platform}」：脑通道 + 算力总控台模型池均已生效（${model}）`, 4600);
+    toast.push(`已接入「${c.platform}」：主脑通道与本地网关模型池已更新（${model}）`, 4600);
     importKey.value = "";
   } catch (e) {
     toast.push("接入失败：" + errMsg(e), 4600);
@@ -280,264 +196,135 @@ async function importToGateway(c: WelfareCampaign) {
   }
 }
 
-/** 单条重新核实（真实 HTTP 探测活动是否仍在线） */
 async function verifyOne(c: WelfareCampaign) {
   const r = await store.verify(c.id);
   toast.push(r.ok ? `「${c.platform}」${r.msg}` : r.msg, r.ok ? 4200 : 5000);
 }
 
-/**
- * 代领：打开官方页 + 同时核实活动状态 + 弹出分步指引。
- * 不做模拟点击（各平台必需登录态，视觉代领必然失败），把「点哪、填什么」讲清楚。
- */
-async function assistClaim(c: WelfareCampaign) {
+/** 打开官方页并重新核实；不模拟登录或点击，不声称已经到账。 */
+async function openAndVerify(c: WelfareCampaign) {
   detail.value = c;
-  toast.push(`已打开「${c.platform}」领取页，按指引走 3 步即可`, 3600);
   await gotoClaim(c);
   const r = await store.verify(c.id);
   if (!r.ok) toast.push(r.msg, 4500);
 }
 
-/** 📡 Token 雷达扫描（隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON → 渲染卡牌 */
 async function refresh() {
   const r = await store.radar();
   toast.push(r.msg, r.ok ? 5600 : 4600);
 }
 
-/** 🔍 核实 8 家平台活动（原有并发 HTTP 探测，保留为次级动作） */
 async function verifyAll() {
   const r = await store.sync();
   toast.push(r.msg, r.ok ? 5200 : 4200);
 }
-
-/** Demo：设置演示连续天数 */
-function setDemo(n: number) {
-  store.setDemoStreak(n);
-}
-
-/** Demo：一键点亮全部卡牌（配合演示天数即可预览四级进化） */
-function demoLightAll() {
-  for (const c of store.campaigns) {
-    if (!store.isClaimed(c.id)) store.claim(c.id);
-  }
-  toast.push("已点亮全部卡牌，试试切换「演示连续天数」看四级进化 ✨", 4000);
-}
 </script>
 
 <template>
-  <div class="tw">
-    <!-- ===== 顶部横幅：连续天数 + 下一级 + 进度 ===== -->
-    <div class="tw-hero" :class="`lv${store.level}`">
-      <div class="tw-hero-glow" aria-hidden="true" />
-      <div class="tw-hero-left">
-        <div class="tw-streak-num">
-          <b>{{ store.effectiveStreak }}</b><span>天</span>
-        </div>
-        <div class="tw-streak-cap">连续领取</div>
+  <section class="tw" aria-label="Token 福利活动">
+    <header class="tw-head">
+      <div>
+        <h3>福利活动</h3>
+        <p>聚合平台官方免费额度入口，支持活动核实、雷达更新和已有 Key 接入。</p>
       </div>
-      <div class="tw-hero-mid">
-        <div class="tw-status">
-          已连续领取 <b>{{ store.effectiveStreak }}</b> 天，
-          <template v-if="store.nextLevel.next">
-            距离 <b class="tw-next-label">{{ store.nextLevel.label }}</b> 还差
-            <b>{{ store.nextLevel.days }}</b> 天
-          </template>
-          <template v-else>已达成最高级「传说闪卡」🏆</template>
-        </div>
-        <div class="tw-bar">
-          <i :style="{ width: store.progressPct + '%' }" />
-        </div>
-        <div class="tw-sub">
-          已收集 <b>{{ store.claimedCount }}/{{ store.totalCount }}</b> 张 ·
-          当前卡牌 <b>{{ store.levelLabel }}</b> ·
-          {{ store.claimedToday ? "今日已领取 ✅" : "今日还未领取，点任意卡牌一键领取" }}
-        </div>
-      </div>
-      <div class="tw-level-badge" :class="`lv${store.level}`">
-        <span class="tw-level-name">{{ store.levelShort }}</span>
-      </div>
-      <button class="tw-punch" title="跳到下方福利卡领取区" @click="punchIn">📍 打卡</button>
-    </div>
+      <span class="tw-count">{{ store.allCampaigns.length }} 条活动</span>
+    </header>
 
-    <!-- ===== 赛博账本：个人福利金（免费池额度/节点健康统一在【算力调度】页） ===== -->
-    <div class="tw-ledger">
-      <div class="tw-ledger-head">
-        <div class="tw-ledger-title">🧮 赛博账本 · 个人福利金</div>
-        <div class="tw-ledger-right">
-          <button class="tw-ledger-refresh" :disabled="invLoading" @click="loadInventory">
-            <span v-if="invLoading" class="tw-spin" />
-            <span v-else>↻</span>
-            刷新
-          </button>
-        </div>
-      </div>
-
-      <div v-if="invErr" class="tw-ledger-note">{{ invErr }}</div>
-
-      <div v-else-if="inv" class="tw-wl">
-        <div class="tw-ledger-note">
-          免费池今日额度 / 节点健康水位 → 见【算力调度】页
-        </div>
-
-        <!-- ③ 个人福利金：扁条横排、宽度铺满、不做卡片（高度压到最小） -->
-        <section class="tw-wl-card">
-          <span class="tw-wl-name">个人福利金</span>
-          <span class="tw-wl-cap">金额型 · 不折算 Token</span>
-          <span class="tw-welfare-money">
-            <template v-if="inv.welfare.quotas?.length">
-              {{ inv.welfare.quotas.join(" · ") }}
-            </template>
-            <template v-else>14 元（未领取）</template>
-          </span>
-          <span class="tw-welfare-sub">
-            连续 {{ inv.welfare.streak }} 天 · 已领 {{ inv.welfare.claimedCount }} 次
-            <template v-if="inv.welfare.note"> · {{ inv.welfare.note }}</template>
-          </span>
-        </section>
-      </div>
-    </div>
-
-    <!-- ===== 工具条：雷达扫描 + 核实 + 数据源 + 演示控制 ===== -->
     <div class="tw-toolbar">
       <button class="tw-refresh" :disabled="store.radarScanning" @click="refresh">
         <span v-if="store.radarScanning" class="tw-spin" />
-        <span v-else>📡</span>
         {{ store.radarScanning ? "雷达扫描中…" : "抓取并核实福利" }}
       </button>
       <button class="tw-verify-all" :disabled="store.syncing" @click="verifyAll">
         <span v-if="store.syncing" class="tw-spin" />
-        <span v-else>🔍</span>
         {{ store.syncing ? "核实中…" : "核实活动" }}
       </button>
-      <span v-if="radarAgo" class="tw-checked tw-radar">📡 上次扫描于 {{ radarAgo }}</span>
-      <!-- ✨ 本次扫描新入库的卡牌数（点开新卡后自动消失） -->
-      <span v-if="store.newCardIds.length" class="tw-checked tw-radar-new">
-        ✨ 本次新发现 {{ store.newCardIds.length }} 张卡牌
+      <span v-if="radarAgo" class="tw-checked tw-radar">上次雷达扫描：{{ radarAgo }}</span>
+      <span v-if="store.newCampaignIds.length" class="tw-checked tw-radar-new">
+        本次新发现 {{ store.newCampaignIds.length }} 条活动
       </span>
-      <span v-if="store.radarItems.length" class="tw-checked tw-radar-hit">
+      <span v-if="store.radarItems.length" class="tw-checked">
         识别 {{ store.radarItems.length }} 条福利<template v-if="radarPlatforms">：{{ radarPlatforms }}</template>
       </span>
       <span v-if="checkedAgo" class="tw-checked">核实于 {{ checkedAgo }}</span>
       <span
         class="tw-store"
         :class="{ local: store.storage !== 'json' }"
-        :title="store.storePath || '浏览器预览模式：仅写 localStorage'"
+        :title="store.storePath || '浏览器预览模式：后端活动库不可用'"
       >
-        {{ store.storage === "json" ? "💾 本地 JSON 库" : "🧪 预览模式" }}
-        <template v-if="store.storage === 'json' && store.liveCount">
-          · 在线 {{ store.liveCount }}
-        </template>
+        {{ store.storage === "json" ? "本地活动库" : "预览数据" }}
+        <template v-if="store.storage === 'json' && store.liveCount">· 在线 {{ store.liveCount }}</template>
       </span>
-      <div class="tw-demo">
-        <span class="tw-demo-label">🎚️ 演示连续天数</span>
-        <button
-          v-for="d in demoOptions"
-          :key="d"
-          class="tw-demo-btn"
-          :class="{ on: store.demoStreak === d }"
-          @click="setDemo(d)"
-        >
-          {{ d }}
-        </button>
-        <button class="tw-demo-btn" :class="{ on: store.demoStreak === -1 }" @click="setDemo(-1)">
-          真实
-        </button>
-        <button class="tw-demo-light" @click="demoLightAll">✨ 一键点亮全部</button>
-      </div>
     </div>
 
-    <!-- ===== 自定义领取额度（本地卡，不污染官方福利库） ===== -->
     <div class="tw-custom-bar">
       <button class="tw-custom-add" @click="customOpen = !customOpen">
-        {{ customOpen ? "收起" : "＋ 自定义领取额度" }}
+        {{ customOpen ? "收起" : "＋ 添加自定义活动" }}
       </button>
       <div v-if="customOpen" class="tw-custom-form">
         <input v-model.trim="customForm.platform" placeholder="平台名（必填）" spellcheck="false" />
         <input v-model.trim="customForm.quota" placeholder="额度说明（必填），如 新用户送 50 万 Token" spellcheck="false" />
-        <input v-model.trim="customForm.emoji" placeholder="图标，如 🎫" maxlength="4" spellcheck="false" />
+        <input v-model.trim="customForm.emoji" placeholder="图标" maxlength="4" spellcheck="false" />
         <input v-model.trim="customForm.desc" placeholder="备注（可选）" spellcheck="false" />
-        <button class="tw-custom-save" @click="addCustomCard">添加</button>
+        <button class="tw-custom-save" @click="addCustomCampaign">添加</button>
       </div>
     </div>
 
-    <!-- ===== 卡牌网格 ===== -->
-    <div ref="cardsEl" class="tw-grid" id="tw-card-deck">
+    <div class="tw-grid">
       <div
         v-for="c in store.allCampaigns"
         :key="c.id"
-        class="tw-card-wrap"
-        :class="{
-          'is-claimed': store.isClaimed(c.id),
-          'is-new': store.newCardIds.includes(c.id),
-          'is-flashing': flashingId === c.id,
-        }"
-        @click="openDetail(c)"
+        class="tw-card-shell"
+        :class="{ 'is-new': store.newCampaignIds.includes(c.id) }"
       >
         <button
           v-if="c.id.startsWith('custom-')"
           class="tw-custom-del"
-          title="删除这张自定义卡"
-          @click.stop="store.removeCustomCampaign(c.id)"
+          title="删除这条自定义活动"
+          @click="store.removeCustomCampaign(c.id)"
         >✕</button>
-        <div class="tw-card-inner">
-          <!-- 正面：未领取（灰色带锁） -->
-          <div class="tw-face tw-front">
-            <div class="tw-lock">🔒</div>
-            <!-- ✨ 新发现角标：本次雷达凭空抓出来的新卡 -->
-            <span v-if="store.newCardIds.includes(c.id)" class="tw-new-badge">✨ 新发现</span>
-            <!-- 核实角标：抓取后显示活动在线 / 已结束 / 待确认 / 不可达 -->
-            <span
-              v-if="probeText(c.id)"
-              class="tw-probe"
-              :class="probeTone(c.id)"
-              :title="probeTip(c.id)"
-            >
-              {{ probeText(c.id) }}
+        <button type="button" class="tw-card" @click="openDetail(c)">
+          <span class="tw-card-top">
+            <span class="tw-emoji">{{ c.emoji }}</span>
+            <span class="tw-badges">
+              <span v-if="store.newCampaignIds.includes(c.id)" class="tw-new-badge">新发现</span>
+              <span v-if="probeText(c.id)" class="tw-probe" :class="probeTone(c.id)" :title="probeTip(c.id)">
+                {{ probeText(c.id) }}
+              </span>
             </span>
-            <div class="tw-front-emoji">{{ c.emoji }}</div>
-            <div class="tw-front-platform">{{ c.platform }}</div>
-            <div class="tw-front-quota">{{ c.quota }}</div>
-            <button class="tw-claim-btn" @click.stop="claim(c)">一键领取</button>
-          </div>
-          <!-- 背面：已领取（点亮 + 等级样式 + 扫光光效，白/蓝/金/闪逐级增强） -->
-          <div class="tw-face tw-back" :class="`lv${store.cardLevel(c.id)}`">
-            <span class="tw-shine" aria-hidden="true" />
-            <span v-if="store.cardLevel(c.id) === 3" class="tw-shine tw-shine-2" aria-hidden="true" />
-            <div class="tw-back-top">
-              <span class="tw-back-emoji">{{ c.emoji }}</span>
-              <span class="tw-back-tier">{{ cardLevelShort(c.id) }}</span>
-            </div>
-            <div class="tw-back-platform">{{ c.platform }}</div>
-            <div class="tw-back-quota">{{ c.quota }}</div>
-            <div class="tw-back-foot">已领取 · 点击查看</div>
-          </div>
-        </div>
+          </span>
+          <span class="tw-platform">{{ c.platform }}</span>
+          <span class="tw-quota">{{ c.quota }}</span>
+          <span class="tw-desc">{{ c.desc }}</span>
+          <span class="tw-deadline">截止：{{ c.deadline }}</span>
+          <span class="tw-more">查看详情与接入方式 →</span>
+        </button>
       </div>
     </div>
 
-    <!-- ===== 详情弹窗 ===== -->
+    <p class="tw-boundary">
+      这里只提供公开活动信息和官方入口，不代表额度已经到账，也不会把本地查看记录计入可调度余额。
+    </p>
+
     <div v-if="detail" class="tw-mask" @click.self="detail = null">
-      <div class="tw-detail" :class="`lv${store.cardLevel(detail.id)}`">
-        <button class="tw-detail-close" @click="detail = null">✕</button>
+      <div class="tw-detail" role="dialog" aria-modal="true" :aria-label="`${detail.platform} 活动详情`">
+        <button class="tw-detail-close" aria-label="关闭" @click="detail = null">✕</button>
         <div class="tw-detail-head">
           <span class="tw-detail-emoji">{{ detail.emoji }}</span>
           <div>
             <div class="tw-detail-platform">{{ detail.platform }}</div>
-            <div class="tw-detail-tier">
-              {{ store.isClaimed(detail.id) ? cardLevelShort(detail.id) + " · 已点亮" : "未领取 · 灰色待点亮" }}
-            </div>
+            <div class="tw-detail-tier">官方活动信息</div>
           </div>
         </div>
         <div class="tw-detail-quota">{{ detail.quota }}</div>
         <p class="tw-detail-desc">{{ detail.desc }}</p>
         <div class="tw-detail-meta">
-          <span class="tw-meta-item">⏳ 截止：{{ detail.deadline }}</span>
+          <span class="tw-meta-item">截止：{{ detail.deadline }}</span>
           <span v-for="t in detail.tags" :key="t" class="tw-tag">{{ t }}</span>
         </div>
 
-        <!-- 🔌 接入网关：领到 Key 后一键写入 API 通道（OpenAI 兼容平台） -->
         <div v-if="apiPresetOf(detail.id)" class="tw-import">
-          <div class="tw-import-title">🔌 领到 Key 后接入网关（直连该平台）</div>
+          <div class="tw-import-title">已取得 Key 后接入 API 通道</div>
           <div class="tw-import-row">
             <label>API Key</label>
             <input
@@ -562,38 +349,37 @@ function demoLightAll() {
             {{ apiPresetOf(detail.id)?.baseUrl }} · {{ apiPresetOf(detail.id)?.hint }}
           </div>
           <button class="tw-btn-primary" :disabled="importing || !importKey.trim()" @click="importToGateway(detail)">
-            {{ importing ? "接入中…" : "⚡ 加入 API 通道并启用" }}
+            {{ importing ? "接入中…" : "加入 API 通道并启用" }}
           </button>
         </div>
 
-        <!-- 核实结果：抓取或单条核实后显示（真实 HTTP 探测） -->
         <div v-if="probeText(detail.id)" class="tw-verify" :class="probeTone(detail.id)">
           <b>{{ probeText(detail.id) }}</b>
           <span class="tw-verify-detail">{{ probeTip(detail.id) }}</span>
         </div>
 
-        <!-- 代领指引：打开官方页后照着走（各平台要登录，模拟点击不可靠） -->
         <div v-if="detail.guide && detail.guide.length" class="tw-guide">
-          <div class="tw-guide-title">🤖 代领指引 · 打开页面后照走</div>
+          <div class="tw-guide-title">官方领取指引</div>
           <ol>
             <li v-for="(g, i) in detail.guide" :key="i">{{ g }}</li>
           </ol>
         </div>
 
         <div class="tw-detail-actions">
-          <button v-if="!store.isClaimed(detail.id)" class="tw-btn-primary" @click="claim(detail)">
-            一键领取并点亮
+          <button v-if="detail.claimUrl" class="tw-btn-primary" @click="openAndVerify(detail)">
+            打开官方领取页并核实
           </button>
-          <button class="tw-btn-go" @click="assistClaim(detail)">🤖 打开领取页 + 核实活动状态</button>
-          <button class="tw-btn-plain" @click="verifyOne(detail)">🔍 只核实（不打开浏览器）</button>
+          <button v-if="!detail.id.startsWith('custom-')" class="tw-btn-plain" @click="verifyOne(detail)">
+            只核实活动状态
+          </button>
         </div>
         <p class="tw-detail-note">
-          「一键领取」= 点亮本软件内卡牌并推进连续天数；真实领取以各平台官方页为准（需登录/实名）。
-          核实由后端并发 HTTP 探测活动页，判定「在线 / 已结束 / 待确认 / 不可达」，抓不到不臆断。
+          实际领取与到账额度以平台官方页面和控制台为准，通常需要登录或实名。
+          活动状态由后端真实 HTTP 探测得出；无法识别时显示「待确认」，不臆测活动结果。
         </p>
       </div>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
@@ -601,390 +387,66 @@ function demoLightAll() {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 4px 2px 18px;
+  padding: 14px 16px 18px;
   color: var(--t1);
 }
-
-/* ===================== 顶部横幅 ===================== */
-.tw-hero {
-  position: relative;
+.tw-head {
   display: flex;
-  align-items: center;
-  gap: 20px;
-  padding: 18px 22px;
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid rgba(120, 140, 180, 0.28);
-  background: var(--surface-1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-.tw-hero.lv1 { border-color: rgba(90, 160, 255, 0.5); }
-.tw-hero.lv2 { border-color: rgba(240, 190, 90, 0.6); }
-.tw-hero.lv3 { border-color: color-mix(in srgb, var(--accent) 65%, transparent); }
-.tw-hero-glow {
-  display: none;
-  position: absolute;
-  inset: -40% -10% auto auto;
-  width: 260px;
-  height: 260px;
-  border-radius: 50%;
-  filter: blur(60px);
-  opacity: 0.35;
-  background: radial-gradient(circle, var(--accent), transparent 70%);
-  pointer-events: none;
-}
-.tw-hero.lv2 .tw-hero-glow { background: radial-gradient(circle, var(--c-gold), transparent 70%); }
-.tw-hero.lv3 .tw-hero-glow { background: radial-gradient(circle, var(--accent), transparent 70%); }
-.tw-hero-left {
-  flex-shrink: 0;
-  text-align: center;
-  min-width: 74px;
-}
-.tw-streak-num {
-  font-size: 40px;
-  line-height: 1;
-  font-weight: 800;
-  background: var(--c-gold);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
-}
-.tw-streak-num span {
-  font-size: 14px;
-  font-weight: 600;
-  margin-left: 2px;
-  -webkit-text-fill-color: var(--t2);
-  color: var(--t2);
-}
-.tw-streak-cap { font-size: var(--fs-12); color: var(--t2); margin-top: 4px; letter-spacing: 1px; }
-.tw-hero-mid { flex: 1; min-width: 0; }
-.tw-status { font-size: 14px; line-height: 1.5; color: var(--t1); }
-.tw-status b { color: #fff; }
-.tw-next-label { color: var(--c-gold); }
-.tw-bar {
-  margin: 9px 0 7px;
-  height: 8px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.35);
-  overflow: hidden;
-}
-.tw-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tw-hero.lv2 .tw-bar i { background: var(--c-gold); }
-.tw-hero.lv3 .tw-bar i { background: var(--accent); }
-.tw-sub { font-size: 12px; color: var(--t2); }
-.tw-sub b { color: var(--t1); }
-.tw-level-badge {
-  flex-shrink: 0;
-  width: 66px;
-  height: 66px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--t1);
-  background: linear-gradient(135deg, var(--surface-2), var(--surface-1));
-  border: 1px solid rgba(120, 160, 220, 0.45);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-}
-.tw-level-badge.lv1 { background: linear-gradient(135deg, var(--surface-2), var(--surface-1)); color: var(--t1); border-color: rgba(90, 160, 255, 0.65); box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
-.tw-level-badge.lv2 { background: linear-gradient(135deg, var(--surface-2), var(--surface-1)); color: var(--c-gold); border-color: rgba(240, 190, 90, 0.7); box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
-.tw-level-badge.lv3 {
-  background: conic-gradient(from 0deg, var(--accent), var(--accent), var(--accent), var(--accent));
-  color: var(--surface-1);
-  border: 1px solid color-mix(in srgb, var(--accent) 80%, transparent);
-  animation: tw-badge-spin 4s linear infinite;
-}
-@keyframes tw-badge-spin { to { filter: hue-rotate(360deg); } }
-/* 白卡右侧的「打卡」入口：跳转到下方卡牌领取区 */
-.tw-punch {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 8px 14px;
-  border: 1px solid rgba(90, 160, 255, 0.45);
-  border-radius: 999px;
-  background: linear-gradient(135deg, rgba(90, 160, 255, 0.18), rgba(122, 107, 255, 0.18));
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 0.15s, background 0.15s, border-color 0.15s;
-}
-.tw-punch:hover { transform: translateY(-1px); border-color: var(--accent); background: rgba(90, 160, 255, 0.28); }
-
-/* ===================== 赛博账本（额度内核 v2） ===================== */
-.tw-ledger {
-  border: 1px solid rgba(120, 140, 180, 0.3);
-  border-radius: 16px;
-  background: var(--surface-1);
-  padding: 14px 16px 16px;
-}
-.tw-ledger-head {
-  display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 16px;
 }
-.tw-ledger-title {
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: 0.5px;
-  color: var(--t1);
-}
-.tw-ledger-right { display: inline-flex; align-items: center; gap: 10px; }
-.tw-countdown {
-  font-size: 12px;
-  color: var(--t2);
-  white-space: nowrap;
-}
-.tw-countdown b { color: var(--c-gold); font-variant-numeric: tabular-nums; }
-.tw-ledger-refresh {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 11px;
-  border: 1px solid rgba(90, 160, 255, 0.35);
+.tw-head h3 { margin: 0; font-size: 16px; color: var(--t1); }
+.tw-head p { margin: 5px 0 0; font-size: var(--fs-12); line-height: 1.6; color: var(--t2); }
+.tw-count {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: rgba(90, 160, 255, 0.1);
-  color: var(--accent);
-  font-size: 12px;
-  cursor: pointer;
-}
-.tw-ledger-refresh:hover:not(:disabled) { background: rgba(90, 160, 255, 0.2); }
-.tw-ledger-refresh:disabled { opacity: 0.6; cursor: wait; }
-.tw-ledger-note {
-  padding: 8px 12px;
-  border-radius: 10px;
-  border: 1px dashed rgba(150, 170, 200, 0.35);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--t2);
-  font-size: 12px;
-}
-/* 账本内单条信息纵向铺满：原 auto-fit 分栏会把单卡片压成 210px 一列、右侧大片留白 */
-.tw-wl {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-/* 个人福利金扁条：不要卡片外观，一行横排铺满，高度压到最小 */
-.tw-wl-card {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-  padding: 6px 2px;
-  border: 0;
-  border-top: 1px dashed rgba(120, 150, 190, 0.22);
-  border-radius: 0;
-  background: none;
-  transition: filter 0.25s, opacity 0.25s;
-}
-/* 撞线优雅置灰：整条去饱和、降透明度，不弹红字 */
-.tw-wl-card.is-exhausted {
-  filter: grayscale(0.85) brightness(0.8);
-  opacity: 0.72;
-  border-color: rgba(140, 150, 165, 0.2);
-}
-.tw-wl-name { font-size: 13px; font-weight: 800; color: var(--t1); }
-.tw-wl-cap { font-size: var(--fs-12); color: var(--t3); white-space: nowrap; }
-.tw-wl-nums {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--t2);
-}
-.tw-wl-nums b { color: var(--t1); font-variant-numeric: tabular-nums; }
-.tw-wl-bar {
-  margin-top: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.4);
-  overflow: hidden;
-}
-.tw-wl-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--c-ok), var(--accent));
-  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tw-wl-card.is-exhausted .tw-wl-bar i { background: linear-gradient(90deg, var(--t3), var(--t2)); }
-.tw-wl-foot { margin-top: 7px; font-size: var(--fs-12); color: var(--t3); }
-.tw-node-list { display: flex; flex-direction: column; gap: 10px; margin-top: 9px; }
-.tw-node { padding: 8px 9px; border-radius: 9px; background: rgba(0, 0, 0, 0.18); }
-.tw-node.is-exhausted { filter: grayscale(0.8) brightness(0.82); opacity: 0.72; }
-.tw-node-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.tw-node-name { font-size: 12px; font-weight: 700; color: var(--t1); }
-.tw-node-nums { font-size: var(--fs-12); color: var(--t2); font-variant-numeric: tabular-nums; }
-.tw-node-foot { margin-top: 5px; font-size: var(--fs-12); color: var(--t3); }
-/* 金额/福利额度：与名称同排展示，窄屏才折行，不再挤成窄竖条 */
-.tw-welfare-money {
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--c-gold);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
-}
-.tw-welfare-sub { margin-left: auto; font-size: var(--fs-12); color: var(--t3); white-space: nowrap; }
-
-/* ===================== 工具条 ===================== */
-.tw-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 12px;
-}
-.tw-refresh {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: 1px solid rgba(90, 160, 255, 0.4);
-  border-radius: 999px;
-  background: rgba(90, 160, 255, 0.12);
-  color: var(--accent);
-  font-size: var(--fs-13);
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.tw-refresh:hover:not(:disabled) { background: rgba(90, 160, 255, 0.22); border-color: var(--accent); }
-.tw-refresh:disabled { opacity: 0.6; cursor: wait; }
-/* 次级「核实活动」按钮：绿系描边，与主雷达按钮区分 */
-.tw-verify-all {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border: 1px solid rgba(120, 220, 170, 0.35);
-  border-radius: 999px;
-  background: rgba(120, 220, 170, 0.08);
-  color: var(--c-ok);
-  font-size: var(--fs-13);
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.tw-verify-all:hover:not(:disabled) { background: rgba(120, 220, 170, 0.18); border-color: var(--c-ok); }
-.tw-verify-all:disabled { opacity: 0.6; cursor: wait; }
-/* 雷达提示：上次扫描 + 识别到的福利条数 */
-.tw-radar { color: var(--accent); }
-.tw-radar-hit { color: var(--c-gold); font-weight: 600; }
-/* ✨ 新发现计数：霓虹绿呼吸，呼应新卡角标 */
-.tw-radar-new {
-  color: var(--c-ok);
-  font-weight: 700;
-  text-shadow: none;
-  animation: tw-newpulse 1.6s ease-in-out infinite;
-}
-@keyframes tw-newpulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.55; }
-}
-.tw-spin {
-  width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid rgba(159, 196, 255, 0.3); border-top-color: var(--accent);
-  animation: tw-rot 0.8s linear infinite;
-}
-@keyframes tw-rot { to { transform: rotate(360deg); } }
-.tw-checked { color: var(--t3); }
-/* 数据源标识：💾 本地 JSON 库 / 🧪 预览模式 */
-.tw-store {
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(120, 220, 170, 0.35);
-  background: rgba(120, 220, 170, 0.1);
-  color: var(--c-ok);
-  font-size: var(--fs-12);
-  cursor: help;
-}
-.tw-store.local {
-  border-color: rgba(200, 180, 110, 0.35);
-  background: rgba(200, 180, 110, 0.1);
-  color: var(--c-gold);
-}
-.tw-demo {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border: 1px dashed rgba(150, 160, 185, 0.4);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.02);
-}
-.tw-demo-label { color: var(--t2); }
-.tw-demo-btn {
-  min-width: 26px;
-  padding: 2px 7px;
-  border: 1px solid rgba(150, 160, 185, 0.3);
-  border-radius: 6px;
-  background: transparent;
   color: var(--t2);
   font-size: var(--fs-12);
-  cursor: pointer;
 }
-.tw-demo-btn.on { background: rgba(90, 160, 255, 0.25); border-color: var(--accent); color: #fff; }
-.tw-demo-light {
-  margin-left: 4px;
-  padding: 4px 10px;
-  border: 1px solid rgba(255, 190, 90, 0.45);
-  border-radius: 8px;
-  background: rgba(255, 190, 90, 0.12);
-  color: var(--c-gold);
-  font-size: var(--fs-12);
-  cursor: pointer;
-}
-.tw-demo-light:hover { background: rgba(255, 190, 90, 0.22); }
-
-/* ===================== 卡牌网格 ===================== */
-/* 自适应最小宽度：每格不窄于 150px，格子够宽才不会把平台名/额度挤成竖排堆叠；
-   8 张内置卡与自定义卡共用同一网格，宽度完全一致（不再出现「右边 2 个小」的观感）。 */
-.tw-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 10px;
-}
-
-/* 🎫 自定义领取额度：入口 + 内联表单 */
-.tw-custom-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
+.tw-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--fs-12); }
+.tw-refresh,
+.tw-verify-all,
 .tw-custom-add {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 14px;
-  border: 1px dashed rgba(255, 190, 90, 0.45);
-  border-radius: 999px;
-  background: rgba(255, 190, 90, 0.08);
-  color: var(--c-gold);
+  padding: 7px 12px;
+  border-radius: 8px;
   font-size: var(--fs-13);
-  font-weight: 700;
   cursor: pointer;
 }
-.tw-custom-add:hover { background: rgba(255, 190, 90, 0.16); border-color: var(--c-gold); }
+.tw-refresh { border: 1px solid var(--accent); background: transparent; color: var(--accent); }
+.tw-verify-all { border: 1px solid var(--border); background: var(--surface-1); color: var(--t1); }
+.tw-refresh:hover:not(:disabled),
+.tw-verify-all:hover:not(:disabled),
+.tw-custom-add:hover { background: var(--surface-2); }
+.tw-refresh:disabled,
+.tw-verify-all:disabled { opacity: 0.6; cursor: wait; }
+.tw-spin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: tw-rot 0.8s linear infinite;
+}
+@keyframes tw-rot { to { transform: rotate(360deg); } }
+.tw-checked { color: var(--t3); }
+.tw-radar { color: var(--accent); }
+.tw-radar-new { color: var(--c-ok); }
+.tw-store {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--c-ok);
+  font-size: var(--fs-12);
+}
+.tw-store.local { color: var(--c-gold); }
+.tw-custom-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tw-custom-add { border: 1px dashed var(--border); background: transparent; color: var(--t2); }
 .tw-custom-form {
   display: flex;
   align-items: center;
@@ -992,339 +454,94 @@ function demoLightAll() {
   flex-wrap: wrap;
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid rgba(150, 170, 200, 0.25);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-1);
 }
 .tw-custom-form input {
   min-width: 150px;
   flex: 1;
-  padding: 7px 11px;
-  border: 1px solid rgba(150, 170, 200, 0.3);
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.25);
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
   color: var(--t1);
-  font-size: 12px;
+  font-size: var(--fs-12);
   outline: none;
 }
 .tw-custom-form input:focus { border-color: var(--accent); }
 .tw-custom-save {
   padding: 7px 16px;
-  border: none;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--c-ok), var(--accent));
-  color: var(--surface-2);
-  font-size: var(--fs-13);
-  font-weight: 700;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
   cursor: pointer;
 }
-.tw-custom-save:hover { filter: brightness(1.1); }
-/* 自定义卡右上角的删除按钮 */
-.tw-custom-del {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 4;
-  width: 20px;
-  height: 20px;
-  border: 1px solid rgba(255, 120, 120, 0.5);
-  border-radius: 50%;
-  background: rgba(255, 80, 80, 0.2);
-  color: var(--c-alert);
-  font-size: var(--fs-12);
-  line-height: 1;
-  cursor: pointer;
-}
-.tw-custom-del:hover { background: rgba(255, 80, 80, 0.45); color: #fff; }
-.tw-card-wrap {
-  position: relative;
-  perspective: 900px;
-  aspect-ratio: 3 / 4;
-  cursor: pointer;
-  /* 立体悬浮：hover 时整卡抬起 + 阴影加深（激活爆点动画期间由 animation 接管 transform） */
-  transition: transform 0.18s ease;
-}
-.tw-card-wrap:hover { transform: translateY(-5px) scale(1.02); }
-.tw-card-wrap:hover .tw-face {
-  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.6), 0 7px 16px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-.tw-card-inner {
-  position: relative;
+.tw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.tw-card-shell { position: relative; min-width: 0; }
+.tw-card-shell.is-new .tw-card { border-color: var(--c-ok); }
+.tw-card {
   width: 100%;
   height: 100%;
-  transform-style: preserve-3d;
-  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tw-card-wrap.is-claimed .tw-card-inner { transform: rotateY(180deg); }
-
-/* ===== ✨ 新发现：卡牌翻转入库 + 霓虹描边（开盲盒快感） ===== */
-.tw-card-wrap.is-new { animation: tw-new-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both; }
-@keyframes tw-new-in {
-  0%   { transform: rotateY(-96deg) scale(0.82); opacity: 0; filter: brightness(2.2); }
-  55%  { opacity: 1; }
-  100% { transform: rotateY(0deg) scale(1); opacity: 1; filter: brightness(1); }
-}
-.tw-card-wrap.is-new .tw-face {
-  box-shadow: none;
-}
-
-/* ===================== 🎆 领取成功光效 ===================== */
-/* 1. 卡片整体：短暂放大 + 微抖 + 亮度脉冲 */
-.tw-card-wrap.is-flashing {
-  animation: tw-claim-burst 0.82s cubic-bezier(0.22, 1, 0.36, 1);
-}
-@keyframes tw-claim-burst {
-  0%   { transform: scale(1); }
-  12%  { transform: scale(1.12) rotate(1.2deg); filter: brightness(1.5) saturate(1.6); }
-  24%  { transform: scale(0.97) rotate(-0.8deg); }
-  36%  { transform: scale(1.06) rotate(0.4deg); }
-  55%  { transform: scale(1); filter: brightness(1.25) saturate(1.3); }
-  100% { transform: scale(1); filter: brightness(1) saturate(1); }
-}
-/* 2. 卡面爆炸式发光：金色光环 + 青蓝光环从中心向外扩散 */
-.tw-card-wrap.is-flashing .tw-face {
-  animation: tw-claim-ring 0.82s ease-out;
-}
-@keyframes tw-claim-ring {
-  0%   { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0.9), 0 0 0 0 rgba(90, 160, 255, 0.7); }
-  30%  { box-shadow: none; }
-  60%  { box-shadow: none; }
-  100% { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0), 0 0 0 0 rgba(90, 160, 255, 0); }
-}
-/* 3. 卡片背面：翻牌瞬间叠加额外金色光晕 */
-.tw-card-wrap.is-flashing.is-claimed .tw-back {
-  animation: tw-back-glow 0.6s ease-out;
-}
-@keyframes tw-back-glow {
-  0%   { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0.8); }
-  50%  { box-shadow: none; }
-  100% { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0), 0 8px 24px rgba(0, 0, 0, 0.5); }
-}
-/* 4. 领取按钮微反馈：点击瞬间缩放 */
-.tw-claim-btn:active { transform: scale(0.92) !important; }
-
-/* 「✨ 新发现」角标：霓虹渐变 + 流光扫过 */
-.tw-new-badge {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  z-index: 3;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: var(--fs-12);
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: var(--surface-2);
-  background: linear-gradient(100deg, var(--c-ok) 0%, var(--c-ok) 45%, var(--c-ok) 100%);
-  background-size: 200% 100%;
-  box-shadow: none;
-  animation: tw-badge-shine 2.2s linear infinite;
-}
-@keyframes tw-badge-shine {
-  0%   { background-position: 0% 50%; }
-  100% { background-position: 200% 50%; }
-}
-.tw-face {
-  position: absolute;
-  inset: 0;
-  border-radius: 14px;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
+  min-height: 196px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 14px 12px;
-  text-align: center;
-  overflow: hidden;
-}
-
-/* --- 正面：未领取（灰色 + 立体阴影） --- */
-.tw-front {
-  border: 1px dashed rgba(140, 150, 170, 0.45);
+  align-items: stretch;
+  gap: 7px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--surface-1);
-  filter: grayscale(0.55);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.5), 0 4px 10px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: var(--t1);
+  text-align: left;
+  cursor: pointer;
 }
-.tw-lock { position: absolute; top: 8px; right: 10px; font-size: 13px; opacity: 0.66; }
-/* 核实角标：左上角，颜色随状态变 */
+.tw-card:hover { border-color: var(--accent); background: var(--surface-2); }
+.tw-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tw-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tw-emoji { font-size: 25px; }
+.tw-badges { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
+.tw-new-badge,
 .tw-probe {
-  position: absolute;
-  top: 8px;
-  left: 8px;
   padding: 2px 7px;
+  border: 1px solid var(--border);
   border-radius: 999px;
   font-size: var(--fs-12);
-  font-weight: 700;
   line-height: 1.5;
-  cursor: help;
 }
-.tw-probe.ok { background: rgba(88, 214, 141, 0.18); color: var(--c-ok); border: 1px solid rgba(88, 214, 141, 0.45); }
-.tw-probe.dead { background: rgba(255, 107, 107, 0.16); color: var(--c-alert); border: 1px solid rgba(255, 107, 107, 0.4); }
-.tw-probe.warn { background: rgba(255, 196, 92, 0.16); color: var(--c-gold); border: 1px solid rgba(255, 196, 92, 0.4); }
-.tw-probe.bad { background: rgba(150, 160, 180, 0.16); color: var(--t2); border: 1px solid rgba(150, 160, 180, 0.35); }
-.tw-front-emoji { font-size: 34px; opacity: 0.55; filter: grayscale(1); }
-.tw-front-platform {
-  margin-top: 8px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--t1);
-  word-break: break-all;
-  /* 单行截断：格子再窄也不把平台名挤成竖排堆叠 */
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  max-width: 100%;
-}
-/* 额度说明最多两行，超出省略，避免撑破 3:4 卡面 */
-.tw-front-quota {
-  margin-top: 4px;
-  font-size: var(--fs-12);
-  color: var(--t2);
+.tw-new-badge { color: var(--c-ok); border-color: var(--c-ok); }
+.tw-probe.ok { color: var(--c-ok); border-color: var(--c-ok); }
+.tw-probe.dead { color: var(--c-alert); border-color: var(--c-alert); }
+.tw-probe.warn { color: var(--c-gold); border-color: var(--c-gold); }
+.tw-probe.bad { color: var(--t2); }
+.tw-platform { padding-right: 16px; font-size: var(--fs-13); font-weight: 700; color: var(--t1); }
+.tw-quota { font-size: var(--fs-13); color: var(--accent); }
+.tw-desc {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  max-width: 100%;
-}
-.tw-claim-btn {
-  margin-top: 14px;
-  padding: 6px 16px;
-  border: none;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
-  font-size: var(--fs-13);
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(90, 160, 255, 0.35);
-  transition: transform 0.12s;
-}
-.tw-claim-btn:hover { transform: scale(1.06); }
-
-/* --- 背面：已领取（点亮，随等级换肤 · 赛博朋克暗色主题 + 立体阴影） --- */
-.tw-back {
-  transform: rotateY(180deg);
-  border: 1px solid rgba(120, 160, 220, 0.5);
-  background: linear-gradient(160deg, var(--surface-2) 0%, var(--surface-1) 100%);
-  color: var(--t1);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.tw-back.lv0 {
-  border-color: rgba(120, 160, 220, 0.5);
-  /* 白卡也有 subtle 光晕（比蓝卡弱一档，不喧宾夺主）+ 立体投影 */
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.tw-back.lv1 {
-  border-color: rgba(90, 160, 255, 0.7);
-  background: linear-gradient(160deg, var(--surface-2) 0%, var(--surface-1) 100%);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.tw-back.lv2 {
-  border-color: rgba(240, 190, 90, 0.75);
-  background: var(--surface-1);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.tw-back.lv3 {
-  border-color: color-mix(in srgb, var(--accent) 80%, transparent);
-  background: var(--surface-1);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  /* 闪卡呼吸辉光：光晕周期涨落，卡牌像在「呼吸」 */
-  animation: tw-card-breathe 3.2s ease-in-out infinite;
-}
-@keyframes tw-card-breathe {
-  0%, 100% {
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-  50% {
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-}
-/* 🌈 七彩流光：水平彩虹光带左右往返扫描（白卡最弱、闪卡最强 + 双光交错），逐级增强。 */
-.tw-shine {
-  position: absolute;
-  inset: -50%;
-  background: linear-gradient(
-    90deg,
-    transparent 30%,
-    rgba(255, 90, 90, 0.5) 38%,
-    rgba(255, 180, 60, 0.5) 44%,
-    rgba(255, 240, 100, 0.5) 50%,
-    rgba(90, 220, 130, 0.5) 56%,
-    rgba(80, 170, 255, 0.5) 62%,
-    rgba(170, 100, 255, 0.5) 68%,
-    transparent 76%
-  );
-  transform: translateX(-120%);
-  animation: tw-shine-sweep 2.6s ease-in-out infinite;
-  pointer-events: none;
-  /* 白卡基准：最弱的扫光 */
-  opacity: 0.22;
-}
-/* 蓝卡：扫光略强 */
-.tw-back.lv1 .tw-shine { opacity: 0.42; animation-duration: 2.4s; }
-/* 金卡：扫光明显 */
-.tw-back.lv2 .tw-shine { opacity: 0.6; animation-duration: 2.2s; }
-/* 闪卡：最强扫光 + 双光交错（第二道相位错开，七彩更密） */
-.tw-back.lv3 .tw-shine { opacity: 0.95; animation-duration: 1.9s; }
-.tw-shine-2 {
-  opacity: 0.5;
-  animation-delay: 0.9s;
-  animation-direction: reverse;
-  background: linear-gradient(
-    90deg,
-    transparent 32%,
-    rgba(170, 100, 255, 0.45) 40%,
-    rgba(80, 170, 255, 0.45) 46%,
-    rgba(90, 220, 130, 0.45) 52%,
-    rgba(255, 240, 100, 0.45) 58%,
-    rgba(255, 180, 60, 0.45) 64%,
-    rgba(255, 90, 90, 0.45) 70%,
-    transparent 78%
-  );
-}
-/* 左右往返扫描：左 → 右 → 左，一个周期扫两遍 */
-@keyframes tw-shine-sweep {
-  0% { transform: translateX(-120%); }
-  50% { transform: translateX(120%); }
-  100% { transform: translateX(-120%); }
-}
-/* 激活（领取成功）瞬间：七彩扫光提速拉满，配合爆点动画一起炸 */
-.tw-card-wrap.is-flashing .tw-shine { opacity: 1; animation-duration: 0.9s; }
-.tw-back-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 0 2px;
-}
-.tw-back-emoji { font-size: 30px; }
-.tw-back-tier {
+  color: var(--t2);
   font-size: var(--fs-12);
-  font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  color: var(--t1);
+  line-height: 1.55;
 }
-.tw-back.lv1 .tw-back-tier { background: rgba(90, 160, 255, 0.3); color: var(--t1); }
-.tw-back.lv2 .tw-back-tier { background: rgba(240, 190, 90, 0.25); color: var(--c-gold); }
-.tw-back.lv3 .tw-back-tier { background: var(--accent); color: #fff; }
-.tw-back-platform {
-  margin-top: 10px;
-  font-size: 13px;
-  font-weight: 800;
-  color: #fff;
-  word-break: break-all;
+.tw-deadline { color: var(--t3); font-size: var(--fs-12); }
+.tw-more { margin-top: auto; padding-top: 4px; color: var(--t2); font-size: var(--fs-12); }
+.tw-custom-del {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--c-alert);
+  cursor: pointer;
 }
-.tw-back-quota { margin-top: 4px; font-size: var(--fs-12); color: var(--t2); }
-.tw-back-foot { margin-top: 12px; font-size: var(--fs-12); color: var(--t3); }
-/* hover 提亮 + 微饱和：不动 box-shadow（避免覆盖闪卡呼吸动画），只增强面感 */
-.tw-card-wrap:hover .tw-back { filter: brightness(1.07) saturate(1.12); }
-.tw-card-wrap:hover .tw-shine { animation-duration: 1.3s; }
-
-/* ===================== 详情弹窗 ===================== */
+.tw-boundary { margin: 0; color: var(--t3); font-size: var(--fs-12); line-height: 1.6; }
 .tw-mask {
   position: fixed;
   inset: 0;
@@ -1333,7 +550,6 @@ function demoLightAll() {
   align-items: center;
   justify-content: center;
   background: rgba(6, 8, 12, 0.62);
-  
 }
 .tw-detail {
   position: relative;
@@ -1341,68 +557,65 @@ function demoLightAll() {
   max-height: calc(86vh / var(--ui-scale, 1));
   overflow-y: auto;
   padding: 22px 24px 18px;
-  border-radius: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   background: var(--surface-1);
-  border: 1px solid rgba(120, 140, 180, 0.35);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-lg, 0 18px 48px rgba(0, 0, 0, 0.35));
   color: var(--t1);
 }
-.tw-detail.lv1 { border-color: rgba(90, 160, 255, 0.6); }
-.tw-detail.lv2 { border-color: rgba(240, 190, 90, 0.65); }
-.tw-detail.lv3 { border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
 .tw-detail-close {
   position: absolute;
   top: 12px;
   right: 14px;
   width: 26px;
   height: 26px;
-  border: none;
+  border: 1px solid var(--border);
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-2);
   color: var(--t2);
   cursor: pointer;
-  font-size: 13px;
 }
-.tw-detail-close:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
 .tw-detail-head { display: flex; align-items: center; gap: 14px; }
-.tw-detail-emoji { font-size: 44px; }
-.tw-detail-platform { font-size: 19px; font-weight: 800; color: #fff; }
-.tw-detail-tier { margin-top: 3px; font-size: 12px; color: var(--t2); }
-.tw-detail-quota {
-  margin-top: 16px;
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--c-gold);
-}
-.tw-detail-desc { margin: 10px 0 12px; font-size: 13px; line-height: 1.75; color: var(--t1); }
+.tw-detail-emoji { font-size: 38px; }
+.tw-detail-platform { font-size: 18px; font-weight: 700; color: var(--t1); }
+.tw-detail-tier { margin-top: 3px; font-size: var(--fs-12); color: var(--t2); }
+.tw-detail-quota { margin-top: 16px; font-size: 16px; font-weight: 700; color: var(--accent); }
+.tw-detail-desc { margin: 10px 0 12px; font-size: var(--fs-13); line-height: 1.75; color: var(--t1); }
 .tw-detail-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tw-meta-item { font-size: var(--fs-12); color: var(--t2); }
+.tw-tag {
+  font-size: var(--fs-12);
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--t2);
+}
 .tw-import {
-  margin-top: 14px; padding: 12px; border: 1px dashed rgba(56, 189, 248, 0.45);
-  border-radius: 10px; background: rgba(14, 165, 233, 0.08);
-  display: flex; flex-direction: column; gap: 8px;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .tw-import-title { font-size: var(--fs-13); font-weight: 600; color: var(--accent); }
 .tw-import-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tw-import-row label { width: 52px; font-size: 12px; color: var(--t2); flex: none; }
+.tw-import-row label { width: 52px; font-size: var(--fs-12); color: var(--t2); flex: none; }
 .tw-import-row input {
-  flex: 1; min-width: 140px; padding: 7px 10px; border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(0, 0, 0, 0.25); color: var(--t1); font-size: var(--fs-13);
+  flex: 1;
+  min-width: 140px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--t1);
+  font-size: var(--fs-13);
 }
 .tw-import-row input:focus { outline: none; border-color: var(--accent); }
 .tw-import-meta { font-size: var(--fs-12); color: var(--t3); word-break: break-all; }
-.tw-link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 0; }
-.tw-meta-item { font-size: 12px; color: var(--t2); }
-.tw-tag {
-  font-size: var(--fs-12);
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: rgba(90, 160, 255, 0.14);
-  color: var(--accent);
-  border: 1px solid rgba(90, 160, 255, 0.3);
-}
-.tw-detail-actions { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
-/* 核实结果条 */
+.tw-link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: var(--fs-12); padding: 0; }
 .tw-verify {
   margin-top: 12px;
   display: flex;
@@ -1410,69 +623,41 @@ function demoLightAll() {
   flex-wrap: wrap;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  border: 1px solid rgba(150, 170, 200, 0.3);
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: var(--fs-12);
 }
-.tw-verify.ok { border-color: rgba(88, 214, 141, 0.45); background: rgba(88, 214, 141, 0.1); }
-.tw-verify.dead { border-color: rgba(255, 107, 107, 0.45); background: rgba(255, 107, 107, 0.1); }
-.tw-verify.warn { border-color: rgba(255, 196, 92, 0.45); background: rgba(255, 196, 92, 0.1); }
 .tw-verify.ok b { color: var(--c-ok); }
 .tw-verify.dead b { color: var(--c-alert); }
 .tw-verify.warn b { color: var(--c-gold); }
 .tw-verify-detail { color: var(--t2); font-size: var(--fs-12); }
-/* 代领指引 */
 .tw-guide {
   margin-top: 14px;
   padding: 12px 14px 10px;
-  border-radius: 12px;
-  border: 1px dashed rgba(150, 170, 200, 0.35);
-  background: rgba(90, 160, 255, 0.06);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
 }
-.tw-guide-title { font-size: var(--fs-13); font-weight: 700; color: var(--accent); }
+.tw-guide-title { font-size: var(--fs-13); font-weight: 700; color: var(--t1); }
 .tw-guide ol { margin: 8px 0 0; padding-left: 20px; }
 .tw-guide li { font-size: var(--fs-13); line-height: 1.8; color: var(--t1); }
-.tw-guide li::marker { color: var(--accent); font-weight: 700; }
+.tw-detail-actions { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
 .tw-btn-primary,
-.tw-btn-go,
 .tw-btn-plain {
-  padding: 11px 16px;
-  border: none;
-  border-radius: 10px;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 0.12s, background 0.15s;
-}
-.tw-btn-primary {
-  background: var(--accent);
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(90, 160, 255, 0.35);
-}
-.tw-btn-go {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--t1);
-  border: 1px solid rgba(150, 170, 200, 0.35);
-}
-.tw-btn-plain {
-  padding: 8px 14px;
+  padding: 10px 15px;
+  border-radius: 8px;
   font-size: var(--fs-13);
   font-weight: 600;
-  background: transparent;
-  color: var(--t2);
-  border: 1px dashed rgba(150, 170, 200, 0.3);
+  cursor: pointer;
 }
-.tw-btn-primary:hover,
-.tw-btn-go:hover,
-.tw-btn-plain:hover { transform: translateY(-1px); }
-.tw-btn-go:hover { background: rgba(255, 255, 255, 0.14); }
-.tw-btn-plain:hover { color: var(--t1); border-color: rgba(150, 170, 200, 0.55); }
+.tw-btn-primary { border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent, #fff); }
+.tw-btn-plain { border: 1px solid var(--border); background: transparent; color: var(--t2); }
+.tw-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
 .tw-detail-note { margin: 14px 0 0; font-size: var(--fs-12); line-height: 1.6; color: var(--t2); }
-
-/* ===================== 窄屏自适应 ===================== */
 @media (max-width: 640px) {
-  .tw-hero { flex-wrap: wrap; gap: 14px; }
-  .tw-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .tw-grid { grid-template-columns: 1fr; }
+  .tw-head { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tw-spin { animation-duration: 1.6s; }
 }
 </style>

@@ -13,6 +13,8 @@ import { miscApi } from "./modules/misc";
 import { runStateApi } from "./modules/runState";
 import { evolveApi } from "./modules/evolve";
 import { multiendApi } from "./modules/multiend";
+import { gitApi } from "./modules/git";
+import { terminalApi } from "./modules/terminal";
 
 export * from "./base";
 export * from "./types";
@@ -34,6 +36,8 @@ export const api = {
   ...runStateApi,
   ...evolveApi,
   ...multiendApi,
+  ...gitApi,
+  ...terminalApi,
 };
 
 /**

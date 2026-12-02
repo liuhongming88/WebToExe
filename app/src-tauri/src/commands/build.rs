@@ -134,9 +134,7 @@ fn strip_blocking_noise(text: &str) -> String {
     text.lines()
         .filter(|l| {
             let low = l.to_lowercase();
-            !(low.contains("press any key")
-                || l.contains("按任意键")
-                || l.contains("按任意键继续"))
+            !(low.contains("press any key") || l.contains("按任意键") || l.contains("按任意键继续"))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -285,7 +283,9 @@ pub async fn run_test_cases(
         let _ = tokio::time::timeout(std::time::Duration::from_millis(200), async {
             while let Some((tag, text)) = rx.recv().await {
                 if tag == "out" {
-                    if stdout.len() < LIMIT { stdout.push_str(&text); }
+                    if stdout.len() < LIMIT {
+                        stdout.push_str(&text);
+                    }
                 } else if stderr.len() < LIMIT {
                     stderr.push_str(&text);
                 }
@@ -361,7 +361,11 @@ fn backup_dir_for(root: &std::path::Path) -> std::path::PathBuf {
 /// 把单个文件移入备份目录（保留相对 root 的路径）。
 /// 同分区走 rename；跨分区或文件被占用时退化为「复制 + 删除」；
 /// 复制也失败时返回 false 且**不动原文件**，宁可少清理也不误删。
-fn move_to_backup(file: &std::path::Path, root: &std::path::Path, backup: &std::path::Path) -> bool {
+fn move_to_backup(
+    file: &std::path::Path,
+    root: &std::path::Path,
+    backup: &std::path::Path,
+) -> bool {
     let rel = match file.strip_prefix(root) {
         Ok(r) => r,
         Err(_) => return false,
@@ -402,7 +406,10 @@ pub async fn prepare_project_src(
     // 真机教训：项目根误设为源码工程本体或安装目录时，切语言会把 app/src 的源码整体搬进
     // .wte-backup，看起来像「代码被删了」。宁可少清理也不误删。
     if looks_like_source_tree_or_install(&root_path) {
-        return Ok(PrepareSrcResult { removed: 0, entry: None });
+        return Ok(PrepareSrcResult {
+            removed: 0,
+            entry: None,
+        });
     }
     // 先改名再清理：清理会按语言把其它语言的源码移进备份，main.cpp 很可能就是被
     // 清走的那个（skills.language 残留 html 的历史问题），先改名能保住入口文件。
@@ -411,7 +418,10 @@ pub async fn prepare_project_src(
         .and_then(|e| rename_entry_source(&root_path.join("src"), e));
     let removed = prepare_src_blocking(&root_path, &language)
         .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("清理旧源码失败：{e}")))?;
-    Ok(PrepareSrcResult { removed, entry: renamed })
+    Ok(PrepareSrcResult {
+        removed,
+        entry: renamed,
+    })
 }
 
 /// prepare_project_src 的返回值：清掉的残留数 + 真正改名成功的入口文件名（None=没改）。
@@ -478,11 +488,13 @@ fn prepare_src_blocking(root_path: &std::path::Path, language: &str) -> std::io:
     let want: &[&str] = match language {
         "python" => &["py"],
         "html" => &["html", "htm", "css", "js"],
-        _ => &["cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "ipp"],
+        _ => &[
+            "cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "ipp",
+        ],
     };
     const SRC_EXTS: &[&str] = &[
-        "cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "py", "html", "htm",
-        "css", "js", "ts",
+        "cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "py", "html", "htm", "css",
+        "js", "ts",
     ];
     fn clean(
         dir: &std::path::Path,
@@ -535,7 +547,10 @@ mod rename_entry_tests {
         let got = rename_entry_source(&src, "snake.cpp");
         assert_eq!(got.as_deref(), Some("snake.cpp"));
         assert!(src.join("snake.cpp").exists(), "入口文件应已改名");
-        assert!(!src.join("main.cpp").exists(), "旧名不得残留，否则两个 main 冲突");
+        assert!(
+            !src.join("main.cpp").exists(),
+            "旧名不得残留，否则两个 main 冲突"
+        );
         assert_eq!(
             std::fs::read_to_string(src.join("snake.cpp")).unwrap(),
             "int main(){return 0;}",
@@ -585,7 +600,10 @@ pub async fn start_build(
     if r#type != "cpp17" && r#type != "python" && r#type != "html_apk" && r#type != "web_exe" {
         return Err(AppError::new(
             "INTERNAL_ERROR",
-            format!("暂不支持构建类型: {}（支持 cpp17 / python / html_apk / web_exe）", r#type),
+            format!(
+                "暂不支持构建类型: {}（支持 cpp17 / python / html_apk / web_exe）",
+                r#type
+            ),
         ));
     }
 
@@ -661,7 +679,10 @@ pub async fn start_build(
     // Web 类构建（桌面 Web 套壳 / 安卓 APK）同样先做前置校验：
     // 有 source_html_path 时跳过 src/index.html 检查（快速通道直接打包本地文件）；
     // 无 source_html_path 时 src/index.html 不存在就直接拒绝调用打包器。
-    let has_source_html_path = source_html_path.as_ref().map(|p| !p.trim().is_empty()).unwrap_or(false);
+    let has_source_html_path = source_html_path
+        .as_ref()
+        .map(|p| !p.trim().is_empty())
+        .unwrap_or(false);
     // 【V9.0 载体契约 · fail-closed】声明 Web 类流水线，磁盘里却只有 C/C++ 源码：
     // 不再"磁盘是唯一真相→自动改走 cpp17"——那是把错误合法化（2026-11-24 真机：
     // 要"数据大屏看板"，agent 写了 src/main.cpp，被自动洗成原生 exe 还成功出包）。
@@ -714,15 +735,8 @@ pub async fn start_build(
         );
         let result = match build_type.as_str() {
             "python" => {
-                PythonBuilder::run(
-                    &handle,
-                    &bid,
-                    &root_path,
-                    &output_dir,
-                    cancel.clone(),
-                    mode,
-                )
-                .await
+                PythonBuilder::run(&handle, &bid, &root_path, &output_dir, cancel.clone(), mode)
+                    .await
             }
             "html_apk" => {
                 crate::builder::apk::ApkBuilder::run(
@@ -774,14 +788,20 @@ pub async fn start_build(
                 if let Some(path) = &done.output_path {
                     // 侧车同时记 title（中文展示名）：物理文件叫 snake.exe，
                     // 产物列表显示「贪吃蛇」——物理名与展示名解耦。
-                    let display = crate::builder::meta_display_name(std::path::Path::new(&root_path));
-                    if let Ok(meta) =
-                        serde_json::to_string(&serde_json::json!({ "mode": mode, "title": display }))
-                    {
+                    let display =
+                        crate::builder::meta_display_name(std::path::Path::new(&root_path));
+                    if let Ok(meta) = serde_json::to_string(
+                        &serde_json::json!({ "mode": mode, "title": display }),
+                    ) {
                         let _ = std::fs::write(format!("{path}.wte-meta.json"), meta);
                     }
                 }
-                crate::events::emit_build(&handle, &bid, "done", serde_json::to_value(&done).unwrap());
+                crate::events::emit_build(
+                    &handle,
+                    &bid,
+                    "done",
+                    serde_json::to_value(&done).unwrap(),
+                );
             }
             Err(e) => {
                 // 编译错误绝不吞：只回传 `code: message` 会把真实原因（detail / g++ stderr）
@@ -837,7 +857,11 @@ pub async fn start_build(
             }
         }
         let builds = handle.state::<AppState>();
-        builds.builds.lock().unwrap_or_else(|e| e.into_inner()).remove(&bid);
+        builds
+            .builds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&bid);
     });
 
     Ok(BuildStart { build_id })
@@ -938,7 +962,12 @@ pub fn set_project_product(
         // 只保留 Windows 合法字符，防需求里的怪符号撑爆文件名
         let cleaned: String = name
             .chars()
-            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
+            .filter(|c| {
+                !matches!(
+                    c,
+                    '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+                )
+            })
             .take(120)
             .collect();
         let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
@@ -951,7 +980,12 @@ pub fn set_project_product(
     if !cn.is_empty() {
         let cleaned: String = cn
             .chars()
-            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
+            .filter(|c| {
+                !matches!(
+                    c,
+                    '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+                )
+            })
             .take(60)
             .collect();
         let cleaned = cleaned.trim().to_string();
@@ -966,7 +1000,8 @@ pub fn set_project_product(
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let text = serde_json::to_string_pretty(&v)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    std::fs::write(&meta_path, text).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(&meta_path, text)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(SimpleOk { ok: true })
 }
 
@@ -1132,8 +1167,9 @@ pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
 #[tauri::command]
 pub async fn delete_artifact(root: String, path: String) -> Result<SimpleOk, AppError> {
     let root = crate::security::validate_project_root(&root)?;
-    let dist = dunce::canonicalize(root.join("dist"))
-        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let dist = dunce::canonicalize(root.join("dist")).map_err(|e| {
+        AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string())
+    })?;
     let target = dunce::canonicalize(&path)
         .map_err(|e| AppError::new("ARTIFACT_INVALID", "产物不存在").with_detail(e.to_string()))?;
     if !target.starts_with(&dist) || !target.is_file() {
@@ -1205,12 +1241,16 @@ fn ensure_system_env(_cmd: &mut std::process::Command) {}
 pub async fn run_artifact(root: String, path: String) -> Result<SimpleOk, AppError> {
     use std::process::Command as StdCommand;
     let root = crate::security::validate_project_root(&root)?;
-    let dist = dunce::canonicalize(root.join("dist"))
-        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let dist = dunce::canonicalize(root.join("dist")).map_err(|e| {
+        AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string())
+    })?;
     let target = dunce::canonicalize(&path)
         .map_err(|e| AppError::new("ARTIFACT_INVALID", "产物不存在").with_detail(e.to_string()))?;
     if !target.starts_with(&dist) || !target.is_file() {
-        return Err(AppError::new("ARTIFACT_INVALID", "只能运行 dist/ 目录下的构建产物"));
+        return Err(AppError::new(
+            "ARTIFACT_INVALID",
+            "只能运行 dist/ 目录下的构建产物",
+        ));
     }
     if target
         .extension()
@@ -1225,9 +1265,9 @@ pub async fn run_artifact(root: String, path: String) -> Result<SimpleOk, AppErr
         cmd.current_dir(parent);
     }
     ensure_system_env(&mut cmd);
-    let child = cmd
-        .spawn()
-        .map_err(|e| AppError::new("ARTIFACT_RUN_FAILED", "启动产物失败").with_detail(e.to_string()))?;
+    let child = cmd.spawn().map_err(|e| {
+        AppError::new("ARTIFACT_RUN_FAILED", "启动产物失败").with_detail(e.to_string())
+    })?;
     // D9：产物启动后把它的主窗口提到最前。真机实测：平台窗口仍在前面，
     // 用户以为「点了没反应」，必须手动切换窗口才看到产物。
     #[cfg(windows)]
@@ -1293,17 +1333,23 @@ fn front_window_for_pid(pid: u32) {
 pub async fn reveal_artifact(root: String, path: String) -> Result<SimpleOk, AppError> {
     use std::process::Command as StdCommand;
     let root = crate::security::validate_project_root(&root)?;
-    let dist = dunce::canonicalize(root.join("dist"))
-        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let dist = dunce::canonicalize(root.join("dist")).map_err(|e| {
+        AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string())
+    })?;
     let target = dunce::canonicalize(&path)
         .map_err(|e| AppError::new("ARTIFACT_INVALID", "产物不存在").with_detail(e.to_string()))?;
     if !target.starts_with(&dist) || !target.is_file() {
-        return Err(AppError::new("ARTIFACT_INVALID", "只能定位 dist/ 目录下的构建产物"));
+        return Err(AppError::new(
+            "ARTIFACT_INVALID",
+            "只能定位 dist/ 目录下的构建产物",
+        ));
     }
     let display = target.to_string_lossy().to_string();
     let spawned = if cfg!(windows) {
         // Windows：资源管理器「在文件夹中显示」，/select 选中目标文件
-        StdCommand::new("explorer").arg(format!("/select,{display}")).spawn()
+        StdCommand::new("explorer")
+            .arg(format!("/select,{display}"))
+            .spawn()
     } else if cfg!(target_os = "macos") {
         StdCommand::new("open").arg("-R").arg(&display).spawn()
     } else {
@@ -1312,8 +1358,9 @@ pub async fn reveal_artifact(root: String, path: String) -> Result<SimpleOk, App
             None => return Err(AppError::new("ARTIFACT_INVALID", "产物路径异常")),
         }
     };
-    spawned
-        .map_err(|e| AppError::new("ARTIFACT_REVEAL_FAILED", "打开产物所在文件夹失败").with_detail(e.to_string()))?;
+    spawned.map_err(|e| {
+        AppError::new("ARTIFACT_REVEAL_FAILED", "打开产物所在文件夹失败").with_detail(e.to_string())
+    })?;
     Ok(SimpleOk { ok: true })
 }
 
@@ -1322,10 +1369,7 @@ pub async fn reveal_artifact(root: String, path: String) -> Result<SimpleOk, App
 /// 编译产物固定输出在 `<项目>/dist/<项目名>.exe`，这里弹出系统「另存为」对话框，
 /// 把该 exe 复制到用户选择的位置；用户取消时 `saved=false`。
 #[tauri::command]
-pub async fn save_output_as(
-    app: tauri::AppHandle,
-    path: String,
-) -> Result<SaveAsResult, AppError> {
+pub async fn save_output_as(app: tauri::AppHandle, path: String) -> Result<SaveAsResult, AppError> {
     use tauri_plugin_dialog::DialogExt;
 
     let src = std::path::PathBuf::from(&path);
@@ -1357,7 +1401,10 @@ pub async fn save_output_as(
     .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
 
     let Some(dst) = picked else {
-        return Ok(SaveAsResult { saved: false, path: None });
+        return Ok(SaveAsResult {
+            saved: false,
+            path: None,
+        });
     };
     if dst != src {
         std::fs::copy(&src, &dst)
@@ -1598,7 +1645,10 @@ mod tests {
 
         let removed = prepare_src_blocking(&base, "cpp").unwrap();
         assert_eq!(removed, 0);
-        assert!(!base.join(BACKUP_DIR).exists(), "无需清理时不应创建备份目录");
+        assert!(
+            !base.join(BACKUP_DIR).exists(),
+            "无需清理时不应创建备份目录"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1657,11 +1707,15 @@ mod tests {
     /// `[AGENT]` 判题必须忽略它，绝不能再判失败并触发无限重写。
     #[test]
     fn pause_noise_is_ignored_by_judge() {
-        assert!(output_matches("12*3\n36\nPress any key to continue . . .", "36"));
+        assert!(output_matches(
+            "12*3\n36\nPress any key to continue . . .",
+            "36"
+        ));
         assert!(output_matches("36\n请按任意键继续. . .", "36"));
-        assert!(
-            output_matches("12*3\n36\r\nPress any key to continue . . .\r\n", "36")
-        );
+        assert!(output_matches(
+            "12*3\n36\r\nPress any key to continue . . .\r\n",
+            "36"
+        ));
         // 噪声剥离不影响真实差异判定
         assert!(!output_matches("5\nPress any key to continue . . .", "36"));
     }

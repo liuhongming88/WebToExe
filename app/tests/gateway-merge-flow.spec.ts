@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // 模型网关合并后的「链路 / 互联互通」契约：
 //   设置页只剩统一网关面板，旧 guest 深链能转到扩展中心；
-//   扩展中心的「我的模型源」归位到 Token 福利顶部且默认收起；
-//   调度台齿轮 / 私有节点编辑 → 切 Token 福利并展开模型源；
+//   扩展中心的「我的模型源」归位到统一算力页且默认收起；
+//   调度台齿轮 / 私有节点编辑 → 切算力调度并展开模型源；
 //   副脑开关只改 enabled，通道沿用统一网关。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -58,7 +58,7 @@ describe("设置页 · 只保留统一网关", () => {
     expect(src).not.toContain('panel: "gateway-sources"');
   });
 
-  it("旧 ?panel=gateway-sources 深链自动转扩展中心 Token 福利", () => {
+  it("旧 ?panel=gateway-sources 深链经 token 别名转统一算力页", () => {
     const src = read(SETTINGS);
     expect(src).toMatch(/route\.query\.panel === "gateway-sources"/);
     expect(src).toMatch(/requestOpenHubTab\("token"\)/);
@@ -76,12 +76,13 @@ describe("设置页 · 只保留统一网关", () => {
 });
 
 describe("扩展中心 · 我的模型源归位", () => {
-  it("模型源在 Token 福利 Tab 内，默认收起（open 绑定 false）", () => {
+  it("模型源在算力调度页内，默认收起（open 绑定 false）", () => {
     const src = read(HUB);
-    const token = src.slice(src.indexOf('v-show="activeTab === \'token\'"'));
-    expect(token).toContain("ext-sources");
-    expect(token).toContain("GatewaySourcesPanel");
-    expect(token).toContain("高级 · 默认收起");
+    const modelsAt = src.indexOf('v-show="activeTab === \'models\'"');
+    const models = src.slice(modelsAt, src.indexOf('v-show="activeTab === \'mcp\'"'));
+    expect(models).toContain("ext-sources");
+    expect(models).toContain("GatewaySourcesPanel");
+    expect(models).toContain("高级 · 默认收起");
     expect(src).toMatch(/const sourcesOpen = ref\(false\)/);
     expect(src).toMatch(/:open="sourcesOpen"/);
   });
@@ -94,14 +95,14 @@ describe("扩展中心 · 我的模型源归位", () => {
     w.unmount();
   });
 
-  it("调度台齿轮 / 私有节点编辑 → 切到 Token 福利并展开模型源", async () => {
+  it("调度台齿轮 / 私有节点编辑 → 切到算力调度并展开模型源", async () => {
     const w = mountHub();
-    expect(w.find(".ext-tab[data-tab='token']").classes()).not.toContain("active");
+    expect(w.find(".ext-tab[data-tab='models']").classes()).not.toContain("active");
 
     w.findComponent(ProviderPoolBlock).vm.$emit("edit-private", "deepseek");
     await flushPromises();
 
-    expect(w.find(".ext-tab[data-tab='token']").classes()).toContain("active");
+    expect(w.find(".ext-tab[data-tab='models']").classes()).toContain("active");
     const sources = w.find("details.ext-sources");
     expect(sources.attributes("open")).toBeDefined();
     w.unmount();

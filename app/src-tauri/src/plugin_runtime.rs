@@ -427,6 +427,135 @@ pub fn resolve_npx() -> Option<PathBuf> {
     None
 }
 
+/// 清空宿主环境后只恢复运行必需项；随后重新应用本函数显式设置的 PATH/WTE_*。
+/// API Key、签名私钥、代理凭据等不因“恰好存在于宿主环境”而泄漏给插件。
+fn scrub_host_environment(cmd: &mut Command) {
+    let explicit: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string())))
+        .collect();
+    cmd.env_clear();
+    const SAFE: &[&str] = &[
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "WINDIR",
+        "OS",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "SHELL",
+        "OLLAMA_BASE_URL",
+        "OLLAMA_MODEL",
+        "DSH_FREE_MODEL",
+    ];
+    for key in SAFE {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    for (key, value) in explicit {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        }
+    }
+}
+
+/// Node 20-22 使用 --experimental-permission，新版本使用 --permission；以实际 --help 为准。
+fn node_permission_args(
+    program: &Path,
+    entry: &Path,
+    plugin_dir: &Path,
+    p: &crate::commands::plugins::PluginPermissions,
+) -> Result<Vec<std::ffi::OsString>, AppError> {
+    let help = std::process::Command::new(program)
+        .arg("--help")
+        .output()
+        .map_err(|e| AppError::new("PLUGIN_PROCESS_SPAWN", format!("探测 Node 权限模型失败：{e}")))?;
+    let help = String::from_utf8_lossy(&help.stdout);
+    let flag = if help.contains("--permission") {
+        "--permission"
+    } else if help.contains("--experimental-permission") {
+        "--experimental-permission"
+    } else {
+        return Err(AppError::new(
+            "PLUGIN_UNSUPPORTED_RUNTIME",
+            "当前 Node 不支持权限模型；请使用 Node 20+，拒绝无沙箱启动",
+        ));
+    };
+    let mut args = vec![std::ffi::OsString::from(flag)];
+    let mut allow = |name: &str, path: &Path| {
+        let mut value = std::ffi::OsString::from(name);
+        value.push(path.as_os_str());
+        args.push(value);
+    };
+    allow("--allow-fs-read=", entry);
+    if p.fs.read {
+        allow("--allow-fs-read=", Path::new("*"));
+    } else if p.data.read {
+        // Node 权限模型没有“目录内排除 data/”规则；声明包读取时覆盖入口依赖与 data/。
+        allow("--allow-fs-read=", plugin_dir);
+    }
+    if p.fs.write {
+        allow("--allow-fs-write=", Path::new("*"));
+    } else if p.data.write {
+        let data = plugin_dir.join("data");
+        std::fs::create_dir_all(&data)
+            .map_err(|e| AppError::new("PLUGIN_IO", format!("创建插件 data/ 失败：{e}")))?;
+        allow("--allow-fs-write=", &data);
+    }
+    if p.spawn {
+        args.push(std::ffi::OsString::from("--allow-child-process"));
+    }
+    Ok(args)
+}
+
+fn deno_permission_args(
+    entry: &Path,
+    plugin_dir: &Path,
+    p: &crate::commands::plugins::PluginPermissions,
+) -> Result<Vec<std::ffi::OsString>, AppError> {
+    let mut args = Vec::new();
+    let mut allow = |name: &str, path: &Path| {
+        let mut value = std::ffi::OsString::from(name);
+        value.push(path.as_os_str());
+        args.push(value);
+    };
+    allow("--allow-read=", entry);
+    if p.fs.read {
+        allow("--allow-read=", Path::new("*"));
+    } else if p.data.read {
+        allow("--allow-read=", plugin_dir);
+    }
+    if p.fs.write {
+        allow("--allow-write=", Path::new("*"));
+    } else if p.data.write {
+        let data = plugin_dir.join("data");
+        std::fs::create_dir_all(&data)
+            .map_err(|e| AppError::new("PLUGIN_IO", format!("创建插件 data/ 失败：{e}")))?;
+        allow("--allow-write=", &data);
+    }
+    if p.network {
+        args.push(std::ffi::OsString::from("--allow-net"));
+    }
+    if p.spawn {
+        args.push(std::ffi::OsString::from("--allow-run"));
+    }
+    Ok(args)
+}
+
 /// 按 runtime 构造启动命令（entry 为插件目录内相对路径）。
 ///
 /// - `node`/`bun`：`<runtime> <entry>`
@@ -434,6 +563,14 @@ pub fn resolve_npx() -> Option<PathBuf> {
 /// - `exe`：直接执行 `<entry>`
 /// - `none`：纯配置包，不可拉起
 pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<Command, AppError> {
+    let permissions = match std::fs::read_to_string(plugin_dir.join("plugin.json")) {
+        Ok(raw) => serde_json::from_str::<RuntimeManifest>(&raw)
+            .map_err(|e| AppError::new("PLUGIN_JSON", format!("plugin.json 解析失败：{e}")))?
+            .permissions,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(AppError::new("PLUGIN_IO", format!("读取 plugin.json 失败：{e}"))),
+    };
+    crate::commands::plugins::validate_plugin_permissions(&permissions)?;
     let entry_str = entry
         .to_str()
         .ok_or_else(|| AppError::new("PLUGIN_ENTRY_MISSING", "入口路径含非 UTF-8 字符"))?;
@@ -463,7 +600,13 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
                 let sep = if cfg!(windows) { ";" } else { ":" };
                 c.env("PATH", parts.join(sep));
             }
-            c.arg(entry_str);
+            let permission_args = node_permission_args(
+                managed.as_deref().unwrap_or_else(|| Path::new("node")),
+                entry,
+                plugin_dir,
+                &permissions,
+            )?;
+            c.args(permission_args).arg(entry_str);
             c.env("WTE_SAFE_CWD", safe.display().to_string()).env(
                 "WTE_NPX",
                 npx.as_ref()
@@ -474,7 +617,9 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
         }
         "deno" => {
             let mut c = Command::new("deno");
-            c.args(["run", entry_str]);
+            c.arg("run")
+                .args(deno_permission_args(entry, plugin_dir, &permissions)?)
+                .arg(entry_str);
             c
         }
         "bun" => {
@@ -502,6 +647,7 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
             ));
         }
     };
+    scrub_host_environment(&mut cmd);
     // 工作目录必须是真实存在的本地绝对路径：插件目录被清理/位于已断开的网络盘时，
     // 退回 %APPDATA%/WebToExeLhm/work，绝不让 Windows 自己猜（会弹「找不到网络路径」）。
     let cwd = if plugin_dir.is_dir() {
@@ -518,7 +664,9 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
     // provider-dsh-free：注入网关环境变量（V6.2.0 网关原生化后不再读 gateway.json；
     // V6.3 安全加固：apiKey 用网关启动自签发的动态 token，不再写死 sk-free，
     // 插件进程经此拿到与网关强校验一致的凭据）。
-    if plugin_dir.file_name().and_then(|n| n.to_str()) == Some("provider-dsh-free") {
+    if plugin_dir.file_name().and_then(|n| n.to_str()) == Some("provider-dsh-free")
+        && permissions.network
+    {
         cmd.env("DSH_FREE_BASE_URL", crate::commands::plugins::GATEWAY_DEFAULT_BASE);
         cmd.env("DSH_FREE_API_KEY", crate::gateway::gateway_token());
     }
@@ -526,7 +674,13 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
     // （进程内存态），绝不落盘、绝不写日志；适配器从 WTE_PLUGIN_SECRET 读取。
     if let Some(meta) = std::fs::read_to_string(plugin_dir.join("plugin.json")).ok() {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&meta) {
-            if v.get("type").and_then(|t| t.as_str()) == Some("api") {
+            let api_kind = v.get("apiKind").and_then(|k| k.as_str()).unwrap_or("rest");
+            let secret_allowed = match api_kind {
+                "mcp" => permissions.spawn,
+                "connector" => permissions.network || permissions.spawn,
+                _ => permissions.network,
+            };
+            if v.get("type").and_then(|t| t.as_str()) == Some("api") && secret_allowed {
                 if let Some(pid) = v.get("id").and_then(|i| i.as_str()) {
                     if let Some(key) = crate::commands::plugins::secret_load(pid) {
                         cmd.env("WTE_PLUGIN_SECRET", key);
@@ -535,7 +689,7 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
             }
             // V9.1 连接器：GitHub 动作需要 git，优先下发宿主内置运行时绝对路径
             // （找不到时适配器回退 PATH 上的 git，并如实报错）。
-            if v.get("connectorKind").is_some() {
+            if v.get("connectorKind").is_some() && permissions.spawn {
                 if let Some(git) = crate::commands::connectors::git_exe() {
                     cmd.env("WTE_GIT", git.display().to_string());
                 }
@@ -823,6 +977,14 @@ struct RuntimeManifest {
     runtime: String,
     #[serde(default)]
     entry: String,
+    #[serde(default)]
+    methods: Vec<String>,
+    #[serde(default)]
+    permissions: crate::commands::plugins::PluginPermissions,
+    #[serde(default)]
+    api_kind: Option<String>,
+    #[serde(default, rename = "type")]
+    plugin_type: String,
 }
 
 fn default_true() -> bool {
@@ -1078,6 +1240,30 @@ fn apply_long_job_pin(p: &mut PooledProcess, method: &str, result: &Option<Value
     }
 }
 
+/// 宿主可实际拦截的能力门：只覆盖经过 RPC 暴露的高危操作，不冒充 OS 级文件/网络沙箱。
+fn check_invocation_permissions(mf: &RuntimeManifest, method: &str) -> Result<(), AppError> {
+    let spawn_method = matches!(
+        method,
+        "runExe" | "runExeAsync" | "pollExe" | "killExe" | "openTool"
+    );
+    let api_call = method == "callApi" && mf.plugin_type == "api";
+    let mcp_call = api_call && mf.api_kind.as_deref() == Some("mcp");
+    let connector_call = api_call && mf.api_kind.as_deref() == Some("connector");
+    if (spawn_method || mcp_call || connector_call || mf.runtime == "exe") && !mf.permissions.spawn {
+        return Err(AppError::new(
+            "PLUGIN_PERMISSION_DENIED",
+            format!("插件 {} 调用 {method} 需要显式声明 permissions.spawn", mf.id),
+        ));
+    }
+    if (api_call && !mcp_call) && !mf.permissions.network {
+        return Err(AppError::new(
+            "PLUGIN_PERMISSION_DENIED",
+            format!("插件 {} 调用外部 API 需要显式声明 permissions.network", mf.id),
+        ));
+    }
+    Ok(())
+}
+
 /// 核心调用：spawn → handshake → 方法调用 → kill。
 ///
 /// `plugin_dir` 是插件目录（含 plugin.json），`app` 用于推送状态/流式事件（测试传 None）。
@@ -1108,6 +1294,14 @@ pub fn call_plugin_method_impl(
             format!("插件 {} 已被禁用", params.plugin_id),
         ));
     }
+    if !mf.methods.iter().any(|m| m == &params.method) {
+        return Err(AppError::new(
+            "PLUGIN_PERMISSION_DENIED",
+            format!("插件 {} 未声明方法 {}", params.plugin_id, params.method),
+        ));
+    }
+    crate::commands::plugins::validate_plugin_permissions(&mf.permissions)?;
+    check_invocation_permissions(&mf, &params.method)?;
     validate_entry_rel(&mf.entry)?;
     let entry = plugin_dir.join(&mf.entry);
     if !entry.is_file() {
@@ -1946,6 +2140,159 @@ mod tests {
         assert_eq!(e.code, "PLUGIN_UNSUPPORTED_RUNTIME");
     }
 
+    #[test]
+    fn deno_runtime_maps_manifest_permissions_to_native_flags() {
+        let dir = std::env::temp_dir().join(format!("wte-deno-perm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.ts"), "// deno test").unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"id":"deno-perm","permissions":{"network":true,"spawn":true,"data":{"write":true}}}"#,
+        )
+        .unwrap();
+        let cmd = spawn_command("deno", &dir.join("index.ts"), &dir).unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+        assert!(args.iter().any(|a| a == "--allow-net"));
+        assert!(args.iter().any(|a| a == "--allow-run"));
+        assert!(!args.iter().any(|a| a.starts_with("--allow-fs-")), "不得混入 Node 参数");
+        let expected_write = format!("--allow-write={}", dir.join("data").display());
+        assert!(args.iter().any(|a| a == &expected_write), "args={args:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn plugin_process_does_not_inherit_host_secrets() {
+        if !node_available() {
+            eprintln!("node 不可用，跳过环境隔离实测");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wte-env-scrub-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.mjs"),
+            "process.stdout.write(process.env.WTE_TEST_HOST_SECRET || '')",
+        )
+        .unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"id":"env-scrub"}"#).unwrap();
+        std::env::set_var("WTE_TEST_HOST_SECRET", "must-not-leak");
+        let output = spawn_command("node", &dir.join("index.mjs"), &dir)
+            .and_then(|mut c| {
+                c.output()
+                    .map_err(|e| AppError::new("PLUGIN_PROCESS_SPAWN", e.to_string()))
+            });
+        std::env::remove_var("WTE_TEST_HOST_SECRET");
+        let output = output.expect("node 子进程应运行");
+        assert!(output.status.success());
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("must-not-leak"),
+            "宿主秘密不得出现在插件环境"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn node_runtime_enforces_data_write_and_spawn_boundaries() {
+        if !node_available() {
+            eprintln!("node 不可用，跳过 Node 权限模型实测");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wte-node-perm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(
+            dir.join("index.mjs"),
+            r#"
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+fs.writeFileSync(new URL('./data/ok.txt', import.meta.url), 'ok');
+try { fs.writeFileSync(new URL('./outside.txt', import.meta.url), 'bad'); } catch (e) { console.log(e.code); }
+const child = spawnSync(process.execPath, ['-e', '']);
+console.log(child.error?.code || 'spawned');
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"id":"node-perm","permissions":{"data":{"write":true}}}"#,
+        )
+        .unwrap();
+        let output = spawn_command("node", &dir.join("index.mjs"), &dir)
+            .and_then(|mut c| {
+                c.output()
+                    .map_err(|e| AppError::new("PLUGIN_PROCESS_SPAWN", e.to_string()))
+            })
+            .expect("Node 权限模型应能启动");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(dir.join("data/ok.txt").is_file(), "data.write 应允许写 data/");
+        assert!(!dir.join("outside.txt").exists(), "data.write 不得扩成任意目录写");
+        assert!(stdout.contains("ERR_ACCESS_DENIED"), "应拦截越权写与子进程：{stdout}");
+        assert!(!stdout.contains("spawned"), "未声明 spawn 不得拉起子进程");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn runtime_rejects_undeclared_method_before_spawn() {
+        let dir = std::env::temp_dir().join(format!("wte-method-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.mjs"), "// 不应被执行").unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string(&json!({
+                "id": "method-gate",
+                "enabled": true,
+                "runtime": "node",
+                "entry": "index.mjs",
+                "methods": ["listModels"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let params = CallPluginParams {
+            plugin_id: "method-gate".into(),
+            method: "runExe".into(),
+            params: Value::Null,
+            id: None,
+            stream_event: None,
+        };
+        let err = call_plugin_method_impl(&params, &dir, None, RpcTimings::default())
+            .expect_err("未声明方法必须在拉进程前拒绝");
+        assert_eq!(err.code, "PLUGIN_PERMISSION_DENIED");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn runtime_requires_spawn_permission_for_runexe() {
+        let dir = std::env::temp_dir().join(format!("wte-spawn-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.mjs"), "// 不应被执行").unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string(&json!({
+                "id": "spawn-gate",
+                "enabled": true,
+                "runtime": "node",
+                "entry": "index.mjs",
+                "methods": ["runExe"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let params = CallPluginParams {
+            plugin_id: "spawn-gate".into(),
+            method: "runExe".into(),
+            params: Value::Null,
+            id: None,
+            stream_event: None,
+        };
+        let err = call_plugin_method_impl(&params, &dir, None, RpcTimings::default())
+            .expect_err("未声明 spawn 的 runExe 必须拒绝");
+        assert_eq!(err.code, "PLUGIN_PERMISSION_DENIED");
+        assert!(err.message.contains("spawn"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     // ---- BusyGuard：同插件串行 ----
     #[test]
     fn busy_guard_serializes_same_plugin() {
@@ -2283,11 +2630,7 @@ rl.on('line', (line) => {{
     }
 
     #[test]
-    fn rpc_method_not_found() {
-        if !node_available() {
-            eprintln!("skip: node 不可用");
-            return;
-        }
+    fn runtime_undeclared_method_denied_before_rpc() {
         let dir = write_fake_plugin("mnotfound");
         let p = CallPluginParams {
             plugin_id: "fake-mnotfound".into(),
@@ -2296,10 +2639,9 @@ rl.on('line', (line) => {{
             id: Some(9004),
             stream_event: None,
         };
-        let r = call(p, &dir).expect("method not found 应正常返回");
-        assert!(!r.ok);
-        assert_eq!(r.id, 9004);
-        assert_eq!(r.error.unwrap().code, "PLUGIN_RPC_METHOD_NOT_FOUND");
+        let err = call(p, &dir).expect_err("未声明方法应由宿主在拉进程前拒绝");
+        assert_eq!(err.code, "PLUGIN_PERMISSION_DENIED");
+        assert!(err.message.contains("noSuchMethod"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

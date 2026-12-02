@@ -126,6 +126,28 @@ fn resolve_root() -> (PathBuf, bool) {
     (PathBuf::new(), false)
 }
 
+/// 视频域是显式可选插件：自动探测到本机源码不等于用户已经启用。
+/// 必须由用户指定目录或完成一键接入（configured），并真实注册官方技能包。
+pub(crate) fn video_plugin_enabled() -> bool {
+    let (root, configured) = resolve_root();
+    configured
+        && looks_like_root(&root)
+        && crate::skills::is_skill_root_registered(&root.join("skills"))
+}
+
+/// 仅插件启用后启动对外交接服务；默认安装不监听 8792~8796。
+pub(crate) fn spawn_video_api_if_enabled() {
+    if !video_plugin_enabled() {
+        return;
+    }
+    tauri::async_runtime::spawn(async {
+        match crate::gateway::video_api::start().await {
+            Ok(info) => println!("[video-api] 可选视频插件接口就绪：{}", info.url),
+            Err(e) => eprintln!("[video-api] 可选视频插件接口启动失败：{e}"),
+        }
+    });
+}
+
 fn node_exe() -> String {
     crate::toolchain::preferred_node()
         .map(|p| p.display().to_string())
@@ -159,7 +181,10 @@ fn node_version() -> (String, String, bool, bool) {
 
 fn port_open() -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], PORT));
-    matches!(TcpStream::connect_timeout(&addr, Duration::from_millis(600)), Ok(_))
+    matches!(
+        TcpStream::connect_timeout(&addr, Duration::from_millis(600)),
+        Ok(_)
+    )
 }
 
 fn mounted_server_id() -> String {
@@ -177,7 +202,9 @@ fn mounted_server_id() -> String {
     };
     for e in entries.flatten() {
         let name = e.path().join("plugin.json");
-        let Ok(text) = std::fs::read_to_string(&name) else { continue };
+        let Ok(text) = std::fs::read_to_string(&name) else {
+            continue;
+        };
         if text.contains("OpenMotion") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(id) = v["id"].as_str() {
@@ -245,8 +272,18 @@ pub(crate) fn find_chrome() -> Option<PathBuf> {
     .flatten()
     {
         let b = PathBuf::from(base);
-        cands.push(b.join("Google").join("Chrome").join("Application").join("chrome.exe"));
-        cands.push(b.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
+        cands.push(
+            b.join("Google")
+                .join("Chrome")
+                .join("Application")
+                .join("chrome.exe"),
+        );
+        cands.push(
+            b.join("Microsoft")
+                .join("Edge")
+                .join("Application")
+                .join("msedge.exe"),
+        );
     }
     for p in &cands {
         if p.is_file() {
@@ -267,7 +304,8 @@ pub(crate) fn find_chrome() -> Option<PathBuf> {
                     let base = e.path();
                     [
                         base.join("chrome-win64").join("chrome.exe"),
-                        base.join("chrome-headless-shell-win64").join("chrome-headless-shell.exe"),
+                        base.join("chrome-headless-shell-win64")
+                            .join("chrome-headless-shell.exe"),
                     ]
                     .into_iter()
                     .find(|p| p.is_file())
@@ -390,6 +428,7 @@ pub fn openmotion_set_root(root: String) -> Result<OpenMotionStatus, AppError> {
             log_line(&format!("[set_root] 技能根注册失败：{e}"));
         }
     }
+    spawn_video_api_if_enabled();
     Ok(build_status())
 }
 
@@ -401,7 +440,10 @@ pub fn openmotion_start() -> Result<OpenMotionStatus, AppError> {
     }
     let (root, _) = resolve_root();
     if !looks_like_root(&root) {
-        return Err(AppError::new("OPENMOTION_ROOT_MISSING", "请先指定 OpenMotion 源码目录"));
+        return Err(AppError::new(
+            "OPENMOTION_ROOT_MISSING",
+            "请先指定 OpenMotion 源码目录",
+        ));
     }
     if !root.join("node_modules").is_dir() {
         return Err(AppError::new(
@@ -421,7 +463,9 @@ pub fn openmotion_start() -> Result<OpenMotionStatus, AppError> {
         .append(true)
         .open(&log_path)
         .map_err(|e| AppError::new("OPENMOTION_LOG_FAILED", format!("打开日志失败：{e}")))?;
-    let err_log = log.try_clone().map_err(|e| AppError::new("OPENMOTION_LOG_FAILED", e.to_string()))?;
+    let err_log = log
+        .try_clone()
+        .map_err(|e| AppError::new("OPENMOTION_LOG_FAILED", e.to_string()))?;
 
     let mut cmd = Command::new(node_exe());
     cmd.arg("--experimental-strip-types")
@@ -502,10 +546,7 @@ pub fn openmotion_mount() -> Result<OpenMotionStatus, AppError> {
         &store,
         "OpenMotion 视频引擎",
         "node",
-        vec![
-            bridge.display().to_string(),
-            MCP_URL.to_string(),
-        ],
+        vec![bridge.display().to_string(), MCP_URL.to_string()],
         Default::default(),
         "开源 agentic 视频工作室（外部引擎）：参考片重制、Motion.md 拆解、HTML 动效工程与 MP4 导出",
     )
@@ -528,7 +569,8 @@ pub fn openmotion_unmount() -> Result<OpenMotionStatus, AppError> {
             let _ = crate::commands::mcp_hub::custom_remove_in(&base, &store, &id);
         }
     }
-    let map = std::path::PathBuf::from(crate::commands::plugins::plugins_dir()).join("openmotion-bridge");
+    let map =
+        std::path::PathBuf::from(crate::commands::plugins::plugins_dir()).join("openmotion-bridge");
     let _ = std::fs::remove_dir_all(map);
     let mut cfg = read_config();
     cfg.server_id.clear();
@@ -565,6 +607,7 @@ pub async fn openmotion_install() -> Result<OpenMotionStatus, AppError> {
         .await
         .map_err(|e| AppError::new("OPENMOTION_INSTALL_PANIC", format!("安装任务异常：{e}")))?;
     res?;
+    spawn_video_api_if_enabled();
     Ok(build_status())
 }
 
@@ -574,7 +617,11 @@ fn log_line(line: &str) {
     };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("openmotion.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         use std::io::Write;
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -599,7 +646,13 @@ fn npm_exe() -> String {
 }
 
 /// 跑一步外部命令，stdout/stderr 全部进日志；失败返回「步骤名 + 尾部输出」。
-fn run_step(step: &str, exe: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<(), String> {
+fn run_step(
+    step: &str,
+    exe: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
     log_line(&format!("[step] {step} @ {}", cwd.display()));
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -628,8 +681,19 @@ fn run_step(step: &str, exe: &str, args: &[&str], cwd: &Path, timeout: Duration)
                     let _ = e.read_to_end(&mut sink);
                 }
                 buf.push_str(&String::from_utf8_lossy(&sink));
-                let tail: String = buf.chars().rev().take(600).collect::<String>().chars().rev().collect();
-                log_line(&format!("[step] {step} exit={} {}", st.code().unwrap_or(-1), tail.replace('\n', " | ")));
+                let tail: String = buf
+                    .chars()
+                    .rev()
+                    .take(600)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                log_line(&format!(
+                    "[step] {step} exit={} {}",
+                    st.code().unwrap_or(-1),
+                    tail.replace('\n', " | ")
+                ));
                 if st.success() {
                     return Ok(());
                 }
@@ -677,7 +741,10 @@ fn install_blocking() -> Result<(), AppError> {
         if target.exists() && std::fs::read_dir(&target).map(|d| d.count()).unwrap_or(0) > 0 {
             return Err(AppError::new(
                 "OPENMOTION_DIR_NOT_EMPTY",
-                format!("目标目录已存在且非空：{}（请指定一个干净目录）", target.display()),
+                format!(
+                    "目标目录已存在且非空：{}（请指定一个干净目录）",
+                    target.display()
+                ),
             ));
         }
         if let Some(p) = target.parent() {
@@ -685,7 +752,10 @@ fn install_blocking() -> Result<(), AppError> {
         }
         let git = crate::evolve::sandbox::git_bin();
         let parent = target.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let name = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "openmotion".into());
+        let name = target
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "openmotion".into());
         let git_s = git.display().to_string();
         // 直连 GitHub 在国内常被重置：按序回退到加速镜像，谁通用谁。
         let urls = [
@@ -695,7 +765,11 @@ fn install_blocking() -> Result<(), AppError> {
         ];
         let mut last_err = String::from("未尝试任何克隆地址");
         for (i, url) in urls.iter().enumerate() {
-            log_line(&format!("[step] git clone 尝试 {}/{} {url}", i + 1, urls.len()));
+            log_line(&format!(
+                "[step] git clone 尝试 {}/{} {url}",
+                i + 1,
+                urls.len()
+            ));
             let _ = std::fs::remove_dir_all(&target);
             match run_step(
                 "git clone",
@@ -747,7 +821,9 @@ fn install_blocking() -> Result<(), AppError> {
             &target,
             Duration::from_secs(1800),
         ) {
-            log_line(&format!("[install] npm ci 未成功（技能接入不受影响，渲染将不可用）：{e}"));
+            log_line(&format!(
+                "[install] npm ci 未成功（技能接入不受影响，渲染将不可用）：{e}"
+            ));
         }
     }
 
@@ -764,7 +840,10 @@ fn install_blocking() -> Result<(), AppError> {
     if !skills_root.is_dir() {
         return Err(AppError::new(
             "OPENMOTION_KIT_MISSING",
-            format!("{} 下没有 skills/ 目录，上游结构可能已变，请更新接入逻辑", target.display()),
+            format!(
+                "{} 下没有 skills/ 目录，上游结构可能已变，请更新接入逻辑",
+                target.display()
+            ),
         ));
     }
     match crate::skills::register_skill_root_sync(&skills_root) {
@@ -779,15 +858,21 @@ fn install_blocking() -> Result<(), AppError> {
     }
 
     // 6) 可选：自托管 4173 服务（需 Postgres+Redis），只在环境已备齐时才拉起，失败不影响技能接入。
-    let has_db = std::env::var("DATABASE_URL").map(|v| !v.trim().is_empty()).unwrap_or(false);
-    let has_redis = std::env::var("REDIS_URL").map(|v| !v.trim().is_empty()).unwrap_or(false);
+    let has_db = std::env::var("DATABASE_URL")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let has_redis = std::env::var("REDIS_URL")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
     if has_db && has_redis && !port_open() {
         match openmotion_start() {
             Ok(_) => match openmotion_mount() {
                 Ok(_) => log_line("[install] 自托管服务已启动并挂载"),
                 Err(e) => log_line(&format!("[install] 启动成功但挂载失败：{e}")),
             },
-            Err(e) => log_line(&format!("[install] 自托管服务未启动（不影响技能接入）：{e}")),
+            Err(e) => log_line(&format!(
+                "[install] 自托管服务未启动（不影响技能接入）：{e}"
+            )),
         }
     } else {
         log_line("[install] 未检测到 DATABASE_URL/REDIS_URL，跳过自托管服务（技能包已可用）");
@@ -837,4 +922,3 @@ mod tests {
         assert!(full.ready);
     }
 }
-

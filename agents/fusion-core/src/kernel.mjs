@@ -432,6 +432,7 @@ export class FusionKernel {
       'tool.unregister': (n) => k.tools.unregister(n),
       'agent.register': (spec) => k.agents.register(spec),
       'agent.spawn': (n, t) => k.agents.spawn(n, t),
+      'agent.spawnMany': (items, o) => k.agents.spawnMany(items, o),
       'agent.list': () => k.agents.list(),
       'session.facts': (s, facts) => k.setFacts(s, facts),
       'skill.match': (q, o) => (k.skills ? k.skills.match(q, o) : []),

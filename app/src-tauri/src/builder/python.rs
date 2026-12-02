@@ -3,14 +3,15 @@
 //! 与 C++ 流水线共用同一套 build 事件（progress / log / done），
 //! 因此前端的状态机、探针、产物面板无需任何改动。
 
+use super::BuildDone;
 use crate::error::AppError;
 use crate::security;
-use super::BuildDone;
+use std::io::Cursor;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 use tokio::time::{Duration, Instant};
 
@@ -48,6 +49,105 @@ fn stage(app: &tauri::AppHandle, build_id: &str, name: &str, msg: &str) {
     );
 }
 
+/// 固定版本保证离线构建可复现；wheel 内的许可证一并保留。
+const OFFLINE_WHEELS: &[(&str, &[u8])] = &[
+    ("pyinstaller", include_bytes!("../../resources/python-offline-wheels/pyinstaller-6.22.3-py3-none-win_amd64.whl")),
+    ("pyinstaller-hooks-contrib", include_bytes!("../../resources/python-offline-wheels/pyinstaller_hooks_contrib-2026.9-py3-none-any.whl")),
+    ("altgraph", include_bytes!("../../resources/python-offline-wheels/altgraph-0.17.5-py2.py3-none-any.whl")),
+    ("packaging", include_bytes!("../../resources/python-offline-wheels/packaging-26.3-py3-none-any.whl")),
+    ("pefile", include_bytes!("../../resources/python-offline-wheels/pefile-2024.8.26-py3-none-any.whl")),
+    ("pywin32-ctypes", include_bytes!("../../resources/python-offline-wheels/pywin32_ctypes-0.2.3-py3-none-any.whl")),
+    ("setuptools", include_bytes!("../../resources/python-offline-wheels/setuptools-84.2.1-py3-none-any.whl")),
+];
+
+static OFFLINE_INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
+fn pyinstaller_target() -> PathBuf {
+    crate::toolchain::manager::app_data_root()
+        .join("toolchains")
+        .join("python-pyinstaller-6.22.3")
+}
+
+/// 给子进程 prepend 私有包目录；保留调用方已有 PYTHONPATH，不修改全局环境。
+fn prepend_pythonpath(cmd: &mut Command, target: &Path) {
+    let mut paths = vec![target.to_path_buf()];
+    if let Some(old) = std::env::var_os("PYTHONPATH") {
+        paths.extend(std::env::split_paths(&old));
+    }
+    match std::env::join_paths(paths) {
+        Ok(value) => cmd.env("PYTHONPATH", value),
+        Err(_) => cmd.env("PYTHONPATH", target.as_os_str()),
+    };
+}
+
+/// 直接释放 wheel（本质是 zip），避免依赖 embeddable Python 通常缺失的 pip。
+fn extract_offline_wheels(target: &Path) -> Result<(), AppError> {
+    let _guard = OFFLINE_INSTALL_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let complete = target.join(".complete");
+    if complete.is_file() {
+        return Ok(());
+    }
+    let fail =
+        |msg: &str, e: String| AppError::new("PYINSTALLER_OFFLINE_FAILED", msg).with_detail(e);
+    let parent = target
+        .parent()
+        .ok_or_else(|| AppError::new("PYINSTALLER_OFFLINE_FAILED", "离线包目录无效"))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| fail("创建 Python 离线工具链目录失败", e.to_string()))?;
+    let tmp = parent.join(format!(".pyinstaller-extract-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<(), AppError> {
+        for (name, bytes) in OFFLINE_WHEELS {
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+                .map_err(|e| fail("内置 wheel 无法读取", format!("{name}: {e}")))?;
+            for i in 0..archive.len() {
+                let mut entry = archive
+                    .by_index(i)
+                    .map_err(|e| fail("读取内置 wheel 条目失败", format!("{name}: {e}")))?;
+                let Some(rel) = entry.enclosed_name() else {
+                    return Err(AppError::new(
+                        "PYINSTALLER_OFFLINE_FAILED",
+                        format!("内置 wheel 含越界路径：{name}"),
+                    ));
+                };
+                let out = tmp.join(rel);
+                if entry.is_dir() {
+                    std::fs::create_dir_all(&out)
+                        .map_err(|e| fail("创建离线包目录失败", e.to_string()))?;
+                    continue;
+                }
+                if let Some(dir) = out.parent() {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|e| fail("创建离线包父目录失败", e.to_string()))?;
+                }
+                let mut file = std::fs::File::create(&out)
+                    .map_err(|e| fail("写入离线包文件失败", e.to_string()))?;
+                std::io::copy(&mut entry, &mut file)
+                    .map_err(|e| fail("解压离线包内容失败", e.to_string()))?;
+            }
+        }
+        if !tmp.join("PyInstaller").join("__init__.py").is_file() {
+            return Err(AppError::new(
+                "PYINSTALLER_OFFLINE_FAILED",
+                "内置离线包不完整：缺少 PyInstaller/__init__.py",
+            ));
+        }
+        std::fs::write(tmp.join(".complete"), b"6.22.3\n")
+            .map_err(|e| fail("写入离线包完成标记失败", e.to_string()))?;
+        if target.exists() {
+            std::fs::remove_dir_all(target).map_err(|e| fail("清理旧离线包失败", e.to_string()))?;
+        }
+        std::fs::rename(&tmp, target)
+            .map_err(|e| fail("挂载离线 PyInstaller 失败", e.to_string()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+    result
+}
+
 /// 探测可用的 Python 解释器：依次尝试 python / python3 / py。
 async fn find_python() -> Option<String> {
     use std::os::windows::process::CommandExt;
@@ -64,11 +164,13 @@ async fn find_python() -> Option<String> {
     None
 }
 
-/// 检查某个 Python 模块是否已安装（`python -m <module> --version`）。
-async fn module_available(python: &str, module: &str) -> bool {
-    use std::os::windows::process::CommandExt;
+/// 检查某个 Python 模块是否已安装；private_path 用于平台私有离线包，不写系统环境。
+async fn module_available(python: &str, module: &str, private_path: Option<&Path>) -> bool {
     let mut cmd = Command::new(python);
     cmd.args(["-m", module, "--version"]);
+    if let Some(path) = private_path {
+        prepend_pythonpath(&mut cmd, path);
+    }
     cmd.as_std_mut().creation_flags(CREATE_NO_WINDOW);
     cmd.output()
         .await
@@ -144,37 +246,30 @@ impl PythonBuilder {
             return Err(AppError::new("BUILD_CANCELED", "构建已取消"));
         }
 
-        // ---- PyInstaller（缺失则自动 pip install） ----
-        if !module_available(&python, "PyInstaller").await {
+        // ---- PyInstaller：缺失时优先使用随包 wheel，全程离线且不污染系统 Python ----
+        let mut offline_target: Option<PathBuf> = None;
+        if !module_available(&python, "PyInstaller", None).await {
             stage(
                 app,
                 build_id,
                 "installing_toolchain",
-                "未找到 PyInstaller，正在自动安装（pip install pyinstaller，首次约 20-40MB）",
+                "未找到 PyInstaller，正在释放平台内置离线包（无需 pip / 网络）",
             );
-            let mut cmd = Command::new(&python);
-            cmd.args(["-m", "pip", "install", "--upgrade", "pyinstaller"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            cmd.as_std_mut().creation_flags(CREATE_NO_WINDOW);
-            let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
-                .await
-                .map_err(|_| {
-                    AppError::new("PYINSTALLER_INSTALL_FAILED", "PyInstaller 安装超时（5 分钟）")
-                })?
-                .map_err(|e| {
-                    AppError::new("PYINSTALLER_INSTALL_FAILED", "无法执行 pip")
-                        .with_detail(e.to_string())
-                })?;
-            if !out.status.success() {
-                let detail = String::from_utf8_lossy(&out.stderr);
+            let target = pyinstaller_target();
+            extract_offline_wheels(&target)?;
+            if !module_available(&python, "PyInstaller", Some(&target)).await {
                 return Err(AppError::new(
-                    "PYINSTALLER_INSTALL_FAILED",
-                    "PyInstaller 自动安装失败，请手动执行：pip install pyinstaller",
-                )
-                .with_detail(detail.chars().take(800).collect::<String>()));
+                    "PYINSTALLER_OFFLINE_FAILED",
+                    "内置 PyInstaller 已释放，但当前 Python 无法加载；请使用 64 位 Python 3.9+ 或平台托管 Python",
+                ));
             }
-            log_line(app, build_id, "stdout", "PyInstaller 安装完成");
+            log_line(
+                app,
+                build_id,
+                "stdout",
+                &format!("PyInstaller 离线包已就绪：{}", target.display()),
+            );
+            offline_target = Some(target);
         }
 
         if cancel.load(Ordering::Relaxed) {
@@ -182,12 +277,18 @@ impl PythonBuilder {
         }
 
         // ---- compiling（PyInstaller 打包） ----
-        stage(app, build_id, "compiling", "PyInstaller 打包中（首次较慢，请耐心等待）");
+        stage(
+            app,
+            build_id,
+            "compiling",
+            "PyInstaller 打包中（首次较慢，请耐心等待）",
+        );
         // 统一命名：与 C++ / WebExe 完全同一条链路——优先 meta.product（需求点名）
         // → meta.title（时间戳剥离）→ 物理目录名（proj_xxx）。避免 Python 产物落成 proj_xxx.exe。
         let project_name = crate::builder::product_name(&root);
-        std::fs::create_dir_all(output_dir)
-            .map_err(|e| AppError::new("COMPILE_FAILED", "创建 dist/ 目录失败").with_detail(e.to_string()))?;
+        std::fs::create_dir_all(output_dir).map_err(|e| {
+            AppError::new("COMPILE_FAILED", "创建 dist/ 目录失败").with_detail(e.to_string())
+        })?;
         let work_dir = root.join(".pybuild");
         let _ = std::fs::create_dir_all(&work_dir);
 
@@ -238,6 +339,9 @@ except Exception:
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(dunce::simplified(&root));
+        if let Some(target) = &offline_target {
+            prepend_pythonpath(&mut cmd, target);
+        }
         cmd.as_std_mut().creation_flags(CREATE_NO_WINDOW);
 
         let mut child = cmd
@@ -301,10 +405,41 @@ except Exception:
                 "COMPILE_FAILED",
                 format!(
                     "PyInstaller 打包失败（退出码 {}）：未生成 {}。请检查 src/main.py 语法与依赖",
-                    exit_code.map(|c| c.to_string()).unwrap_or_else(|| "未知".to_string()),
+                    exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "未知".to_string()),
                     out_exe.display()
                 ),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 不调用 pip、不访问网络，内置 wheel 解开后必须能被真实 Python 导入。
+    #[tokio::test]
+    async fn offline_bundle_imports_without_pip_or_network() {
+        let target =
+            std::env::temp_dir().join(format!("wte-python-offline-test-{}", uuid::Uuid::new_v4()));
+        extract_offline_wheels(&target).expect("释放内置离线 wheel");
+        for rel in [
+            "PyInstaller/__init__.py",
+            "altgraph/__init__.py",
+            "packaging/__init__.py",
+            "pefile.py",
+            "win32ctypes/__init__.py",
+            "_pyinstaller_hooks_contrib/__init__.py",
+            "setuptools/__init__.py",
+        ] {
+            assert!(target.join(rel).is_file(), "离线包缺少 {rel}");
+        }
+        assert!(
+            module_available("python", "PyInstaller", Some(&target)).await,
+            "真实 Python 必须能从私有目录加载 PyInstaller"
+        );
+        std::fs::remove_dir_all(&target).ok();
     }
 }

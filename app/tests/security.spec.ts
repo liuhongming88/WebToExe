@@ -97,31 +97,35 @@ describe("scanPrompt：高危指令识别（七大类）", () => {
   });
 });
 
-describe("pluginRisk：第三方插件风险判定", () => {
+describe("pluginRisk：只依据宿主签名回执判定来源", () => {
   const s = () => useSecurityStore();
 
-  it("官方作者 → ok", () => {
-    expect(s().pluginRisk(plugin({ id: "official-x", author: "webtoexe" })).level).toBe("ok");
+  it("伪造官方作者但没有验签回执 → danger", () => {
+    const v = s().pluginRisk(plugin({ id: "official-x", author: "webtoexe" }));
+    expect(v.level).toBe("danger");
+    expect(v.reasons.some((r) => r.includes("作者"))).toBe(true);
   });
 
-  it("内置插件 id → ok（不依赖作者字段）", () => {
+  it("发布签名通过 → ok（不依赖作者字段）", () => {
+    expect(
+      s().pluginRisk(plugin({ id: "signed-x", author: "任意文本", signatureStatus: "verified" })).level,
+    ).toBe("ok");
+  });
+
+  it("内置插件 id 的旧数据 → ok（不依赖作者字段）", () => {
     expect(s().pluginRisk(plugin({ id: "provider-web-rpa" })).level).toBe("ok");
   });
 
-  it("无作者 → warn（未签名，来源无法核验）", () => {
-    const v = s().pluginRisk(plugin({ id: "anon-x" }));
-    expect(v.level).toBe("warn");
+  it("无签名 → danger（来源无法核验）", () => {
+    const v = s().pluginRisk(plugin({ id: "anon-x", signatureStatus: "unsigned" }));
+    expect(v.level).toBe("danger");
     expect(v.reasons.some((r) => r.includes("未签名"))).toBe(true);
   });
 
-  it("非官方作者 → danger（风险插件）", () => {
-    const v = s().pluginRisk(plugin({ id: "hack-x", author: "some-random-guy" }));
-    expect(v.level).toBe("danger");
-    expect(v.reasons.some((r) => r.includes("非官方来源"))).toBe(true);
-  });
-
-  it("含 runExe 能力 → 风险理由里标注系统级权限", () => {
-    const v = s().pluginRisk(plugin({ id: "exe-x", author: "", methods: ["runExe"] }));
+  it("本地生成且含 runExe → warn 并标注系统级权限", () => {
+    const v = s().pluginRisk(
+      plugin({ id: "exe-x", methods: ["runExe"], signatureStatus: "local" }),
+    );
     expect(v.level).toBe("warn");
     expect(v.reasons.some((r) => r.includes("runExe"))).toBe(true);
   });

@@ -58,7 +58,16 @@ const SYSTEM_ROOTS: &[&str] = &[
 ];
 
 /// 项目内禁删/禁移的骨架路径片段
-const PROTECTED_REL: &[&str] = &[".wte", "src", "resources", "build", "dist", "target", ".git", "node_modules"];
+const PROTECTED_REL: &[&str] = &[
+    ".wte",
+    "src",
+    "resources",
+    "build",
+    "dist",
+    "target",
+    ".git",
+    "node_modules",
+];
 
 /// 删除确认的时效：高危操作只给 60 秒，超时视为拒绝。
 pub const DELETE_APPROVAL_TTL_SECS: u64 = 60;
@@ -128,9 +137,9 @@ fn hits_protected_rel(project_root: &Path, target: &Path) -> bool {
         return false;
     };
     let rel_norm = rel.to_string_lossy().replace('\\', "/").to_lowercase();
-    PROTECTED_REL.iter().any(|p| {
-        rel_norm == *p || rel_norm.starts_with(&format!("{p}/"))
-    })
+    PROTECTED_REL
+        .iter()
+        .any(|p| rel_norm == *p || rel_norm.starts_with(&format!("{p}/")))
 }
 
 /// 拦截判定：返回 Ok(()) 允许；Err 则说明命中红线并给出原因。
@@ -162,7 +171,10 @@ fn guard_path(target: &Path, project_root: &Path, allowed_roots: &[&Path]) -> Re
 fn resolve_roots(project_root: &str) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if !project_root.trim().is_empty() {
-        roots.push(crate::security::validate_project_root(project_root).unwrap_or_else(|_| PathBuf::from(project_root)));
+        roots.push(
+            crate::security::validate_project_root(project_root)
+                .unwrap_or_else(|_| PathBuf::from(project_root)),
+        );
     }
     if let Some(home) = dirs::home_dir() {
         roots.push(home);
@@ -183,7 +195,12 @@ pub fn move_file(src: &str, dst: &str, project_root: &str) -> Result<MoveResult,
     move_file_in(src, dst, &resolve_roots(project_root), project_root)
 }
 
-fn move_file_in(src: &str, dst: &str, roots: &[PathBuf], project_root: &str) -> Result<MoveResult, AppError> {
+fn move_file_in(
+    src: &str,
+    dst: &str,
+    roots: &[PathBuf],
+    project_root: &str,
+) -> Result<MoveResult, AppError> {
     let src = crate::security::normalize_abs(Path::new(src));
     let dst = crate::security::normalize_abs(Path::new(dst));
     let proj = Path::new(project_root.trim());
@@ -192,10 +209,16 @@ fn move_file_in(src: &str, dst: &str, roots: &[PathBuf], project_root: &str) -> 
     guard_path(&src, proj, &root_refs)?;
     guard_path(&dst, proj, &root_refs)?;
     if !src.exists() {
-        return Err(AppError::new("OS_SRC_MISSING", format!("源不存在：{}", src.display())));
+        return Err(AppError::new(
+            "OS_SRC_MISSING",
+            format!("源不存在：{}", src.display()),
+        ));
     }
     if dst.exists() {
-        return Err(AppError::new("OS_DST_EXISTS", format!("目标已存在：{}", dst.display())));
+        return Err(AppError::new(
+            "OS_DST_EXISTS",
+            format!("目标已存在：{}", dst.display()),
+        ));
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -249,7 +272,10 @@ where
     let root_refs: Vec<&Path> = roots.iter().map(|p| p.as_path()).collect();
     guard_path(&target, proj, &root_refs)?;
     if !target.exists() {
-        return Err(AppError::new("OS_TARGET_MISSING", format!("目标不存在：{}", target.display())));
+        return Err(AppError::new(
+            "OS_TARGET_MISSING",
+            format!("目标不存在：{}", target.display()),
+        ));
     }
 
     // 预览：文件数（目录则递归计数，最多 1 万）
@@ -317,7 +343,9 @@ where
 
 fn count_entries(dir: &Path, cap: u64) -> u64 {
     let mut n = 0u64;
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
     for e in rd.flatten() {
         n += 1;
         if n >= cap {
@@ -424,15 +452,21 @@ fn quarantine_copy(target: &Path, proj: &Path) -> Result<String, AppError> {
         })?;
     }
     copy_recursive(target, &dst).map_err(|e| {
-        AppError::new("OS_QUARANTINE_FAILED", "隔离备份失败（删除已中止，原文件未动）")
-            .with_detail(e.to_string())
+        AppError::new(
+            "OS_QUARANTINE_FAILED",
+            "隔离备份失败（删除已中止，原文件未动）",
+        )
+        .with_detail(e.to_string())
     })?;
     // 留痕：记录原始路径，便于人工找回。
     let _ = std::fs::write(
         dir.join(".origin.txt"),
         format!("original={}\ndeletedAt={}\n", target.display(), now_ms),
     );
-    append_audit(proj, &format!("quarantine {} => {}", target.display(), dst.display()));
+    append_audit(
+        proj,
+        &format!("quarantine {} => {}", target.display(), dst.display()),
+    );
     Ok(dst.to_string_lossy().into_owned())
 }
 
@@ -459,18 +493,26 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 /// 允许打开的应用白名单（大小写不敏感，按 exe 名匹配）
 const OPEN_WHITELIST: &[&str] = &[
-    "chrome", "msedge", "firefox", "notepad", "explorer", "calc",
-    "mspaint", "code", "trae", "cursor", "wt", "cmd",
+    "chrome", "msedge", "firefox", "notepad", "explorer", "calc", "mspaint", "code", "trae",
+    "cursor", "wt", "cmd",
 ];
 
 /// `os_open_app({ target, args? })`：启动外部应用。
 /// target 为白名单内的应用名，或指向允许目录内可执行文件的绝对路径。
 /// 沙箱内不解析环境变量、不 shell 展开，直接 Command::spawn。
-pub fn open_app(target: &str, args: Option<Vec<String>>, project_root: &str) -> Result<OpenResult, AppError> {
+pub fn open_app(
+    target: &str,
+    args: Option<Vec<String>>,
+    project_root: &str,
+) -> Result<OpenResult, AppError> {
     open_app_in(target, args, &resolve_roots(project_root))
 }
 
-fn open_app_in(target: &str, args: Option<Vec<String>>, roots: &[PathBuf]) -> Result<OpenResult, AppError> {
+fn open_app_in(
+    target: &str,
+    args: Option<Vec<String>>,
+    roots: &[PathBuf],
+) -> Result<OpenResult, AppError> {
     let target = target.trim();
     if target.is_empty() {
         return Err(AppError::new("OS_TARGET_EMPTY", "应用名不能为空"));
@@ -690,7 +732,12 @@ mod tests {
         let target = home.join("docs/note.txt");
         let roots = vec![proj.clone(), home.clone()];
         assert!(
-            guard_path(&target, &proj, &roots.iter().map(|p| p.as_path()).collect::<Vec<_>>()).is_ok(),
+            guard_path(
+                &target,
+                &proj,
+                &roots.iter().map(|p| p.as_path()).collect::<Vec<_>>()
+            )
+            .is_ok(),
             "用户目录内文件应放行"
         );
     }
@@ -704,7 +751,13 @@ mod tests {
         let src = home.join("docs/old.txt");
         std::fs::write(&src, b"hello").unwrap();
         let dst = home.join("docs/new.txt");
-        let r = move_file_in(&src.to_string_lossy(), &dst.to_string_lossy(), &roots, &proj.to_string_lossy()).unwrap();
+        let r = move_file_in(
+            &src.to_string_lossy(),
+            &dst.to_string_lossy(),
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap();
         assert!(r.ok);
         assert!(dst.exists() && !src.exists(), "文件应移动");
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "hello");
@@ -738,13 +791,27 @@ mod tests {
         std::fs::write(&victim, b"x").unwrap();
 
         // 未确认 → 只预览不删
-        let preview = delete_entry_in(&victim.to_string_lossy(), false, false, &roots, &proj.to_string_lossy()).unwrap();
+        let preview = delete_entry_in(
+            &victim.to_string_lossy(),
+            false,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap();
         assert!(!preview.deleted);
         assert_eq!(preview.preview, Some(1));
         assert!(victim.exists(), "未确认不得删除");
 
         // 确认 → 删除
-        let done = delete_entry_in(&victim.to_string_lossy(), true, false, &roots, &proj.to_string_lossy()).unwrap();
+        let done = delete_entry_in(
+            &victim.to_string_lossy(),
+            true,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap();
         assert!(done.deleted);
         assert!(!victim.exists(), "确认后应删除");
         let _ = std::fs::remove_dir_all(&root);
@@ -758,9 +825,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"y").unwrap();
 
-        let err = delete_entry_in(&dir.to_string_lossy(), true, false, &roots, &proj.to_string_lossy()).unwrap_err();
+        let err = delete_entry_in(
+            &dir.to_string_lossy(),
+            true,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "OS_DIR_NEEDS_RECURSIVE");
-        let ok = delete_entry_in(&dir.to_string_lossy(), true, true, &roots, &proj.to_string_lossy()).unwrap();
+        let ok = delete_entry_in(
+            &dir.to_string_lossy(),
+            true,
+            true,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap();
         assert!(ok.deleted && !dir.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -769,7 +850,14 @@ mod tests {
     fn delete_rejects_system_target() {
         let (root, proj, home) = temp_tree();
         let roots = roots_of(&root, &proj, &home);
-        let err = delete_entry_in(r"C:\Windows\System32\a.dll", true, false, &roots, &proj.to_string_lossy()).unwrap_err();
+        let err = delete_entry_in(
+            r"C:\Windows\System32\a.dll",
+            true,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "OS_FORBIDDEN_ROOT");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -781,7 +869,14 @@ mod tests {
         let roots = roots_of(&root, &proj, &home);
         let victim = home.join("docs/payload.bin");
         std::fs::write(&victim, b"precious").unwrap();
-        let done = delete_entry_in(&victim.to_string_lossy(), true, false, &roots, &proj.to_string_lossy()).unwrap();
+        let done = delete_entry_in(
+            &victim.to_string_lossy(),
+            true,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap();
         assert!(done.deleted);
         assert!(!victim.exists(), "确认后应物理删除");
         let q = done.quarantine.expect("应返回隔离落点");
@@ -797,7 +892,14 @@ mod tests {
         let roots = roots_of(&root, &proj, &home);
         let report = home.join("docs/REPORT.md");
         std::fs::write(&report, b"# report").unwrap();
-        let err = delete_entry_in(&report.to_string_lossy(), true, false, &roots, &proj.to_string_lossy()).unwrap_err();
+        let err = delete_entry_in(
+            &report.to_string_lossy(),
+            true,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "OS_PROTECTED_ARTIFACT");
         assert!(report.exists(), "产物类文件必须原样保留");
         let _ = std::fs::remove_dir_all(&root);

@@ -3,7 +3,7 @@
 > 代码基线：`8.5.0`（V9.0 巡航引擎已提交）
 > 核对时间：2026-11-22 · 核对方式：直接阅读源码 + `cargo check --lib` + `npm run build`
 >
-> 一句话定位：把分散的「免费池 / Token 福利 / 健康度」重构成一个**自动找池、自动领取、自动冷却切换**的统一引擎，让平台的 OpenAI 兼容网关尽可能不因 402/429 断供。
+> 一句话定位：把分散的「免费池 / 官方活动 / 健康度」整合为一个**雷达发现、真实核实、用户接入、冷却切换**的统一引擎。活动页面回传的额度信息不等于网关可用余额，只有真实 BaseURL/Key 接入后才参与调度。
 
 ---
 
@@ -12,9 +12,9 @@
 | # | 机制 | 目标 | 核心实现 |
 |---|---|---|---|
 | 1 | 全网雷达扫描 | 定时搜 GitHub/Gitee 的免费 API 仓库，解析 README 的 BaseURL/Key，探活后入池 | `gateway/cruise.rs::run_radar_scan`、`spawn_cruise` |
-| 2 | 自动领取福利 | 在网页 AI Webview 里静默点击「领取」，回传额度，暴露 BaseURL/Key 时自动合成 API 配置 | `commands/cruise.rs::cruise_claim` / `cruise_claim_report`、`gateway/cruise.rs::import_claimed_pool` |
+| 2 | 网页领取回传 | 网页操作后回传额度信息；仅在暴露真实 BaseURL/Key 时合成 API 配置，普通回传不计为可用余额 | `commands/cruise.rs::cruise_claim` / `cruise_claim_report`、`gateway/cruise.rs::import_claimed_pool` |
 | 3 | 防 402/429 巡航调度 | 失败分类 → 节点冷却 → 自动切换下一个健康节点，不把底层错误抛给用户 | `gateway/cruise.rs::classify`、`gateway/health.rs`、`gateway/upstream.rs::stream_auto` |
-| 4 | 极客白嫖控制台 | 实时展示今日新池 / 已领额度 / 健康节点 / 事件流 | `components/hub/CruiseConsole.vue`、`stores/cruise.ts`、`ExtensionHub.vue` |
+| 4 | 算力巡航面板 | 实时展示今日新池 / 页面回传额度信息 / 健康节点 / 事件流，并明确余额边界 | `components/hub/CruiseConsole.vue`、`stores/cruise.ts`、`ExtensionHub.vue` |
 
 ---
 
@@ -29,7 +29,7 @@
 | `app/src-tauri/src/gateway/catalog.rs` | 模型池：内置 seed + 用户渠道 + 巡航发现池（`priority=6` 兜底） |
 | `app/src-tauri/src/lib.rs` | 注册 6 个巡航命令；网关启动后调用 `gateway::cruise::spawn_cruise()` |
 | `app/src/stores/cruise.ts` | 前端状态：5s 轮询、扫描、探活、自动领取 |
-| `app/src/components/hub/CruiseConsole.vue` | 极客控制台：指标卡、事件流、冷却节点、自动领取 |
+| `app/src/components/hub/CruiseConsole.vue` | 算力巡航：指标卡、事件流、冷却节点、网页领取回传及余额边界提示 |
 | `app/src/api/invoke.ts` | `cruiseStatus` / `cruiseScanNow` / `cruiseProbe` / `cruiseEvents` / `cruiseClaim` DTO |
 
 ---

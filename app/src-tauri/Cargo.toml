@@ -63,6 +63,8 @@ pelite = { version = "0.10", features = ["std"] }
 md-5 = "0.10"
 # 应用图标资产流水线：PNG 读入/缩放/PNG 编码（ICO 容器手写，只用 png 解码器 + resize）
 image = { version = "0.25", default-features = false, features = ["png"] }
+# P0 内嵌终端：跨平台 PTY（ConPTY / Unix PTY），工作目录由项目根安全校验锁定
+portable-pty = "0.9"
 
 # 模块四 · 深度 GUI 探针：EnumWindows / PrintWindow / GetDIBits 抓像素判定白屏黑屏
 # 插件沙盒看门狗（请求：超时 30s / 内存 200MB → kill + PLUGIN_RESOURCE_EXCEEDED）

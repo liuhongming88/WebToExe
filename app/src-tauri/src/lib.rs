@@ -105,7 +105,7 @@ fn boot_trace(event: &str) {
 /// 由定时线程强制 show，避免窗口永远不出现。
 pub fn reveal_main_window(app: &tauri::AppHandle, from: &str) {
     // 首次显示才记 boot_trace；但**不能**在已显示过后提前 return ——
-    // 窗口关到托盘隐藏后，托盘菜单「常用设置 / 极客白嫖控制台」必须能把它重新叫出来。
+    // 窗口关到托盘隐藏后，托盘菜单「常用设置 / 算力巡航」必须能把它重新叫出来。
     if !MAIN_WINDOW_SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
         boot_trace(&format!("window-show (trigger={from})"));
     }
@@ -370,6 +370,7 @@ pub fn run() {
             build_output: builder::yield_io::BuildOutputStore::new(),
         })
         .manage(commands::orchestrator::OrchestratorState::new())
+        .manage(commands::terminal::TerminalState::default())
         .invoke_handler(tauri::generate_handler![
             commands::project::pick_project_dir,
             commands::project::create_auto_project,
@@ -399,8 +400,24 @@ pub fn run() {
             commands::file_ops::create_project_dir,
             commands::file_ops::delete_project_path,
             commands::file_ops::rename_project_path,
+            // Git 集成：状态 / 差异 / 暂存 / 提交 / 分支 / 日志（复用工具链托管 Git）
+            commands::git::git_status,
+            commands::git::git_init,
+            commands::git::git_diff,
+            commands::git::git_show_file,
+            commands::git::git_stage,
+            commands::git::git_unstage,
+            commands::git::git_commit,
+            commands::git::git_branches,
+            commands::git::git_log,
+            // P0 内嵌系统终端：打开 / 输入 / 调整尺寸 / 关闭真实 PTY
+            commands::terminal::terminal_open,
+            commands::terminal::terminal_write,
+            commands::terminal::terminal_resize,
+            commands::terminal::terminal_close,
             commands::project::grep_project,
             commands::project::analyze_project,
+            commands::code_index::search_project_code,
             commands::project::audit_project_stats,
             commands::project::read_project_files,
             // 写盘并发保护（revision / CAS）：查当前写入版本号与最近台账
@@ -599,6 +616,9 @@ pub fn run() {
             reports::save_report_config,
             commands::patch::apply_search_replace,
             commands::patch::rollback_self_patch,
+            // 逐 hunk Diff 审阅：只读分块 + 按决定原子写回
+            commands::patch::compute_diff_hunks,
+            commands::patch::apply_diff_hunks,
             commands::orchestrator::orchestrator_start,
             commands::orchestrator::orchestrator_cancel,
             commands::orchestrator::resolve_ask_user,
@@ -776,10 +796,8 @@ pub fn run() {
             hindsight::hs_invalidate,
             hindsight::hs_pending_models,
             hindsight::hs_approve_model,
-            // V8.0 用户增长：Token 福利聚合（本地 JSON 落盘 + 福利源抓取 + 自动核实）
+            // Token 福利活动：官方活动缓存 + 真实 HTTP 核实 + 雷达扫描
             commands::welfare::welfare_load,
-            commands::welfare::welfare_save,
-            commands::welfare::welfare_claim,
             commands::welfare::welfare_sync,
             commands::welfare::welfare_verify,
             commands::welfare::welfare_radar,
@@ -918,14 +936,10 @@ pub fn run() {
                 gateway::market::spawn_poller();
                 // V9.0 免费算力巡航引擎：后台拉起 6h 全网雷达 + 3min 冷却节点复探
                 gateway::cruise::spawn_cruise();
-                // 视频生成终端对外接口（8792~8796，token 落盘）：给文影工坊这类外部客户端用
-                spawn_boot_task(async move {
-                    match gateway::video_api::start().await {
-                        Ok(info) => println!("[video-api] 就绪：{}", info.url),
-                        Err(e) => eprintln!("[video-api] 启动失败：{e}"),
-                    }
-                });
             }
+            // 视频域默认关闭；只有用户显式接入 OpenMotion 后才启动交接服务。
+            // 与 WTE_GATEWAY 解耦：关闭模型网关不应误伤已启用的本地视频插件。
+            commands::openmotion::spawn_video_api_if_enabled();
 
             // 联邦自愈下行（P3）：启动后异步拉取 reports-index.json → minisign 验签 →
             // 白名单热重载（adapters_override.json / providers.json）。验签不过或网络失败
@@ -1008,9 +1022,9 @@ pub fn run() {
             });
 
             // 左键已负责「显示主窗口」（见 on_tray_icon_event），右键菜单不再重复放该项。
-            // V9.0 快速入口：常用设置 / 极客白嫖控制台 / 圆桌日志 / 退出。
+            // V9.0 快速入口：常用设置 / 算力巡航 / 圆桌日志 / 退出。
             let settings_item = MenuItem::with_id(app, "tray_settings", "常用设置", true, None::<&str>)?;
-            let cruise_item = MenuItem::with_id(app, "tray_cruise", "极客白嫖控制台", true, None::<&str>)?;
+            let cruise_item = MenuItem::with_id(app, "tray_cruise", "算力巡航", true, None::<&str>)?;
             let roundtable_item = MenuItem::with_id(app, "tray_roundtable", "圆桌日志", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "退出 WebToExeLhm", true, None::<&str>)?;
             let tray_menu = Menu::with_items(
@@ -1029,7 +1043,7 @@ pub fn run() {
                         let _ = app.emit("tray://open-settings", ());
                     }
                     "tray_cruise" => {
-                        // 极客白嫖控制台（并入「算力调度」页，旧 id cruise 由前端别名直达）。
+                        // 算力巡航（并入「算力调度」页，旧 id cruise 由前端别名直达）。
                         reveal_main_window(app, "tray-cruise");
                         let _ = app.emit("tray://open-hub", "cruise");
                     }
@@ -1230,6 +1244,9 @@ pub fn run() {
     // 事件循环已结束（托盘「退出」→ app.exit）：先中止启动期后台任务，
     // 让网关 / 视频接口释放端口，再做插件进程池清理，避免退出瞬间仍有任务在写盘。
     // 清理放在 expect 之前，保证启动失败时也不留孤儿进程。
+    if let Some(handle) = app_handle() {
+        commands::terminal::shutdown_terminal_sessions(&handle);
+    }
     shutdown_boot_tasks();
 
     // V6.3 插件进程池清理：应用退出前 kill 全部常驻插件进程，避免孤儿进程残留。

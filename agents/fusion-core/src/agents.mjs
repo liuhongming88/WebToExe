@@ -15,13 +15,15 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-  normalizePermissions, permissionsFromTools, resolvePermission, describePermissions,
+  normalizePermissions, permissionsFromTools, resolvePermission, describePermissions, actionOfTool,
 } from './agent_permissions.mjs';
 
 /** 记录调用链上的子代理深度；嵌套 spawn 时才拿得到真实层级 */
 const spawnCtx = new AsyncLocalStorage();
 
 const MODES = new Set(['primary', 'subagent']);
+// 并行入口只接受明确的只读工具；tools 缺省会继承全部工具，不能视为只读。
+const PARALLEL_READ_ACTIONS = new Set(['read', 'grep', 'glob', 'webfetch', 'websearch', 'skill']);
 
 export class AgentRegistry {
   #types = new Map();   // 类型定义 name -> spec
@@ -135,6 +137,46 @@ export class AgentRegistry {
       const t = setTimeout(() => this.#live.delete(id), 5 * 60 * 1000);
       t.unref?.();
     }
+  }
+
+  /**
+   * 批量启动子代理：有界并行、按输入顺序聚合，单项失败不取消兄弟任务。
+   * @param {{name:string, task:string}[]} items
+   * @param {object} opts { concurrency, depth, parentId }
+   */
+  async spawnMany(items, { concurrency = 4, depth = null, parentId = null } = {}) {
+    if (!Array.isArray(items)) throw new Error('agent.spawnMany 的 items 必须是数组');
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new Error('agent.spawnMany 的 concurrency 必须是正整数');
+    }
+    const jobs = items.map((item, index) => {
+      if (!item || typeof item.name !== 'string' || typeof item.task !== 'string') {
+        throw new Error(`agent.spawnMany[${index}] 必须包含字符串 name/task`);
+      }
+      const type = this.#types.get(item.name);
+      if (!type) throw new Error(`未注册的子代理类型: ${item.name}`);
+      if (!Array.isArray(type.tools) || !type.tools.every(tool => PARALLEL_READ_ACTIONS.has(actionOfTool(tool)))) {
+        throw new Error(`并行子代理只允许显式只读工具清单；${item.name} 含写入/执行能力，请改用 spawn 串行执行`);
+      }
+      return { name: item.name, task: item.task };
+    });
+    if (jobs.length === 0) return [];
+
+    const results = new Array(jobs.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length) {
+        const index = next++;
+        try {
+          results[index] = await this.spawn(jobs[index].name, jobs[index].task, { depth, parentId });
+        } catch (err) {
+          // spawn 执行前也可能因深度等护栏拒绝；错误同样只归属于当前项。
+          results[index] = { id: null, ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+    return results;
   }
 }
 

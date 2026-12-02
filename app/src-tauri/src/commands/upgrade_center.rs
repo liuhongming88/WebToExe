@@ -98,26 +98,74 @@ fn infer_domain(text: &str) -> &'static str {
     let t = text.to_lowercase();
     let has = |ws: &[&str]| ws.iter().any(|w| t.contains(w));
     if has(&[
-        "人脸", "图像", "识别", "摄像头", "视觉", "opencv", "车牌", "ocr", "文字识别",
+        "人脸",
+        "图像",
+        "识别",
+        "摄像头",
+        "视觉",
+        "opencv",
+        "车牌",
+        "ocr",
+        "文字识别",
     ]) {
         "vision"
     } else if has(&[
-        "爬虫", "抓取", "网络", "请求", "下载", "http", "api", "接口", "网页抓取",
+        "爬虫",
+        "抓取",
+        "网络",
+        "请求",
+        "下载",
+        "http",
+        "api",
+        "接口",
+        "网页抓取",
     ]) {
         "network"
-    } else if has(&["音乐", "音频", "声音", "语音", "播放器", "录音", "音效", "midi"]) {
+    } else if has(&[
+        "音乐",
+        "音频",
+        "声音",
+        "语音",
+        "播放器",
+        "录音",
+        "音效",
+        "midi",
+    ]) {
         "audio"
     } else if has(&[
-        "游戏", "打地鼠", "贪吃蛇", "五子棋", "扫雷", "井字棋", "俄罗斯方块", "飞机大战",
+        "游戏",
+        "打地鼠",
+        "贪吃蛇",
+        "五子棋",
+        "扫雷",
+        "井字棋",
+        "俄罗斯方块",
+        "飞机大战",
         "2048",
     ]) {
         "game"
     } else if has(&[
-        "数据", "大屏", "看板", "dashboard", "驾驶舱", "可视化", "报表", "图表", "统计",
+        "数据",
+        "大屏",
+        "看板",
+        "dashboard",
+        "驾驶舱",
+        "可视化",
+        "报表",
+        "图表",
+        "统计",
     ]) {
         "data"
     } else if has(&[
-        "计算器", "工具", "记事本", "转换器", "二维码", "生成器", "编辑器", "闹钟", "倒计时",
+        "计算器",
+        "工具",
+        "记事本",
+        "转换器",
+        "二维码",
+        "生成器",
+        "编辑器",
+        "闹钟",
+        "倒计时",
     ]) {
         "tool"
     } else {
@@ -143,12 +191,7 @@ fn iso8601_to_unix_ms(raw: &str) -> Option<u64> {
     let hour: u32 = s.get(11..13)?.parse().ok()?;
     let min: u32 = s.get(14..16)?.parse().ok()?;
     let sec: u32 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&mon)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || min > 59
-        || sec > 60
-    {
+    if !(1..=12).contains(&mon) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
         return None;
     }
     let days = days_from_civil(year, mon, day);
@@ -313,7 +356,11 @@ fn installed_plugins_with_source() -> Vec<LocalPlugin> {
         let mut builtin = false;
         if let Ok(c_raw) = std::fs::read_to_string(dir.join(".contract.json")) {
             if let Ok(c) = serde_json::from_str::<serde_json::Value>(&c_raw) {
-                repo = c.get("repo").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                repo = c
+                    .get("repo")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 installed_at = c.get("installedAt").and_then(|x| x.as_u64()).unwrap_or(0);
                 builtin = c.get("builtin").and_then(|x| x.as_bool()).unwrap_or(false);
             }
@@ -429,7 +476,11 @@ async fn check_plugin_updates(filter: &[String]) -> Vec<UpgradeCandidate> {
         out.push(UpgradeCandidate {
             kind: "plugin".to_string(),
             id: p.id.clone(),
-            name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
+            name: if p.name.is_empty() {
+                p.id.clone()
+            } else {
+                p.name.clone()
+            },
             current_version: p.version.clone(),
             latest_version: sha.chars().take(7).collect(),
             source: "github".to_string(),
@@ -502,12 +553,19 @@ pub async fn upgrade_installed(kind: String, id: String) -> Result<UpgradeOutcom
 
 /// 技能升级：先把旧目录整体备份到技能目录外，再重装；失败自动还原。
 async fn upgrade_skill(id: &str) -> Result<UpgradeOutcome, AppError> {
-    if id.is_empty() || !id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    {
         return Err(AppError::new("SKILL_INVALID", "非法的技能名"));
     }
     let dir = crate::skills::skills_dir().join(id);
     if !dir.is_dir() {
-        return Err(AppError::new("SKILL_NOT_FOUND", format!("技能 {id} 不存在")));
+        return Err(AppError::new(
+            "SKILL_NOT_FOUND",
+            format!("技能 {id} 不存在"),
+        ));
     }
     let src_raw = std::fs::read_to_string(dir.join(".source.json"))
         .map_err(|_| AppError::new("UPGRADE_NO_SOURCE", "该技能没有上游来源，无法升级"))?;
@@ -548,11 +606,9 @@ async fn upgrade_skill(id: &str) -> Result<UpgradeOutcome, AppError> {
 
 /// 插件升级：复用原 id + enabled，重新拉取仓库并原子替换（内部失败自动回滚）。
 async fn upgrade_plugin(id: &str) -> Result<UpgradeOutcome, AppError> {
-    let dir = crate::commands::plugins::find_plugin_dir(
-        &crate::commands::plugins::plugins_dir(),
-        id,
-    )
-    .ok_or_else(|| AppError::new("PLUGIN_NOT_FOUND", format!("插件 {id} 不存在")))?;
+    let dir =
+        crate::commands::plugins::find_plugin_dir(&crate::commands::plugins::plugins_dir(), id)
+            .ok_or_else(|| AppError::new("PLUGIN_NOT_FOUND", format!("插件 {id} 不存在")))?;
 
     let raw = std::fs::read_to_string(dir.join("plugin.json"))
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
@@ -566,7 +622,11 @@ async fn upgrade_plugin(id: &str) -> Result<UpgradeOutcome, AppError> {
             std::fs::read_to_string(dir.join(".contract.json"))
                 .ok()
                 .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-                .and_then(|c| c.get("repo").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .and_then(|c| {
+                    c.get("repo")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                })
         })
         .unwrap_or_default();
     if parse_repo(&repo).is_none() {

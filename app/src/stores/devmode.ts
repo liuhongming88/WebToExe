@@ -2097,7 +2097,7 @@ export const useDevmodeStore = defineStore("devmode", {
           targetCtx =
             target.kind === "file"
               ? await buildLocalFileContext(target.path)
-              : await buildLocalProjectContext(analysisRoot);
+              : await buildLocalProjectContext(analysisRoot, body);
           if (targetCtx) {
             this.log(
               "sys",
@@ -2857,7 +2857,7 @@ export const useDevmodeStore = defineStore("devmode", {
           }
           localCtx = analysisTarget?.kind === "file"
             ? await buildLocalFileContext(analysisTarget.path)
-            : await buildLocalProjectContext(analysisRoot);
+            : await buildLocalProjectContext(analysisRoot, req);
           if (localCtx) {
             this.log(
               "sys",

@@ -374,7 +374,10 @@ pub async fn desktop_find(app: Option<String>, name: String) -> Result<FindResul
     let matches: Vec<UiNode> = snap
         .tree
         .into_iter()
-        .filter(|n| n.name.to_lowercase().contains(&needle) || n.automation_id.to_lowercase().contains(&needle))
+        .filter(|n| {
+            n.name.to_lowercase().contains(&needle)
+                || n.automation_id.to_lowercase().contains(&needle)
+        })
         .collect();
     Ok(FindResult {
         snapshot_id: snap.snapshot_id,
@@ -398,13 +401,24 @@ pub async fn desktop_click_ref(
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
     let (waited, changed) = spawn_uia(move || {
-        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, "invoke", None, wait)
+        crate::commands::ui_tree_win::act_ref(
+            &t.name,
+            &t.automation_id,
+            t.name_ord,
+            t.hwnd,
+            "invoke",
+            None,
+            wait,
+        )
     })
     .await?;
     #[cfg(not(windows))]
     let (waited, changed) = {
         let _ = (&t.name, t.hwnd, wait);
-        return Err(AppError::new("UIA_UNSUPPORTED", "按 ref 操作仅支持 Windows"));
+        return Err(AppError::new(
+            "UIA_UNSUPPORTED",
+            "按 ref 操作仅支持 Windows",
+        ));
     };
     Ok(ActResult {
         ok: true,
@@ -424,20 +438,36 @@ pub async fn desktop_type_ref(
     wait_ms: Option<u64>,
 ) -> Result<ActResult, AppError> {
     let t = resolve_ref(&reference)?;
-    let desc = format!("向元素「{}」（{}）输入 {} 字符", t.name, t.role, text.chars().count());
+    let desc = format!(
+        "向元素「{}」（{}）输入 {} 字符",
+        t.name,
+        t.role,
+        text.chars().count()
+    );
     if !await_approval(&app, "desktop_type_ref", &desc).await? {
         return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未输入"));
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
     let (waited, changed) = spawn_uia(move || {
-        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, "value", Some(&text), wait)
+        crate::commands::ui_tree_win::act_ref(
+            &t.name,
+            &t.automation_id,
+            t.name_ord,
+            t.hwnd,
+            "value",
+            Some(&text),
+            wait,
+        )
     })
     .await?;
     #[cfg(not(windows))]
     let (waited, changed) = {
         let _ = (&t.name, t.hwnd, text, wait);
-        return Err(AppError::new("UIA_UNSUPPORTED", "按 ref 操作仅支持 Windows"));
+        return Err(AppError::new(
+            "UIA_UNSUPPORTED",
+            "按 ref 操作仅支持 Windows",
+        ));
     };
     Ok(ActResult {
         ok: true,
@@ -472,13 +502,24 @@ pub async fn desktop_act_ref(
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
     let (waited, changed) = spawn_uia(move || {
-        crate::commands::ui_tree_win::act_ref(&t.name, &t.automation_id, t.name_ord, t.hwnd, act, None, wait)
+        crate::commands::ui_tree_win::act_ref(
+            &t.name,
+            &t.automation_id,
+            t.name_ord,
+            t.hwnd,
+            act,
+            None,
+            wait,
+        )
     })
     .await?;
     #[cfg(not(windows))]
     let (waited, changed) = {
         let _ = (&t.name, t.hwnd, wait);
-        return Err(AppError::new("UIA_UNSUPPORTED", "按 ref 操作仅支持 Windows"));
+        return Err(AppError::new(
+            "UIA_UNSUPPORTED",
+            "按 ref 操作仅支持 Windows",
+        ));
     };
     Ok(ActResult {
         ok: true,
@@ -549,7 +590,10 @@ mod tests {
             actions: vec!["Invoke".to_string()],
         };
         // 本用例是注册表唯一使用者；清场防其它用例残留干扰断言。
-        ref_store().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        ref_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         for i in 0..REF_STORE_MAX {
             let sid = format!("lru{i:04}");
             register_snapshot(&sid, 1, &[node(&sid)]);
@@ -559,7 +603,10 @@ mod tests {
         assert!(resolve_ref(&old_ref).is_ok(), "淘汰前最旧 ref 应仍在");
         let sid = "lru-extra".to_string();
         register_snapshot(&sid, 1, &[node(&sid)]);
-        assert!(resolve_ref(&old_ref).is_ok(), "刚被使用的 ref 不得被 LRU 淘汰");
+        assert!(
+            resolve_ref(&old_ref).is_ok(),
+            "刚被使用的 ref 不得被 LRU 淘汰"
+        );
         assert!(resolve_ref(&second_ref).is_err(), "最久未使用者应被淘汰");
     }
 
@@ -591,7 +638,8 @@ mod tests {
     /// V9.4 ② 多窗口候选列表：带 windowId 与标题，最多 8 条。
     #[test]
     fn format_ambiguous_lists_candidates_capped() {
-        let cands: Vec<(u64, String)> = (1..=12).map(|i| (i * 0x1000, format!("窗口{i}"))).collect();
+        let cands: Vec<(u64, String)> =
+            (1..=12).map(|i| (i * 0x1000, format!("窗口{i}"))).collect();
         let s = format_ambiguous(&cands);
         assert!(s.contains("windowId=4096"));
         assert!(s.contains("0x1000"));
@@ -622,12 +670,16 @@ mod tests {
     #[test]
     #[ignore]
     fn g01_snapshot_real() {
-        let snap = crate::commands::ui_tree_win::snapshot("", false, None, None).expect("UIA 快照应成功");
+        let snap =
+            crate::commands::ui_tree_win::snapshot("", false, None, None).expect("UIA 快照应成功");
         if snap.ref_count == 0 {
             eprintln!("skip: 当前桌面无可交互控件（可能无头/CI 环境），G01 真机验收跳过");
             return;
         }
-        assert!(snap.ref_count > 0, "桌面 UIA 快照应至少定位到 1 个可交互控件");
+        assert!(
+            snap.ref_count > 0,
+            "桌面 UIA 快照应至少定位到 1 个可交互控件"
+        );
         // 至少有一个节点的 ref 形如 @<id>:e<n>（ref 链路完整）
         assert!(snap.tree.iter().any(|n| n.reference.starts_with('@')));
         eprintln!(

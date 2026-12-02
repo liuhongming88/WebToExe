@@ -1,29 +1,28 @@
 # 任务卡：插件权限模型执行点落地
-> 归属：**待主脑编排**（不在后端 4 任务内，建议单列）。
-> 产出方：后端线（本轮），仅交付设计，不实施。
+
+> 状态：**P1 已实施**，本文记录实际交付口径；权威类型与边界见 `plugin-contract.md`。
+
 ## 背景
-契约 §2.1 声明了 `PluginPermissions`，但宿主加载不强制校验——形同虚设。两条硬伤：
-1. 网关/Provider 宿主**不读 `permissions`**：exe 形态（Rust host）受约束，DSH 形态（DSH 进程内 import）裸奔。
-2. `permissions.listen` 未定义：`network` 只管出站，一句 `listen: true` 能把网关开到 `0.0.0.0`。
-## 交付物
-1. **契约补字段** §2.1/§2.2/§2.3：
-`listen?: { host?: string; port?: number | [number, number] }`
-- `host` 默认 loopback，禁 `0.0.0.0` / `::` 除非显式声明 + 用户确认
-- `port` 禁 0，<1024 需确认
-- 缺省 = **拒绝监听**
-- Rust 镜像：`ListenSpec { host: Option<String>, port: Option<PortSpec> }`，`PortSpec = Single(u16) | Range(u16, u16)`
-2. **网关作为 provider 宿主的 3 个校验插入点**：
-- manifest 加载校验：非法声明降级为拒绝
-- 网关启动绑定：按 `listen` 决定监听地址，未声明只绑 loopback
-- 运行时越权拦截：network / fs / spawn 未声明即默认拒绝
-3. **`PLUGIN_PERMISSION_DENIED` 触发条件**：
-- 插件声明但宿主拒绝（如 `host` 非 loopback 未授权）
-- 执行未在白名单内的操作
-## 验收
-- 契约 TS + Rust 镜像 + 校验 + 错误码同步
-- 单测：非法 `listen` 降级、越权回 `PLUGIN_PERMISSION_DENIED`
-- 示例插件声明 `0.0.0.0` → 网关只绑 loopback
-## 禁止触碰
-- 插件种子 / 熔断（`68c31f0` 已定稿）
-- 前端组件
-- 看门狗逻辑
+
+原契约只声明 `PluginPermissions`，宿主未在安装和调用路径强制执行，且 `listen`、插件来源真实性和子进程环境隔离缺少统一口径。
+
+## 已落地
+
+1. **严格权限白名单**：TypeScript 与 Rust 同步 `network/data/fs/spawn/events/listen`；未知字段导致清单解析失败。`listen` 仅允许回环地址、>=1024 的端口及正序范围。
+2. **宿主调用门**：目标方法必须在 `methods` 中；高危 EXE RPC、MCP、连接器与 `runtime=exe` 要求 `spawn`，非 MCP API 调用要求 `network`，均在拉进程前返回 `PLUGIN_PERMISSION_DENIED`。
+3. **运行时权限映射**：Node 按实际版本探测权限参数并限制文件/子进程；Deno 映射读写、网络与运行权限。子进程先清空宿主环境，再恢复系统必需项和获权限后的显式注入项。
+4. **插件来源真实性**：远程市场强制对整个 ZIP 做 minisign 验签；本地 ZIP 与普通 URL 可安装未签名包，但宿主回执明确标记 `unsigned`，旁置签名存在时验签失败即拒绝。包内回执和 `manifest.author` 均不能伪造信任。
+5. **前端提示**：只根据宿主 `signatureStatus` 和实际能力提示，不再用作者名称判断官方身份。
+
+## 验收覆盖
+
+- 真签名/错签名/缺签名、包内伪造回执、伪造官方作者。
+- 未知权限字段、非回环 listen、0/特权端口、倒置范围。
+- 未声明方法、runExe/MCP/API 越权、环境秘密泄漏。
+- 真实 Node 包外写入与未声明 spawn 拦截，以及 Deno 权限参数映射。
+
+## 保留边界
+
+- Node 权限模型不限制网络；Bun/EXE 没有同等的文件与网络隔离；EXE 拉起的子进程不继承 Node 文件权限。
+- `listen` 当前只做清单合法性校验，没有扩展成网关绑定重写，也不是独立用户授权通道。
+- 本地自动化测试不等于外部市场下载验收或真机验收。

@@ -441,6 +441,295 @@ pub fn apply_fuzzy_patch(original: &str, search: &str, replace: &str) -> ApplyPa
     }
 }
 
+// ===================== 逐 hunk Diff 审阅 =====================
+//
+// 快照 / Git Diff 不再只能「整份接受」或「整轮回滚」：把新旧版本按行拆成独立
+// 变更块，每块可单独保留新版（接受）或还原旧版（拒绝），最后一次原子写回。
+// 后端重新计算 hunk 并校验当前文件仍等于审阅时的 modified，避免覆盖并发改动。
+
+/// 一个独立变更块；行号为 1 起始，范围在内部按 0 起始半开区间计算。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub index: usize,
+    pub old_start: usize,
+    pub old_lines: usize,
+    pub new_start: usize,
+    pub new_lines: usize,
+    pub old_text: String,
+    pub new_text: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// 写回结果：kept = 保留新版的块数，restored = 还原旧版的块数。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyDiffHunksResult {
+    pub ok: bool,
+    pub new_code: String,
+    pub kept: usize,
+    pub restored: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HunkRange {
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_end: usize,
+}
+
+/// 保留换行符拆行，保证拼接结果与原文逐字节一致。
+fn split_diff_lines(s: &str) -> Vec<String> {
+    if s.is_empty() {
+        Vec::new()
+    } else {
+        s.split_inclusive('\n').map(str::to_string).collect()
+    }
+}
+
+/// 比对键忽略行尾 CRLF/LF 差异；输出仍使用原始行，避免无意义的整文件变更。
+fn diff_line_key(line: &str) -> &str {
+    let no_lf = line.strip_suffix('\n').unwrap_or(line);
+    no_lf.strip_suffix('\r').unwrap_or(no_lf)
+}
+
+/// 行数乘积过大时退化为「公共前后缀 + 中间单块」，避免 LCS 矩阵耗尽内存。
+const MAX_LCS_CELLS: usize = 4_000_000;
+
+fn fallback_range(a: &[String], b: &[String]) -> Vec<HunkRange> {
+    let mut prefix = 0usize;
+    while prefix < a.len()
+        && prefix < b.len()
+        && diff_line_key(&a[prefix]) == diff_line_key(&b[prefix])
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < a.len().saturating_sub(prefix)
+        && suffix < b.len().saturating_sub(prefix)
+        && diff_line_key(&a[a.len() - 1 - suffix]) == diff_line_key(&b[b.len() - 1 - suffix])
+    {
+        suffix += 1;
+    }
+    let old_end = a.len() - suffix;
+    let new_end = b.len() - suffix;
+    if prefix == old_end && prefix == new_end {
+        Vec::new()
+    } else {
+        vec![HunkRange {
+            old_start: prefix,
+            old_end,
+            new_start: prefix,
+            new_end,
+        }]
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DiffOp {
+    Equal,
+    Delete,
+    Insert,
+}
+
+/// Myers 语义的行级 LCS 回溯：相同行优先 Equal，否则按后续 LCS 长度选择删/插。
+fn diff_ranges(a: &[String], b: &[String]) -> Vec<HunkRange> {
+    let n = a.len();
+    let m = b.len();
+    if n == 0 && m == 0 {
+        return Vec::new();
+    }
+    if n == 0 || m == 0 || n.saturating_mul(m) > MAX_LCS_CELLS {
+        return fallback_range(a, b);
+    }
+    let width = m + 1;
+    let mut dp = vec![0u32; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * width + j] = if diff_line_key(&a[i]) == diff_line_key(&b[j]) {
+                dp[(i + 1) * width + j + 1] + 1
+            } else {
+                dp[(i + 1) * width + j].max(dp[i * width + j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if diff_line_key(&a[i]) == diff_line_key(&b[j]) {
+            ops.push(DiffOp::Equal);
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * width + j] >= dp[i * width + j + 1] {
+            ops.push(DiffOp::Delete);
+            i += 1;
+        } else {
+            ops.push(DiffOp::Insert);
+            j += 1;
+        }
+    }
+    ops.extend(std::iter::repeat(DiffOp::Delete).take(n - i));
+    ops.extend(std::iter::repeat(DiffOp::Insert).take(m - j));
+
+    let mut out = Vec::new();
+    let mut cur: Option<HunkRange> = None;
+    let (mut old_at, mut new_at) = (0usize, 0usize);
+    for op in ops {
+        match op {
+            DiffOp::Equal => {
+                if let Some(h) = cur.take() {
+                    out.push(h);
+                }
+                old_at += 1;
+                new_at += 1;
+            }
+            DiffOp::Delete => {
+                let h = cur.get_or_insert(HunkRange {
+                    old_start: old_at,
+                    old_end: old_at,
+                    new_start: new_at,
+                    new_end: new_at,
+                });
+                h.old_end += 1;
+                old_at += 1;
+            }
+            DiffOp::Insert => {
+                let h = cur.get_or_insert(HunkRange {
+                    old_start: old_at,
+                    old_end: old_at,
+                    new_start: new_at,
+                    new_end: new_at,
+                });
+                h.new_end += 1;
+                new_at += 1;
+            }
+        }
+    }
+    if let Some(h) = cur {
+        out.push(h);
+    }
+    out
+}
+
+fn to_diff_hunks(a: &[String], b: &[String], ranges: Vec<HunkRange>) -> Vec<DiffHunk> {
+    ranges
+        .into_iter()
+        .enumerate()
+        .map(|(index, h)| DiffHunk {
+            index,
+            old_start: h.old_start + 1,
+            old_lines: h.old_end - h.old_start,
+            new_start: h.new_start + 1,
+            new_lines: h.new_end - h.new_start,
+            old_text: a[h.old_start..h.old_end].concat(),
+            new_text: b[h.new_start..h.new_end].concat(),
+            added: h.new_end - h.new_start,
+            removed: h.old_end - h.old_start,
+        })
+        .collect()
+}
+
+/// 纯函数：新旧文本 → 独立变更块。
+pub fn compute_hunks(original: &str, modified: &str) -> Vec<DiffHunk> {
+    let a = split_diff_lines(original);
+    let b = split_diff_lines(modified);
+    to_diff_hunks(&a, &b, diff_ranges(&a, &b))
+}
+
+/// 纯函数：按决定重建文本。拒绝的 hunk 用旧文本替换，其余保持新文本。
+pub fn render_hunk_decisions(original: &str, modified: &str, rejected: &[usize]) -> String {
+    let a = split_diff_lines(original);
+    let b = split_diff_lines(modified);
+    let ranges = diff_ranges(&a, &b);
+    let rejected: std::collections::HashSet<usize> = rejected.iter().copied().collect();
+    let mut out = String::with_capacity(modified.len());
+    let mut cursor = 0usize;
+    for (index, h) in ranges.iter().enumerate() {
+        out.push_str(&b[cursor..h.new_start].concat());
+        if rejected.contains(&index) {
+            out.push_str(&a[h.old_start..h.old_end].concat());
+        } else {
+            out.push_str(&b[h.new_start..h.new_end].concat());
+        }
+        cursor = h.new_end;
+    }
+    out.push_str(&b[cursor..].concat());
+    out
+}
+
+/// 前端 IPC：只读计算 hunk，供 DiffReviewModal 列出逐块决定。
+#[tauri::command]
+pub fn compute_diff_hunks(original: String, modified: String) -> Vec<DiffHunk> {
+    compute_hunks(&original, &modified)
+}
+
+/// 前端 IPC：应用逐块决定并写回当前工作区文件。
+///
+/// `original` / `modified` 是打开审阅时的左右两侧；写回前要求磁盘内容仍等于
+/// `modified`，否则返回 `DIFF_CONFLICT`，由前端重新读取后再审，绝不覆盖别人的改动。
+#[tauri::command]
+pub async fn apply_diff_hunks(
+    root: String,
+    path: String,
+    original: String,
+    modified: String,
+    rejected: Vec<usize>,
+    expect_sha: Option<String>,
+) -> Result<ApplyDiffHunksResult, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let target = security::normalize_inside(&root_path, &path)?;
+    if !target.is_file() {
+        return Err(AppError::new(
+            "DIFF_FILE_MISSING",
+            format!("目标文件不存在：{path}"),
+        ));
+    }
+    let rel = path.replace('\\', "/");
+    let sha_before = super::revision::guard_write(
+        &target,
+        &rel,
+        &expect_sha.map(|sha| {
+            vec![super::revision::PathSha {
+                path: rel.clone(),
+                sha,
+            }]
+        }),
+    )?;
+    let current = tokio::fs::read_to_string(&target)
+        .await
+        .map_err(|e| AppError::internal().with_detail(format!("读取失败：{e}")))?;
+    if current != modified {
+        return Err(AppError::new(
+            "DIFF_CONFLICT",
+            "文件在审阅期间已被修改，请关闭后重新打开 Diff",
+        ));
+    }
+    let total = compute_hunks(&original, &modified).len();
+    if rejected.iter().any(|i| *i >= total) {
+        return Err(AppError::new(
+            "DIFF_HUNK_INVALID",
+            "变更块序号已失效，请重新审阅",
+        ));
+    }
+    let new_code = render_hunk_decisions(&original, &modified, &rejected);
+    if new_code != current {
+        tokio::fs::write(&target, &new_code)
+            .await
+            .map_err(|e| AppError::internal().with_detail(format!("写入失败：{e}")))?;
+        super::revision::log_write(&root_path, "apply_diff_hunks", &rel, &sha_before, &target);
+    }
+    Ok(ApplyDiffHunksResult {
+        ok: true,
+        new_code,
+        kept: total - rejected.len(),
+        restored: rejected.len(),
+        total,
+    })
+}
+
 // ===================== 多文件原子编辑（Add / Update / Delete / Move）=====================
 //
 // 两阶段落盘：先 dry-run 全量验证（读所有涉及文件、校验路径与锚点、检查重复 path），
@@ -520,7 +809,10 @@ pub fn apply_multi_file_edits(
             content: String,
             original: Option<String>,
         },
-        Delete { path: PathBuf, original: String },
+        Delete {
+            path: PathBuf,
+            original: String,
+        },
         Move {
             from: PathBuf,
             to: PathBuf,
@@ -553,7 +845,10 @@ pub fn apply_multi_file_edits(
                     Err(e) => return fail("PATH_INVALID", e.message.clone()),
                 };
                 if !seen_targets.insert(target.clone()) {
-                    return fail("DUPLICATE_PATH", format!("同一文件 {path} 被多个操作重复编辑"));
+                    return fail(
+                        "DUPLICATE_PATH",
+                        format!("同一文件 {path} 被多个操作重复编辑"),
+                    );
                 }
                 let original = match std::fs::read_to_string(&target) {
                     Ok(o) => o,
@@ -587,7 +882,10 @@ pub fn apply_multi_file_edits(
                     Err(e) => return fail("PATH_INVALID", e.message.clone()),
                 };
                 if !seen_targets.insert(target.clone()) {
-                    return fail("DUPLICATE_PATH", format!("同一文件 {path} 被多个操作重复编辑"));
+                    return fail(
+                        "DUPLICATE_PATH",
+                        format!("同一文件 {path} 被多个操作重复编辑"),
+                    );
                 }
                 if target.exists() {
                     return fail(
@@ -607,7 +905,10 @@ pub fn apply_multi_file_edits(
                     Err(e) => return fail("PATH_INVALID", e.message.clone()),
                 };
                 if !seen_targets.insert(target.clone()) {
-                    return fail("DUPLICATE_PATH", format!("同一文件 {path} 被多个操作重复编辑"));
+                    return fail(
+                        "DUPLICATE_PATH",
+                        format!("同一文件 {path} 被多个操作重复编辑"),
+                    );
                 }
                 let original = match std::fs::read_to_string(&target) {
                     Ok(o) => o,
@@ -634,10 +935,7 @@ pub fn apply_multi_file_edits(
                     return fail("DUPLICATE_PATH", format!("移动路径冲突：{path} → {to}"));
                 }
                 if dest.exists() {
-                    return fail(
-                        "ALREADY_EXISTS",
-                        format!("移动目标已存在，拒绝覆盖：{to}"),
-                    );
+                    return fail("ALREADY_EXISTS", format!("移动目标已存在，拒绝覆盖：{to}"));
                 }
                 let original = match std::fs::read_to_string(&from) {
                     Ok(o) => o,
@@ -664,9 +962,7 @@ pub fn apply_multi_file_edits(
                 } => (path, o),
                 Planned::Delete { path, original } => (path, original),
                 Planned::Move { from, original, .. } => (from, original),
-                Planned::Write {
-                    original: None, ..
-                } => continue, // Add 新文件不留档
+                Planned::Write { original: None, .. } => continue, // Add 新文件不留档
             };
             if write_backup_in(base, target, original).is_err() {
                 return MultiEditResult {
@@ -740,7 +1036,12 @@ pub async fn apply_search_replace(
     let sha_before = super::revision::guard_write(
         &target,
         &rel,
-        &expect_sha.map(|sha| vec![super::revision::PathSha { path: rel.clone(), sha }]),
+        &expect_sha.map(|sha| {
+            vec![super::revision::PathSha {
+                path: rel.clone(),
+                sha,
+            }]
+        }),
     )?;
     let original = tokio::fs::read_to_string(&target)
         .await
@@ -789,7 +1090,9 @@ fn is_within_source_root(target: &Path) -> bool {
         None => return false,
     };
     let root = root.canonicalize().unwrap_or(root);
-    let t = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
+    let t = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
     t.starts_with(&root)
 }
 
@@ -827,7 +1130,8 @@ fn write_backup_in(base: &Path, target: &Path, original: &str) -> std::io::Resul
 /// 可注入 base 的最新快照读取（测试用临时目录）。
 fn read_latest_backup_in(base: &Path, target: &Path) -> Option<String> {
     let slot = backup_slot_in(base, target);
-    let mut names: Vec<String> = std::fs::read_dir(&slot).ok()?
+    let mut names: Vec<String> = std::fs::read_dir(&slot)
+        .ok()?
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().map(|x| x == "txt").unwrap_or(false))
         .map(|e| e.file_name().to_string_lossy().to_string())
@@ -876,7 +1180,6 @@ pub async fn rollback_self_patch(
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,6 +1190,60 @@ mod tests {
             replace: replace.into(),
             index,
         }
+    }
+
+    // ---- 逐 hunk Diff：分块 / 拒绝还原 / CRLF 容忍 ----
+    #[test]
+    fn diff_hunks_split_independent_changes() {
+        let old = "a\nb\nc\nd\ne\n";
+        let new = "a\nB\nc\nd\ne\nf\n";
+        let hunks = compute_hunks(old, new);
+        assert_eq!(hunks.len(), 2, "{hunks:?}");
+        assert_eq!(hunks[0].old_text, "b\n");
+        assert_eq!(hunks[0].new_text, "B\n");
+        assert_eq!(hunks[1].old_lines, 0);
+        assert_eq!(hunks[1].new_text, "f\n");
+        assert_eq!(render_hunk_decisions(old, new, &[]), new);
+        assert_eq!(render_hunk_decisions(old, new, &[0]), "a\nb\nc\nd\ne\nf\n");
+        assert_eq!(render_hunk_decisions(old, new, &[1]), "a\nB\nc\nd\ne\n");
+        assert_eq!(render_hunk_decisions(old, new, &[0, 1]), old);
+    }
+
+    #[test]
+    fn diff_hunks_delete_can_be_restored() {
+        let old = "one\ntwo\nthree\n";
+        let new = "one\nthree\n";
+        let hunks = compute_hunks(old, new);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old_text, "two\n");
+        assert_eq!(hunks[0].new_lines, 0);
+        assert_eq!(render_hunk_decisions(old, new, &[0]), old);
+    }
+
+    #[test]
+    fn diff_hunks_identical_and_crlf_are_noop() {
+        assert!(compute_hunks("a\nb\n", "a\nb\n").is_empty());
+        assert!(compute_hunks("a\r\nb\r\n", "a\nb\n").is_empty());
+        assert_eq!(render_hunk_decisions("a\r\n", "a\r\n", &[]), "a\r\n");
+    }
+
+    #[test]
+    fn diff_hunks_no_trailing_newline_roundtrip() {
+        let old = "a\nb";
+        let new = "a\nc";
+        assert_eq!(compute_hunks(old, new).len(), 1);
+        assert_eq!(render_hunk_decisions(old, new, &[]), new);
+        assert_eq!(render_hunk_decisions(old, new, &[0]), old);
+    }
+
+    #[test]
+    fn diff_hunks_large_input_falls_back_without_panic() {
+        let old = "a\n".repeat(3000);
+        let new = format!("{}b\n", old);
+        let hunks = compute_hunks(&old, &new);
+        assert_eq!(hunks.len(), 1, "超过 LCS 预算时退化为单块");
+        assert_eq!(render_hunk_decisions(&old, &new, &[]), new);
+        assert_eq!(render_hunk_decisions(&old, &new, &[0]), old);
     }
 
     #[test]
@@ -1024,7 +1381,11 @@ mod tests {
         assert!(!r.ok);
         assert_eq!(r.applied, 0);
         assert_eq!(r.failures[0].code, "AMBIGUOUS");
-        assert!(r.failures[0].message.contains("命中 2 处"), "{}", r.failures[0].message);
+        assert!(
+            r.failures[0].message.contains("命中 2 处"),
+            "{}",
+            r.failures[0].message
+        );
     }
 
     // ---- apply_fuzzy_patch：未命中 → NOT_FOUND + snippet 详情 ----
@@ -1034,7 +1395,11 @@ mod tests {
         let r = apply_fuzzy_patch(src, "float y = 1;", "float z = 1;");
         assert!(!r.ok);
         assert_eq!(r.failures[0].code, "NOT_FOUND");
-        assert!(r.failures[0].message.contains("float y = 1;"), "{}", r.failures[0].message);
+        assert!(
+            r.failures[0].message.contains("float y = 1;"),
+            "{}",
+            r.failures[0].message
+        );
     }
 
     // ---- apply_fuzzy_patch：空 search → EMPTY_SEARCH ----
@@ -1118,8 +1483,14 @@ mod tests {
         let r = apply_multi_file_edits(&root, &edits, None);
         assert!(r.ok, "失败：{:?}", r.failure);
         assert_eq!(r.edited, 2);
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "HELLO\n");
-        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "WORLD\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "HELLO\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.txt")).unwrap(),
+            "WORLD\n"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1144,7 +1515,10 @@ mod tests {
         assert!(!r.ok);
         assert_eq!(r.failure.as_ref().unwrap().code, "NOT_FOUND");
         // 原子性：a.txt 也没被改
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "hello\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "hello\n"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1164,7 +1538,10 @@ mod tests {
         ];
         let r = apply_multi_file_edits(&root, &edits, None);
         assert!(r.ok, "失败：{:?}", r.failure);
-        assert_eq!(std::fs::read_to_string(root.join("new.txt")).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "new\n"
+        );
         assert_eq!(
             std::fs::read_to_string(root.join("renamed.txt")).unwrap(),
             "old\n"
@@ -1191,10 +1568,8 @@ mod tests {
     #[test]
     fn multiedit_backup_restores_original() {
         let root = tmp_dir("bak");
-        let base = std::env::temp_dir().join(format!(
-            "wte-multiedit-bak-{:016x}",
-            stable_hash("bakbase")
-        ));
+        let base =
+            std::env::temp_dir().join(format!("wte-multiedit-bak-{:016x}", stable_hash("bakbase")));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::write(root.join("a.txt"), "v1\n").unwrap();
         let edits = vec![EditOp::Update {

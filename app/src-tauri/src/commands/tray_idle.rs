@@ -193,7 +193,9 @@ fn record_finished(label: Option<&str>, ok: bool) {
 /// 只会让 tooltip 永远卡在「运行中」。真正的待执行任务由前端 taskQueue 自己恢复。
 pub fn load_queue(app: &AppHandle) {
     let Some(path) = queue_file() else { return };
-    let Some(p) = read_persisted(&path) else { return };
+    let Some(p) = read_persisted(&path) else {
+        return;
+    };
     with_machine(|m| {
         m.recent = p.recent;
         m.finished = p.finished;
@@ -372,12 +374,13 @@ pub fn tray_task_finish(
             m.running = m.running.saturating_sub(1);
         }
         // 还在跑的任务优先显示；没有跑的就保留排队标签，全空则清空
-        m.label = m
-            .live
-            .values()
-            .next()
-            .cloned()
-            .or_else(|| if m.queued > 0 { m.label.clone() } else { None });
+        m.label = m.live.values().next().cloned().or_else(|| {
+            if m.queued > 0 {
+                m.label.clone()
+            } else {
+                None
+            }
+        });
         let should_notify = notify.unwrap_or(true);
         let notification_id = if should_notify {
             m.finished += 1;
@@ -408,7 +411,13 @@ pub fn tray_task_finish(
     record_finished(finished_label.as_deref(), ok);
     sync_tooltip(&app);
     if let Some(notification_id) = notification_id {
-        let t = title.unwrap_or_else(|| if ok { "任务完成".into() } else { "任务失败".into() });
+        let t = title.unwrap_or_else(|| {
+            if ok {
+                "任务完成".into()
+            } else {
+                "任务失败".into()
+            }
+        });
         let b = body.unwrap_or_else(|| {
             label
                 .map(|l| format!("{l} 已结束"))
@@ -435,7 +444,16 @@ pub fn tray_set_busy(app: AppHandle, busy: bool, label: Option<String>) -> Resul
     if busy {
         let _ = tray_task_begin(app, COMPAT_ID.into(), label);
     } else {
-        let _ = tray_task_finish(app, COMPAT_ID.into(), true, None, None, Some(false), None, None);
+        let _ = tray_task_finish(
+            app,
+            COMPAT_ID.into(),
+            true,
+            None,
+            None,
+            Some(false),
+            None,
+            None,
+        );
     }
     Ok(())
 }
@@ -509,8 +527,14 @@ mod tests {
             ..Default::default()
         };
         let tip = tooltip_of(&running);
-        assert!(tip.contains("编译打包中"), "运行中的队列任务优先展示：{tip}");
-        assert!(!tip.contains("当前任务"), "有运行任务时不再重复 ambient：{tip}");
+        assert!(
+            tip.contains("编译打包中"),
+            "运行中的队列任务优先展示：{tip}"
+        );
+        assert!(
+            !tip.contains("当前任务"),
+            "有运行任务时不再重复 ambient：{tip}"
+        );
     }
 
     /// L7：待安全确认 >0 时，tooltip 必须压过运行中/空闲文案，明确提示用户处理。
@@ -523,8 +547,14 @@ mod tests {
             ..Default::default()
         };
         let tip = tooltip_of(&running);
-        assert!(tip.contains("等待 2 项安全确认"), "待审批提示必须优先：{tip}");
-        assert!(!tip.contains("主脑写代码"), "有待审批时不再展示普通任务：{tip}");
+        assert!(
+            tip.contains("等待 2 项安全确认"),
+            "待审批提示必须优先：{tip}"
+        );
+        assert!(
+            !tip.contains("主脑写代码"),
+            "有待审批时不再展示普通任务：{tip}"
+        );
 
         let idle = TrayMachine {
             security_pending: 1,
@@ -532,16 +562,17 @@ mod tests {
         };
         assert!(tooltip_of(&idle).contains("等待 1 项安全确认"));
         // 清零后恢复普通空闲文案
-        assert_eq!(tooltip_of(&TrayMachine::default()), "WebToExeLhm AI 软件工厂 · 空闲");
+        assert_eq!(
+            tooltip_of(&TrayMachine::default()),
+            "WebToExeLhm AI 软件工厂 · 空闲"
+        );
     }
 
     /// V9.0：队列落盘 round-trip（最近完成 + 累计数），以及 recent 上限裁剪。
     #[test]
     fn persisted_queue_round_trip_and_recent_cap() {
-        let path = std::env::temp_dir().join(format!(
-            "wte-tray-queue-test-{}.json",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("wte-tray-queue-test-{}.json", std::process::id()));
         let mut p = PersistedQueue::default();
         p.finished = 7;
         p.recent.push_front(FinishedTask {

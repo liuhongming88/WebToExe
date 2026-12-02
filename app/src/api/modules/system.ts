@@ -1,6 +1,27 @@
 // system 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
 import type { CrashReport, FederationReport, FederationStatus, MemoryBundle, PublishConfig, RustApplyPatchResult, UpgradeCandidate, UserProfile } from "../types";
+
+/** 逐 hunk Diff 的一个独立变更块（行号 1 起始） */
+export interface DiffHunk {
+  index: number;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  oldText: string;
+  newText: string;
+  added: number;
+  removed: number;
+}
+
+export interface ApplyDiffHunksResult {
+  ok: boolean;
+  newCode: string;
+  kept: number;
+  restored: number;
+  total: number;
+}
 export const systemApi = {
 /** 崩溃诊断：上报结构化报告，后端返回只读诊断指令（不写盘、不改代码） */
   reportCrash: (report: CrashReport) => invoke<string>("report_crash", { report }),
@@ -104,4 +125,25 @@ export const systemApi = {
   memoryCaptureEnv: (root: string) => invoke<number>("memory_capture_env", { root }),
 /** 记忆管理 Agent：一键清空记忆库（env | prefs | fixes | all） */
   memoryClear: (kind: string) => invoke<void>("memory_clear", { kind }),
+  /** 只读计算新旧文本的独立变更块，供 Diff 审阅逐块接受/拒绝 */
+  computeDiffHunks: (original: string, modified: string) =>
+    invoke<DiffHunk[]>("compute_diff_hunks", { original, modified }),
+  /** 应用逐块决定并写回工作区文件；磁盘已变化时后端拒绝并返回 DIFF_CONFLICT */
+  applyDiffHunks: (
+    root: string,
+    path: string,
+    original: string,
+    modified: string,
+    /** 要还原为旧版的 hunk 下标；其余保持新版 */
+    rejected: number[],
+    expectSha?: string,
+  ) =>
+    invoke<ApplyDiffHunksResult>("apply_diff_hunks", {
+      root,
+      path,
+      original,
+      modified,
+      rejected,
+      expectSha: expectSha ?? null,
+    }),
 };

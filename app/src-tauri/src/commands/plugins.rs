@@ -16,6 +16,7 @@
 use crate::error::AppError;
 use crate::plugin_runtime::{CallPluginParams, CallPluginResult};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -250,6 +251,7 @@ fn write_builtin_files(base: &Path, bp: &BuiltinPlugin, enabled: Option<bool>) {
         "contractVersion": "0.1.0",
         "installedAt": now,
         "builtin": true,
+        "signatureStatus": "builtin",
     });
     let _ = std::fs::write(
         dir.join(".contract.json"),
@@ -264,6 +266,50 @@ fn inject_enabled(manifest: &str, enabled: bool) -> Option<String> {
         obj.insert("enabled".to_string(), serde_json::json!(enabled));
     }
     serde_json::to_string_pretty(&v).ok()
+}
+
+/// 文件权限：data 仅限插件 data/，fs 表示任意路径（高危）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilePermissions {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// 监听端口：单端口或闭区间；0 与特权端口在校验阶段拒绝。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum ListenPort {
+    Single(u16),
+    Range(u16, u16),
+}
+
+/// 监听声明。当前没有独立的用户授权通道，因此仅接受 loopback 与非特权端口。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListenSpec {
+    pub host: Option<String>,
+    pub port: Option<ListenPort>,
+}
+
+/// 插件权限白名单：缺省全部关闭；未知字段会使清单解析失败。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginPermissions {
+    #[serde(default)]
+    pub network: bool,
+    #[serde(default)]
+    pub data: FilePermissions,
+    #[serde(default)]
+    pub fs: FilePermissions,
+    #[serde(default)]
+    pub spawn: bool,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub listen: Option<ListenSpec>,
 }
 
 /// 插件清单（plugin.json）核心字段。
@@ -295,15 +341,21 @@ pub struct PluginInfo {
     /// 声明的 JSON-RPC 方法（契约 §2.1）
     #[serde(default)]
     pub methods: Vec<String>,
+    /// 声明的能力白名单（缺省全拒绝）
+    #[serde(default)]
+    pub permissions: PluginPermissions,
     /// 运行状态：installed / running / ready / idle / busy / load_failed / crashed / disabled（契约 §3.2）
     #[serde(default = "default_status")]
     pub status: String,
     /// 安装时间（毫秒，来自 .contract.json，回退 plugin.json mtime）
     #[serde(default)]
     pub installed_at: u64,
-    /// 插件作者（manifest.author）
+    /// 插件作者（manifest.author，仅展示，不能作为信任依据）
     #[serde(default)]
     pub author: String,
+    /// 来源信任状态：builtin / verified / local / unsigned；只由宿主安装回执填充。
+    #[serde(default = "default_signature_status", skip_deserializing)]
+    pub signature_status: String,
     /// 交互类型（V6.5 GUI 插件）："cli"（默认，命令行/stdout 交互）| "gui"（图形界面，
     /// 无 stdout，主脑需用 open_app + 截图 + 键鼠模拟操作）。缺省视为 "cli"。
     #[serde(default = "default_interaction_type")]
@@ -326,6 +378,10 @@ fn default_status() -> String {
     "installed".to_string()
 }
 
+fn default_signature_status() -> String {
+    "unsigned".to_string()
+}
+
 /// 安装时用于读取 id 的严格清单（只需 id 字段，其余从 zip 内 plugin.json 全量保留）。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,6 +389,37 @@ struct PluginManifest {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    permissions: PluginPermissions,
+}
+
+/// 清单权限校验：无独立授权通道时，监听只接受回环地址和非特权固定端口/范围。
+pub(crate) fn validate_plugin_permissions(p: &PluginPermissions) -> Result<(), AppError> {
+    let Some(listen) = &p.listen else {
+        return Ok(());
+    };
+    let host = listen.host.as_deref().unwrap_or("127.0.0.1").trim();
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return Err(AppError::new(
+            "PLUGIN_PERMISSION_DENIED",
+            format!("listen.host 仅允许回环地址，实际为 {host}"),
+        ));
+    }
+    let valid_port = |port: u16| port >= 1024;
+    let valid = match listen.port {
+        None => true,
+        Some(ListenPort::Single(port)) => valid_port(port),
+        Some(ListenPort::Range(start, end)) => {
+            valid_port(start) && valid_port(end) && start <= end
+        }
+    };
+    if !valid {
+        return Err(AppError::new(
+            "PLUGIN_PERMISSION_DENIED",
+            "listen.port 禁止 0、特权端口（<1024）和倒置范围",
+        ));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -352,9 +439,7 @@ fn valid_plugin_id(id: &str) -> bool {
 pub(crate) fn parse_plugin_info(dir: &Path) -> Option<PluginInfo> {
     let raw = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
     let mut info: PluginInfo = serde_json::from_str(&raw).ok()?;
-    info.dir = dir
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string());
+    info.dir = dir.file_name().map(|s| s.to_string_lossy().to_string());
     // 运行状态：未运行的插件由 enabled 推导（契约 §4.7：installed / disabled）。
     if info.enabled {
         info.status = "installed".to_string();
@@ -363,6 +448,7 @@ pub(crate) fn parse_plugin_info(dir: &Path) -> Option<PluginInfo> {
     }
     // 安装时间：优先 .contract.json 的 installedAt，否则回退 plugin.json mtime。
     info.installed_at = read_installed_at(dir);
+    info.signature_status = read_signature_status(dir);
     Some(info)
 }
 
@@ -383,6 +469,25 @@ fn read_installed_at(dir: &Path) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// 从宿主安装回执读取信任状态；旧内置回执凭 builtin 标记识别，其余未知值一律未签名。
+fn read_signature_status(dir: &Path) -> String {
+    let Ok(raw) = std::fs::read_to_string(dir.join(".contract.json")) else {
+        return default_signature_status();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return default_signature_status();
+    };
+    if v.get("builtin").and_then(|x| x.as_bool()) == Some(true) {
+        return "builtin".to_string();
+    }
+    match v.get("signatureStatus").and_then(|x| x.as_str()) {
+        Some("verified") => "verified".to_string(),
+        Some("local") => "local".to_string(),
+        Some("builtin") => "builtin".to_string(),
+        _ => default_signature_status(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -444,11 +549,20 @@ pub fn find_plugin_dir(base: &Path, id: &str) -> Option<PathBuf> {
 
 /// 在 `base` 下递归找 `file_name`，返回相对 `base` 的路径（限深度，防深度遍历）。
 fn find_file_rel(root: &Path, file_name: &str, max_depth: usize) -> Option<PathBuf> {
-    fn walk(dir: &Path, file_name: &str, depth: usize, max_depth: usize, base: &Path, out: &mut Option<PathBuf>) {
+    fn walk(
+        dir: &Path,
+        file_name: &str,
+        depth: usize,
+        max_depth: usize,
+        base: &Path,
+        out: &mut Option<PathBuf>,
+    ) {
         if out.is_some() || depth > max_depth {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -466,7 +580,10 @@ fn find_file_rel(root: &Path, file_name: &str, max_depth: usize) -> Option<PathB
 
 /// 把 zip 解压到 staging 目录，防 Zip Slip + 拒符号链接。
 /// 成功后返回 staging 目录；任何失败已自行清理 staging 并返回 Err。
-fn extract_zip_safe(archive: &mut zip::ZipArchive<std::fs::File>, staging: &Path) -> Result<(), AppError> {
+fn extract_zip_safe(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    staging: &Path,
+) -> Result<(), AppError> {
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -517,11 +634,92 @@ fn extract_zip_safe(archive: &mut zip::ZipArchive<std::fs::File>, staging: &Path
     Ok(())
 }
 
+/// 写入宿主安装回执。包内同名文件不可信，信任状态始终由本函数覆盖。
+fn write_install_receipt(
+    target: &Path,
+    zip_path: &Path,
+    signature_status: &str,
+) -> Result<(), AppError> {
+    let bytes = std::fs::read(zip_path)
+        .map_err(|e| AppError::new("PLUGIN_IO", format!("读取安装源失败：{e}")))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let source_sha256 = hex::encode(hasher.finalize());
+    let mut receipt = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": now_millis(),
+        "sourceArchiveSha256": source_sha256,
+        "signatureStatus": signature_status,
+    });
+    if let Ok(raw) = std::fs::read_to_string(target.join(".contract.json")) {
+        if let Ok(old) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(source) = old.get("source").and_then(|x| x.as_str()) {
+                receipt["source"] = serde_json::json!(source);
+            }
+        }
+    }
+    std::fs::write(
+        target.join(".contract.json"),
+        serde_json::to_string_pretty(&receipt).unwrap_or_else(|_| "{}".into()),
+    )
+    .map_err(|e| AppError::new("PLUGIN_IO", format!("写入安装回执失败：{e}")))
+}
+
+/// 本地生成/未签名 ZIP 的安装入口；外部市场不得调用此入口绕过验签。
+pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo, AppError> {
+    install_zip_to_with_status(base, zip_path, "local")
+}
+
+/// 远程市场专用：必须用内嵌发布公钥验证整个 ZIP 的 minisign  detached 签名。
+pub(crate) fn install_signed_zip_to(
+    base: &Path,
+    zip_path: &Path,
+    signature: &str,
+) -> Result<PluginInfo, AppError> {
+    let pk = crate::gateway::integrity::release_public_key()
+        .map_err(|e| AppError::new("PLUGIN_SIGNATURE_INVALID", e))?;
+    install_signed_zip_to_with_key(base, zip_path, signature, &pk)
+}
+
+/// 可注入信任根的验签安装实现；验签永远先于 ZIP 解析与落盘。
+pub(crate) fn install_signed_zip_to_with_key(
+    base: &Path,
+    zip_path: &Path,
+    signature: &str,
+    public_key: &minisign::PublicKey,
+) -> Result<PluginInfo, AppError> {
+    let bytes = std::fs::read(zip_path)
+        .map_err(|e| AppError::new("PLUGIN_IO", format!("读取待验签插件包失败：{e}")))?;
+    crate::gateway::integrity::verify_index_sig_with_key(&bytes, signature, public_key)
+        .map_err(|e| AppError::new("PLUGIN_SIGNATURE_INVALID", format!("插件包验签失败：{e}")))?;
+    install_zip_to_with_status(base, zip_path, "verified")
+}
+
+/// 用户本地 ZIP：有旁置签名则必须验真；无签名仍可安装，但回执明确为 unsigned。
+fn install_local_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo, AppError> {
+    let mut candidates = vec![
+        PathBuf::from(format!("{}.minisig", zip_path.display())),
+        zip_path.with_extension("minisig"),
+        PathBuf::from(format!("{}.sig", zip_path.display())),
+        zip_path.with_extension("sig"),
+    ];
+    candidates.dedup();
+    if let Some(path) = candidates.into_iter().find(|p| p.is_file()) {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| AppError::new("PLUGIN_IO", format!("读取插件签名失败：{e}")))?;
+        let signature = crate::gateway::integrity::decode_key_file(&raw);
+        return install_signed_zip_to(base, zip_path, &signature);
+    }
+    install_zip_to_with_status(base, zip_path, "unsigned")
+}
+
 /// 安装 zip 插件到 `base`：解压到 staging → 校验 plugin.json → 移入 `base/<id>/`。
 /// 任一环节失败都会清理已解压文件并报错（绝不留下半成品 / 越界文件）。
-/// 解压安装（含防 Zip Slip / plugin.json 校验），安装完成无论成败都清理临时文件。
-/// `pub(crate)`：供网关模块 `/api/market/download` 复用（V6.2.0 市场下载接管）。
-pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo, AppError> {
+fn install_zip_to_with_status(
+    base: &Path,
+    zip_path: &Path,
+    signature_status: &str,
+) -> Result<PluginInfo, AppError> {
     let file = std::fs::File::open(zip_path)
         .map_err(|e| AppError::new("PLUGIN_IO", format!("无法打开插件包：{e}")))?;
     let mut archive = zip::ZipArchive::new(file)
@@ -529,7 +727,8 @@ pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo,
 
     std::fs::create_dir_all(base).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let staging = base.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&staging).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
 
     // 1) 解压（Zip Slip 防护）；失败自动清理 staging
     if let Err(e) = extract_zip_safe(&mut archive, &staging) {
@@ -553,14 +752,20 @@ pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo,
         Ok(r) => r,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(AppError::new("PLUGIN_IO", format!("读取 plugin.json 失败：{e}")));
+            return Err(AppError::new(
+                "PLUGIN_IO",
+                format!("读取 plugin.json 失败：{e}"),
+            ));
         }
     };
     let manifest: PluginManifest = match serde_json::from_str(&raw) {
         Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(AppError::new("PLUGIN_JSON", format!("plugin.json 解析失败：{e}")));
+            return Err(AppError::new(
+                "PLUGIN_JSON",
+                format!("plugin.json 解析失败：{e}"),
+            ));
         }
     };
     if !valid_plugin_id(&manifest.id) {
@@ -572,7 +777,14 @@ pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo,
     }
     if manifest.name.trim().is_empty() {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(AppError::new("PLUGIN_INVALID", "plugin.json 缺少 name 字段"));
+        return Err(AppError::new(
+            "PLUGIN_INVALID",
+            "plugin.json 缺少 name 字段",
+        ));
+    }
+    if let Err(e) = validate_plugin_permissions(&manifest.permissions) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
     let id = manifest.id.clone();
 
@@ -583,7 +795,10 @@ pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo,
             .map_err(|e| AppError::internal().with_detail(format!("清理旧插件失败：{e}")))?;
     }
     // content_root = plugin.json 所在目录（staging 根或单层包裹目录）
-    let content_root = manifest_rel.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let content_root = manifest_rel
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
     let src = if content_root.as_os_str().is_empty() {
         staging.clone()
     } else {
@@ -611,7 +826,11 @@ pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo,
         ));
     }
 
-    // 5) 返回解析后的 PluginInfo
+    // 5) 覆盖包内回执后再返回；插件无法通过自带 .contract.json 伪造已签名状态。
+    if let Err(e) = write_install_receipt(&target, zip_path, signature_status) {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(e);
+    }
     parse_plugin_info(&target).ok_or_else(|| {
         let _ = std::fs::remove_dir_all(&target);
         AppError::new("PLUGIN_JSON", "plugin.json 解析失败，已清理")
@@ -659,7 +878,8 @@ fn zip_directory(src: &Path, zip_path: &Path) -> Result<(), String> {
     walk(src, src, &mut files);
     files.sort_by(|a, b| a.0.cmp(&b.0));
     for (rel, abs) in files {
-        w.start_file(rel.replace('\\', "/"), opts).map_err(|e| e.to_string())?;
+        w.start_file(rel.replace('\\', "/"), opts)
+            .map_err(|e| e.to_string())?;
         let data = std::fs::read(&abs).map_err(|e| e.to_string())?;
         w.write_all(&data).map_err(|e| e.to_string())?;
     }
@@ -702,6 +922,7 @@ pub async fn web_to_plugin(dom: String, name: Option<String>) -> Result<PluginIn
         "runtime": "node",
         "enabled": true,
         "methods": ["getDom"],
+        "permissions": { "data": { "read": true } },
         "hostMinVersion": "6.2.0"
     });
     let manifest_str = serde_json::to_string_pretty(&manifest)
@@ -992,9 +1213,7 @@ fn take_help_metavar(s: &str) -> (Option<String>, bool, &str) {
         }
     }
     // 裸大写占位符（FILE / PATH / DIR）
-    let end = t
-        .find(|c: char| c.is_whitespace())
-        .unwrap_or(t.len());
+    let end = t.find(|c: char| c.is_whitespace()).unwrap_or(t.len());
     let tok = &t[..end];
     if tok.len() >= 2
         && tok
@@ -1333,14 +1552,17 @@ rl.on("line", async (line) => {
     // 【V6.3 修复】此前漏转义换行：exe_tool_system_prompt 用 Rust `\n\` 续行生成
     // 多行 prompt，含真实 \n；替换进 `const SYSTEM_PROMPT = "..."` 后字符串跨行，
     // 触发 `SyntaxError: Invalid or unexpected token`，Node 启动即崩 → 「未回握手」。
-    let mut prompt = exe_tool_system_prompt(id, name, desc, interaction, exe_args_template, output_files);
+    let mut prompt =
+        exe_tool_system_prompt(id, name, desc, interaction, exe_args_template, output_files);
     if let Some(h) = help {
         prompt.push_str(&format!(
             "\n\n--- `--help` 实测输出（封装时自动抓取，供主脑了解本工具参数/子命令）---\n{h}"
         ));
     }
     if !args_schema.is_empty() {
-        prompt.push_str("\n\n--- 参数结构（自动解析，优先按这些 flag 传 args / vars，禁止臆造参数）---\n");
+        prompt.push_str(
+            "\n\n--- 参数结构（自动解析，优先按这些 flag 传 args / vars，禁止臆造参数）---\n",
+        );
         for a in args_schema {
             let alias = if a.aliases.is_empty() {
                 String::new()
@@ -1350,7 +1572,13 @@ rl.on("line", async (line) => {
             let val = a
                 .value
                 .as_deref()
-                .map(|v| if a.required { format!(" <{v}>") } else { format!(" [{v}]") })
+                .map(|v| {
+                    if a.required {
+                        format!(" <{v}>")
+                    } else {
+                        format!(" [{v}]")
+                    }
+                })
                 .unwrap_or_default();
             prompt.push_str(&format!("- {}{}{}：{}\n", a.flag, val, alias, a.desc));
         }
@@ -1362,8 +1590,8 @@ rl.on("line", async (line) => {
         .replace('\n', "\\n")
         .replace('\r', "\\r");
     // GUI 常量注入：模板字面量（JSON 数组 / 布尔 / 字符串），无转义风险。
-    let output_files_json = serde_json::to_string(output_files)
-        .unwrap_or_else(|_| "[]".to_string());
+    let output_files_json =
+        serde_json::to_string(output_files).unwrap_or_else(|_| "[]".to_string());
     let template_literal = exe_args_template
         .map(|t| format!("{t}"))
         .unwrap_or_default();
@@ -1372,7 +1600,14 @@ rl.on("line", async (line) => {
         .replace("__METHODS__", methods)
         .replace("__EXE_ARGS_TEMPLATE__", &template_literal)
         .replace("__OUTPUT_FILES__", &output_files_json)
-        .replace("__IS_GUI__", if interaction == "gui" { "true" } else { "false" })
+        .replace(
+            "__IS_GUI__",
+            if interaction == "gui" {
+                "true"
+            } else {
+                "false"
+            },
+        )
         .replace("__SYSTEM_PROMPT__", &prompt)
 }
 
@@ -1458,7 +1693,9 @@ fn exe_to_plugin_in(
     let desc = description
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("本地 EXE 工具：{file_name}"));
-    let default_args = exe_args.filter(|s| !s.trim().is_empty()).unwrap_or_default();
+    let default_args = exe_args
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_default();
     let kind = match tool_type.as_deref() {
         Some("toolchain") => "toolchain",
         _ => "skill", // 默认 skill：主脑感知最强（methods 含 get_system_prompt）
@@ -1473,10 +1710,7 @@ fn exe_to_plugin_in(
         None
     };
     // V8.6：把 --help 解析成参数结构，写进 plugin.json 与 systemPrompt，减少主脑臆造参数。
-    let args_schema = help_out
-        .as_deref()
-        .map(parse_help_args)
-        .unwrap_or_default();
+    let args_schema = help_out.as_deref().map(parse_help_args).unwrap_or_default();
 
     // 3) staging 原子写入 → rename 到 plugins/<id>/（避免半成品目录）
     let plugins_root = base.to_path_buf();
@@ -1493,16 +1727,35 @@ fn exe_to_plugin_in(
     let dest_exe = bin_dir.join(&file_name);
     if let Err(e) = std::fs::copy(src, &dest_exe) {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(AppError::new("EXE_TOOL_COPY", format!("复制 exe 失败：{e}")));
+        return Err(AppError::new(
+            "EXE_TOOL_COPY",
+            format!("复制 exe 失败：{e}"),
+        ));
     }
 
     // 4) plugin.json（含自定义 exeName/exePath/exeArgs/toolType/interactionType，供 index.mjs 读取）
     let methods: Vec<&str> = if kind == "toolchain" {
-        vec!["get_system_prompt", "getCompileArgs", "getArgsSchema", "runExe", "runExeAsync", "pollExe", "killExe", "checkOutput"]
+        vec![
+            "get_system_prompt",
+            "getCompileArgs",
+            "getArgsSchema",
+            "runExe",
+            "runExeAsync",
+            "pollExe",
+            "killExe",
+            "checkOutput",
+        ]
     } else if interaction == "gui" {
         vec!["get_system_prompt", "runExe", "checkOutput"]
     } else {
-        vec!["get_system_prompt", "runExe", "runExeAsync", "pollExe", "killExe", "checkOutput"]
+        vec![
+            "get_system_prompt",
+            "runExe",
+            "runExeAsync",
+            "pollExe",
+            "killExe",
+            "checkOutput",
+        ]
     };
     // GUI 插件：默认参数模板与产物清单（过滤空值，避免塞 null/[] 进 manifest）
     let template = exe_args_template.filter(|t| !t.trim().is_empty());
@@ -1522,6 +1775,11 @@ fn exe_to_plugin_in(
         "runtime": "node",
         "enabled": true,
         "methods": methods,
+        "permissions": {
+            "spawn": true,
+            "data": { "read": true, "write": true },
+            "fs": { "read": true, "write": true }
+        },
         "hostMinVersion": "6.2.0",
         // 自定义扩展字段：index.mjs 读自身 plugin.json 定位 bin exe 与默认参数
         "exeName": file_name,
@@ -1569,7 +1827,8 @@ fn exe_to_plugin_in(
     let contract = serde_json::json!({
         "contractVersion": "0.1.0",
         "installedAt": ts,
-        "source": "exe-to-plugin"
+        "source": "exe-to-plugin",
+        "signatureStatus": "local"
     });
     let contract_str = serde_json::to_string(&contract)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
@@ -1584,7 +1843,10 @@ fn exe_to_plugin_in(
     }
     if let Err(e) = std::fs::rename(&staging, &final_dir) {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(AppError::new("EXE_TOOL_RENAME", format!("移入插件目录失败：{e}")));
+        return Err(AppError::new(
+            "EXE_TOOL_RENAME",
+            format!("移入插件目录失败：{e}"),
+        ));
     }
 
     parse_plugin_info(&final_dir)
@@ -1658,7 +1920,8 @@ fn dpapi_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
     if ok == 0 {
         return Err("CryptProtectData 失败".to_string());
     }
-    let out = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    let out =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     unsafe {
         windows_sys::Win32::Foundation::LocalFree(out_blob.pbData as _);
     }
@@ -1690,7 +1953,8 @@ fn dpapi_decrypt(cipher: &[u8]) -> Result<Vec<u8>, String> {
     if ok == 0 {
         return Err("CryptUnprotectData 失败".to_string());
     }
-    let out = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    let out =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     unsafe {
         windows_sys::Win32::Foundation::LocalFree(out_blob.pbData as _);
     }
@@ -1744,14 +2008,20 @@ pub fn secret_clear(plugin_id: &str) {
 pub(crate) fn validate_api_endpoint(endpoint: &str, api_kind: &str) -> Result<(), AppError> {
     let e = endpoint.trim();
     if e.is_empty() {
-        return Err(AppError::new("API_TOOL_SRC", "请填写 API 地址或 MCP 启动命令"));
+        return Err(AppError::new(
+            "API_TOOL_SRC",
+            "请填写 API 地址或 MCP 启动命令",
+        ));
     }
     if api_kind == "mcp" {
         return Ok(()); // 启动命令自由输入，危险命令由适配器运行时拦截
     }
     let lower = e.to_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(AppError::new("API_TOOL_SRC", "API 地址必须以 http:// 或 https:// 开头"));
+        return Err(AppError::new(
+            "API_TOOL_SRC",
+            "API 地址必须以 http:// 或 https:// 开头",
+        ));
     }
     let host = e
         .split("://")
@@ -1759,7 +2029,10 @@ pub(crate) fn validate_api_endpoint(endpoint: &str, api_kind: &str) -> Result<()
         .and_then(|s| s.split(['/', '?', '#']).next())
         .unwrap_or("");
     if !host.contains('.') {
-        return Err(AppError::new("API_TOOL_SRC", "API 地址的主机名无效（需含 .，如 api.xxx.com）"));
+        return Err(AppError::new(
+            "API_TOOL_SRC",
+            "API 地址的主机名无效（需含 .，如 api.xxx.com）",
+        ));
     }
     Ok(())
 }
@@ -1964,7 +2237,11 @@ rl.on("line", async (line) => {{
 }});
 "#,
         id = id,
-        kind = if api_kind == "mcp" { "MCP 服务" } else { "REST API" },
+        kind = if api_kind == "mcp" {
+            "MCP 服务"
+        } else {
+            "REST API"
+        },
         mcp_extra = mcp_extra,
         prompt = prompt.replace('`', "'").replace("${", "\\${"),
         call_impl = call_impl,
@@ -2002,19 +2279,17 @@ pub fn api_to_plugin_in(
 
     let ts = now_millis();
     let id = format!("local-api-{ts}");
-    let display = name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if kind == "mcp" {
-                endpoint
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("mcp")
-                    .to_string()
-            } else {
-                endpoint.clone()
-            }
-        });
+    let display = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+        if kind == "mcp" {
+            endpoint
+                .split_whitespace()
+                .next()
+                .unwrap_or("mcp")
+                .to_string()
+        } else {
+            endpoint.clone()
+        }
+    });
     let desc = description
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
@@ -2049,6 +2324,11 @@ pub fn api_to_plugin_in(
         "runtime": "node",
         "enabled": true,
         "methods": methods,
+        "permissions": {
+            "network": kind == "rest",
+            "spawn": kind == "mcp",
+            "data": { "read": true }
+        },
         "hostMinVersion": "8.0.0",
         "apiKind": kind,
         "endpoint": endpoint,
@@ -2079,11 +2359,13 @@ pub fn api_to_plugin_in(
     let contract = serde_json::json!({
         "contractVersion": "0.1.0",
         "installedAt": ts,
-        "source": "api-to-plugin"
+        "source": "api-to-plugin",
+        "signatureStatus": "local"
     });
     if let Err(e) = std::fs::write(
         staging.join(".contract.json"),
-        serde_json::to_string(&contract).map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+        serde_json::to_string(&contract)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
     ) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")));
@@ -2094,7 +2376,10 @@ pub fn api_to_plugin_in(
     }
     if let Err(e) = std::fs::rename(&staging, &final_dir) {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(AppError::new("API_TOOL_RENAME", format!("移入插件目录失败：{e}")));
+        return Err(AppError::new(
+            "API_TOOL_RENAME",
+            format!("移入插件目录失败：{e}"),
+        ));
     }
 
     parse_plugin_info(&final_dir)
@@ -2164,12 +2449,17 @@ pub fn npx_probe() -> serde_json::Value {
 ///     `npm error could not determine executable to run`，只能装进 DSH 宿主。
 /// 本命令用 `npm view` 读真实 package.json 字段，返回 `{ok, hasBin, hasMain, dshBundle, ...}`。
 #[tauri::command]
-pub async fn npm_probe_package(name: String, version: Option<String>) -> Result<serde_json::Value, AppError> {
+pub async fn npm_probe_package(
+    name: String,
+    version: Option<String>,
+) -> Result<serde_json::Value, AppError> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::new("NPM_PACKAGE_EMPTY", "包名不能为空"));
     }
-    let ver = version.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let ver = version
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let spec = match ver.as_deref() {
         Some(v) => format!("{name}@{v}"),
         None => name.clone(),
@@ -2271,14 +2561,20 @@ fn run_npm_view(spec: &str) -> Result<serde_json::Value, String> {
             Err(e) => return Err(format!("等待 npm 失败：{e}")),
         }
     }
-    let out = child.wait_with_output().map_err(|e| format!("读取 npm 输出失败：{e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("读取 npm 输出失败：{e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let brief = err.lines().take(3).collect::<Vec<_>>().join(" ");
         return Err(format!(
             "npm view 失败：{}",
-            if brief.is_empty() { "无输出".to_string() } else { brief }
+            if brief.is_empty() {
+                "无输出".to_string()
+            } else {
+                brief
+            }
         ));
     }
     // npm view --json 有时会返回数组（多版本命中），取第一个对象
@@ -2293,7 +2589,10 @@ fn run_npm_view(spec: &str) -> Result<serde_json::Value, String> {
 
 /// 更新 / 设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等）。
 #[tauri::command]
-pub async fn api_key_set(plugin_id: String, api_key: String) -> Result<super::build::SimpleOk, AppError> {
+pub async fn api_key_set(
+    plugin_id: String,
+    api_key: String,
+) -> Result<super::build::SimpleOk, AppError> {
     if api_key.trim().is_empty() {
         return Err(AppError::new("API_KEY_EMPTY", "密钥不能为空"));
     }
@@ -2327,18 +2626,55 @@ pub struct LocalExeHit {
 /// 绝不允许可执行脚本/下载/改配置/改 ACL/管理服务或计划任务/改卷影的二进制被导入为插件。
 const EXE_BLACKLIST: &[&str] = &[
     // 命令解释器 / 脚本宿主
-    "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "wscript",
+    "cscript",
+    "mshta",
+    "regsvr32",
     // 注册表 / 系统配置
-    "reg", "regedit", "msconfig", "gpedit", "bcdedit", "bootcfg", "sysprep",
+    "reg",
+    "regedit",
+    "msconfig",
+    "gpedit",
+    "bcdedit",
+    "bootcfg",
+    "sysprep",
     // 进程 / 服务 / 任务
-    "taskkill", "taskmgr", "tasklist", "shutdown", "schtasks", "sc", "net", "psexec",
+    "taskkill",
+    "taskmgr",
+    "tasklist",
+    "shutdown",
+    "schtasks",
+    "sc",
+    "net",
+    "psexec",
     // 文件系统破坏 / ACL / 卷
-    "diskpart", "format", "rmdir", "cipher", "takeown", "icacls", "cacls",
-    "attrib", "mklink", "replace", "vssadmin", "wbadmin", "fsutil",
+    "diskpart",
+    "format",
+    "rmdir",
+    "cipher",
+    "takeown",
+    "icacls",
+    "cacls",
+    "attrib",
+    "mklink",
+    "replace",
+    "vssadmin",
+    "wbadmin",
+    "fsutil",
     // 下载 / 执行远程内容（LOLBins）
-    "certutil", "bitsadmin", "forfiles", "rundll32", "wmic",
+    "certutil",
+    "bitsadmin",
+    "forfiles",
+    "rundll32",
+    "wmic",
     // 系统镜像 / 更新
-    "dism", "sfc", "wusa", "systemreset",
+    "dism",
+    "sfc",
+    "wusa",
+    "systemreset",
 ];
 
 /// 文件名（去扩展名、小写）是否命中系统高危黑名单（安全红线①）。
@@ -2359,7 +2695,12 @@ const SEARCH_MAX_HITS: usize = 30;
 /// 常用搜索根目录（存在才加入，避免缺目录时报错）。
 fn search_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA", "APPDATA"] {
+    for var in [
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ] {
         if let Ok(p) = std::env::var(var) {
             let b = PathBuf::from(p);
             if b.is_dir() {
@@ -2453,14 +2794,11 @@ fn where_fallback(keyword: &str) -> Vec<LocalExeHit> {
                 continue;
             }
             let p = Path::new(line);
-            if p
-                .extension()
+            if p.extension()
                 .and_then(|x| x.to_str())
                 .map(|x| x.eq_ignore_ascii_case("exe"))
                 .unwrap_or(false)
-                && !is_blacklisted_exe(
-                    p.file_name().and_then(|n| n.to_str()).unwrap_or(line),
-                )
+                && !is_blacklisted_exe(p.file_name().and_then(|n| n.to_str()).unwrap_or(line))
             {
                 out.push(LocalExeHit {
                     path: line.to_string(),
@@ -2501,7 +2839,10 @@ fn search_local_exe_impl(keyword: &str) -> Result<Vec<LocalExeHit>, AppError> {
     // `where` 兜底补漏（PATH 命中），去重
     if hits.len() < SEARCH_MAX_HITS {
         for h in where_fallback(kw) {
-            if hits.iter().all(|x| x.path.to_lowercase() != h.path.to_lowercase()) {
+            if hits
+                .iter()
+                .all(|x| x.path.to_lowercase() != h.path.to_lowercase())
+            {
                 hits.push(h);
                 if hits.len() >= SEARCH_MAX_HITS {
                     break;
@@ -2522,8 +2863,13 @@ pub async fn search_local_exe(keyword: String) -> Result<Vec<LocalExeHit>, AppEr
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum AutoInstallOutcome {
-    Installed { info: PluginInfo },
-    NeedsChoice { keyword: String, candidates: Vec<LocalExeHit> },
+    Installed {
+        info: PluginInfo,
+    },
+    NeedsChoice {
+        keyword: String,
+        candidates: Vec<LocalExeHit>,
+    },
 }
 
 /// 主脑「自动吞噬」编排：搜索 → 唯一则封装，多个则返回候选取舍，零个则报错。
@@ -2539,7 +2885,17 @@ pub(crate) fn auto_install_exe_in(
             format!("未在常用目录找到「{keyword}」，请确认已安装"),
         )),
         1 => {
-            let info = exe_to_plugin_in(base, &hits[0].path, None, None, None, Some("skill".to_string()), None, None, None)?;
+            let info = exe_to_plugin_in(
+                base,
+                &hits[0].path,
+                None,
+                None,
+                None,
+                Some("skill".to_string()),
+                None,
+                None,
+                None,
+            )?;
             Ok(AutoInstallOutcome::Installed { info })
         }
         _ => Ok(AutoInstallOutcome::NeedsChoice {
@@ -2561,7 +2917,17 @@ pub(crate) fn confirm_auto_install_in(base: &Path, exe_path: &str) -> Result<Plu
             format!("「{exe_path}」在黑名单内，禁止封装为插件"),
         ));
     }
-    exe_to_plugin_in(base, exe_path, None, None, None, Some("skill".to_string()), None, None, None)
+    exe_to_plugin_in(
+        base,
+        exe_path,
+        None,
+        None,
+        None,
+        Some("skill".to_string()),
+        None,
+        None,
+        None,
+    )
 }
 
 /// 插件管家「自动吞噬」：搜索 → 唯一则直接封装，多个则返回候选取舍。
@@ -2628,14 +2994,20 @@ pub struct GithubRepoCandidate {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum ScavengeOutcome {
-    Awaiting { keyword: String, repo: GithubRepoCandidate },
+    Awaiting {
+        keyword: String,
+        repo: GithubRepoCandidate,
+    },
 }
 
 /// GitHub API 搜索仓库（Star 排序），返回顶部候选列表。
 async fn github_search(keyword: &str) -> Result<Vec<GithubRepoItem>, AppError> {
     // GitHub API 在境外：必须直连，否则 reqwest 拾取沙箱注入的 HTTP_PROXY(127.0.0.1:52881)
     // 拦截境外域名 → 搜索失败。对齐 pollinations 502 修复（no_proxy 强制直连）。
-    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化 GitHub 客户端失败：{e}")))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("GH_CLIENT", format!("初始化 GitHub 客户端失败：{e}")))?;
     let resp = client
         .get(format!("{GITHUB_API}/search/repositories"))
         .header("User-Agent", "WebToExeLhm")
@@ -2674,7 +3046,10 @@ async fn github_search(keyword: &str) -> Result<Vec<GithubRepoItem>, AppError> {
             html_url: item["html_url"].as_str().unwrap_or("").to_string(),
             stars: item["stargazers_count"].as_u64().unwrap_or(0),
             description: item["description"].as_str().unwrap_or("").to_string(),
-            default_branch: item["default_branch"].as_str().unwrap_or("HEAD").to_string(),
+            default_branch: item["default_branch"]
+                .as_str()
+                .unwrap_or("HEAD")
+                .to_string(),
         });
     }
     Ok(out)
@@ -2686,7 +3061,10 @@ async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, A
     // 境外直连 no_proxy（对齐 502 修复）。实测：raw.githubusercontent.com 在本环境
     // 完全不可达（直连/代理均 HTTP 000/56），而 api.github.com 直连可达——故优先
     // 走 api /repos/{owner}/{repo}/readme（base64 解码），raw 仅作 fallback。
-    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化 README 客户端失败：{e}")))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("GH_CLIENT", format!("初始化 README 客户端失败：{e}")))?;
     let api_url = format!("{GITHUB_API}/repos/{owner}/{repo}/readme");
     if let Ok(r) = client
         .get(&api_url)
@@ -2701,9 +3079,7 @@ async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, A
                 if let Some(content) = v["content"].as_str() {
                     // base64 正文可能带换行分段，先去空白再解码
                     let compact: String = content.split_whitespace().collect();
-                    if let Ok(bytes) =
-                        base64::engine::general_purpose::STANDARD.decode(&compact)
-                    {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&compact) {
                         let text = String::from_utf8_lossy(&bytes).to_string();
                         if !text.trim().is_empty() {
                             return Ok(text);
@@ -2754,7 +3130,10 @@ async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, A
             }
         }
     }
-    Err(AppError::new("GH_README", format!("「{owner}/{repo}」README 拉取失败（GitHub api/raw + Gitee raw 均不可达或 404）")))
+    Err(AppError::new(
+        "GH_README",
+        format!("「{owner}/{repo}」README 拉取失败（GitHub api/raw + Gitee raw 均不可达或 404）"),
+    ))
 }
 
 /// 从 LLM 输出里提取 JSON 片段（容错：剥 ```json 围栏，取首个 { 到末个 }）。
@@ -2770,7 +3149,10 @@ fn extract_json_fragment(text: &str) -> String {
 }
 
 /// 免Key网关免费 LLM 评估 README：是否 CLI 可调用 + 符合需求。返回 (ok, reason)。
-async fn eval_readme_with_free_llm(readme: &str, keyword: &str) -> Result<(bool, String), AppError> {
+async fn eval_readme_with_free_llm(
+    readme: &str,
+    keyword: &str,
+) -> Result<(bool, String), AppError> {
     let token = crate::gateway::gateway_token();
     let body = serde_json::json!({
         "model": "auto",
@@ -2780,9 +3162,15 @@ async fn eval_readme_with_free_llm(readme: &str, keyword: &str) -> Result<(bool,
             { "role": "user", "content": format!("任务关键字：{keyword}\n\nREADME 摘要（最多 4000 字）：\n{}", &readme[..readme.len().min(4000)]) }
         ]
     });
-    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化评估客户端失败：{e}")))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("GH_CLIENT", format!("初始化评估客户端失败：{e}")))?;
     let resp = client
-        .post(format!("http://127.0.0.1:{}/v1/chat/completions", crate::gateway::active_port()))
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            crate::gateway::active_port()
+        ))
         .bearer_auth(&token)
         .json(&body)
         .timeout(std::time::Duration::from_secs(90))
@@ -2790,13 +3178,19 @@ async fn eval_readme_with_free_llm(readme: &str, keyword: &str) -> Result<(bool,
         .await
         .map_err(|e| AppError::new("GH_EVAL", format!("免费模型评估不可达：{e}")))?;
     if !resp.status().is_success() {
-        return Err(AppError::new("GH_EVAL", format!("免费模型评估返回 HTTP {}", resp.status().as_u16())));
+        return Err(AppError::new(
+            "GH_EVAL",
+            format!("免费模型评估返回 HTTP {}", resp.status().as_u16()),
+        ));
     }
     let v: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| AppError::new("GH_EVAL", format!("解析评估响应失败：{e}")))?;
-    let content = v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+    let content = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let parsed: serde_json::Value = serde_json::from_str(&extract_json_fragment(&content))
         .unwrap_or_else(|_| serde_json::json!({"ok": false, "reason": "评估响应非 JSON，无法确认 CLI 可调用性"}));
     let ok = parsed["ok"].as_bool().unwrap_or(false);
@@ -2812,12 +3206,18 @@ fn parse_github_repo(url: &str) -> Result<(String, String), AppError> {
         parts = parts[idx + 1..].to_vec();
     }
     if parts.len() < 2 {
-        return Err(AppError::new("GH_REPO", format!("无法解析 GitHub 仓库：{url}")));
+        return Err(AppError::new(
+            "GH_REPO",
+            format!("无法解析 GitHub 仓库：{url}"),
+        ));
     }
     let owner = parts[0].to_string();
     let repo = parts[1].trim_end_matches(".git").to_string();
     if owner.is_empty() || repo.is_empty() {
-        return Err(AppError::new("GH_REPO", format!("无法解析 GitHub 仓库：{url}")));
+        return Err(AppError::new(
+            "GH_REPO",
+            format!("无法解析 GitHub 仓库：{url}"),
+        ));
     }
     Ok((owner, repo))
 }
@@ -2832,8 +3232,7 @@ fn detect_cli_entry(dir: &Path) -> Option<String> {
                 let path = if let Some(s) = bin.as_str() {
                     Some(s.to_string())
                 } else if let Some(map) = bin.as_object() {
-                    map.values()
-                        .find_map(|x| x.as_str().map(|s| s.to_string()))
+                    map.values().find_map(|x| x.as_str().map(|s| s.to_string()))
                 } else {
                     None
                 };
@@ -2853,8 +3252,16 @@ fn detect_cli_entry(dir: &Path) -> Option<String> {
     }
     // 常见 CLI 入口文件名
     for candidate in [
-        "cli.js", "src/cli.js", "bin/cli.js", "bin.js", "index.js", "main.js",
-        "cli.mjs", "src/cli.mjs", "cli.ts", "src/main.ts",
+        "cli.js",
+        "src/cli.js",
+        "bin/cli.js",
+        "bin.js",
+        "index.js",
+        "main.js",
+        "cli.mjs",
+        "src/cli.mjs",
+        "cli.ts",
+        "src/main.ts",
     ] {
         if dir.join(candidate).exists() {
             return Some(candidate.to_string());
@@ -2876,27 +3283,45 @@ fn security_scan_dir(dir: &Path, owner: &str, repo: &str) -> Result<(), AppError
     }
 
     let mut danger: Vec<String> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir).max_depth(8).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(dir)
+        .max_depth(8)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         if !entry.file_type().is_file() {
             continue;
         }
         let p = entry.path();
         let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
 
         // ① 高危可执行扩展名（直接拒绝，不依赖内容）
-        if matches!(ext.as_str(), "exe" | "dll" | "bat" | "cmd" | "ps1" | "vbs" | "scr" | "msi" | "hta") {
+        if matches!(
+            ext.as_str(),
+            "exe" | "dll" | "bat" | "cmd" | "ps1" | "vbs" | "scr" | "msi" | "hta"
+        ) {
             danger.push(format!("高危可执行文件：{fname}"));
             continue;
         }
         // ② 黑名单文件名（复用 EXE_BLACKLIST 语义）
-        let stem = fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname).to_lowercase();
+        let stem = fname
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(fname)
+            .to_lowercase();
         if EXE_BLACKLIST.contains(&stem.as_str()) {
             danger.push(format!("黑名单工具：{fname}"));
             continue;
         }
         // ③ 可疑脚本模式：base64 大块 / eval+exec 密集 / 反弹 shell / 下载后执行
-        if matches!(ext.as_str(), "sh" | "py" | "js" | "mjs" | "pl" | "rb" | "php") {
+        if matches!(
+            ext.as_str(),
+            "sh" | "py" | "js" | "mjs" | "pl" | "rb" | "php"
+        ) {
             if let Ok(text) = std::fs::read_to_string(&p) {
                 let lower = text.to_lowercase();
                 let suspicious = lower.len() > 64 * 1024
@@ -2924,7 +3349,11 @@ fn security_scan_dir(dir: &Path, owner: &str, repo: &str) -> Result<(), AppError
 }
 
 /// GitHub 仓库 → skill 插件（下载 + 扫描 + 契约 + 热重载）。
-async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -> Result<PluginInfo, AppError> {
+async fn github_skill_to_plugin_in(
+    base: &Path,
+    repo_url: &str,
+    keyword: &str,
+) -> Result<PluginInfo, AppError> {
     github_skill_to_plugin_in_ex(base, repo_url, keyword, None).await
 }
 
@@ -2939,7 +3368,10 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
     let (owner, repo) = parse_github_repo(repo_url)?;
 
     // 1) 下载 ZIP（codeload，HEAD 解析默认分支）
-    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化下载客户端失败：{e}")))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("GH_CLIENT", format!("初始化下载客户端失败：{e}")))?;
     let zip_url = format!("{GITHUB_ZIP}/{owner}/{repo}/zip/refs/heads/HEAD");
     let resp = client
         .get(&zip_url)
@@ -2949,14 +3381,23 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
         .await
         .map_err(|e| AppError::new("GH_DOWNLOAD", format!("下载失败：{e}")))?;
     if !resp.status().is_success() {
-        return Err(AppError::new("GH_DOWNLOAD", format!("下载返回 HTTP {}", resp.status().as_u16())));
+        return Err(AppError::new(
+            "GH_DOWNLOAD",
+            format!("下载返回 HTTP {}", resp.status().as_u16()),
+        ));
     }
     let bytes = resp
         .bytes()
         .await
         .map_err(|e| AppError::new("GH_DOWNLOAD", format!("读取下载流失败：{e}")))?;
     if bytes.len() > GH_DOWNLOAD_MAX_BYTES {
-        return Err(AppError::new("GH_DOWNLOAD", format!("仓库超过 {} MB 上限，拒绝下载", GH_DOWNLOAD_MAX_BYTES / 1024 / 1024)));
+        return Err(AppError::new(
+            "GH_DOWNLOAD",
+            format!(
+                "仓库超过 {} MB 上限，拒绝下载",
+                GH_DOWNLOAD_MAX_BYTES / 1024 / 1024
+            ),
+        ));
     }
 
     // 2) 解压到临时目录（防 Zip Slip）
@@ -2985,7 +3426,10 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
         if let Some(mode) = entry.unix_mode() {
             if mode & 0o170000 == 0o120000 {
                 let _ = std::fs::remove_dir_all(&staging);
-                return Err(AppError::new("GH_SECURITY_RISK", "仓库包含符号链接，拒绝安装"));
+                return Err(AppError::new(
+                    "GH_SECURITY_RISK",
+                    "仓库包含符号链接，拒绝安装",
+                ));
             }
         }
         let name = entry.name().replace('\\', "/");
@@ -2996,22 +3440,32 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
         }
         let rel_path = Path::new(&rel);
         let bad = rel_path.components().any(|c| {
-            matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
         });
         if bad {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(AppError::new("GH_SECURITY_RISK", format!("仓库包含非法路径：{name}")));
+            return Err(AppError::new(
+                "GH_SECURITY_RISK",
+                format!("仓库包含非法路径：{name}"),
+            ));
         }
         let out = extract_dir.join(rel_path);
         if name.ends_with('/') {
-            std::fs::create_dir_all(&out).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+            std::fs::create_dir_all(&out)
+                .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
             continue;
         }
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
         }
-        let mut w = std::fs::File::create(&out).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-        std::io::copy(&mut entry, &mut w).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        let mut w = std::fs::File::create(&out)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::io::copy(&mut entry, &mut w)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     }
 
     // 3) 安全扫描（红线）
@@ -3034,7 +3488,9 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
     };
     let display = format!("{owner}/{repo}");
     let cli_entry = detect_cli_entry(&extract_dir);
-    let cli_hint = cli_entry.clone().unwrap_or_else(|| "(需手动确认入口)".to_string());
+    let cli_hint = cli_entry
+        .clone()
+        .unwrap_or_else(|| "(需手动确认入口)".to_string());
     let methods = vec!["get_system_prompt", "runExe"];
     let manifest = serde_json::json!({
         "id": id,
@@ -3047,6 +3503,11 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
         "runtime": "node",
         "enabled": enabled,
         "methods": methods,
+        "permissions": {
+            "spawn": true,
+            "data": { "read": true, "write": true },
+            "fs": { "read": true, "write": true }
+        },
         "hostMinVersion": "6.2.0",
         "ghRepo": repo_url,
         "ghCliEntry": cli_hint,
@@ -3070,7 +3531,10 @@ pub(crate) async fn github_skill_to_plugin_in_ex(
         "source": "github-scavenge",
         "repo": repo_url,
     });
-    if let Err(e) = std::fs::write(staging.join(".contract.json"), serde_json::to_string(&contract).unwrap_or_default()) {
+    if let Err(e) = std::fs::write(
+        staging.join(".contract.json"),
+        serde_json::to_string(&contract).unwrap_or_default(),
+    ) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")));
     }
@@ -3150,20 +3614,34 @@ process.stdin.on('data', (d) => {{
 pub async fn scavenge_skill(keyword: String) -> Result<ScavengeOutcome, AppError> {
     let kw = keyword.trim().to_string();
     if kw.is_empty() {
-        return Err(AppError::new("SEARCH_EMPTY_KEYWORD", "能力缺口关键字不能为空"));
+        return Err(AppError::new(
+            "SEARCH_EMPTY_KEYWORD",
+            "能力缺口关键字不能为空",
+        ));
     }
     let items = github_search(&kw).await?;
     if items.is_empty() {
-        return Err(AppError::new("GH_NO_MATCH", format!("GitHub 未找到「{kw}」相关开源工具")));
+        return Err(AppError::new(
+            "GH_NO_MATCH",
+            format!("GitHub 未找到「{kw}」相关开源工具"),
+        ));
     }
     let top = &items[0];
-    let readme = fetch_readme(&top.full_name.split('/').next().unwrap_or(""), &top.full_name.split('/').nth(1).unwrap_or(""), &top.default_branch).await?;
+    let readme = fetch_readme(
+        &top.full_name.split('/').next().unwrap_or(""),
+        &top.full_name.split('/').nth(1).unwrap_or(""),
+        &top.default_branch,
+    )
+    .await?;
     let excerpt = readme.chars().take(README_EXCERPT_LEN).collect::<String>();
     let (ok, reason) = eval_readme_with_free_llm(&excerpt, &kw).await?;
     if !ok {
         return Err(AppError::new(
             "GH_NO_MATCH",
-            format!("顶部候选「{}」评估未通过（{}），暂不自动安装", top.full_name, reason),
+            format!(
+                "顶部候选「{}」评估未通过（{}），暂不自动安装",
+                top.full_name, reason
+            ),
         ));
     }
     Ok(ScavengeOutcome::Awaiting {
@@ -3182,7 +3660,10 @@ pub async fn scavenge_skill(keyword: String) -> Result<ScavengeOutcome, AppError
 
 /// V8.0 用户点【允许并安装】后：下载 + 安全扫描 + 契约 + 热重载。
 #[tauri::command]
-pub async fn confirm_scavenge_skill(repo_url: String, keyword: String) -> Result<PluginInfo, AppError> {
+pub async fn confirm_scavenge_skill(
+    repo_url: String,
+    keyword: String,
+) -> Result<PluginInfo, AppError> {
     github_skill_to_plugin_in(&plugins_dir(), &repo_url, &keyword).await
 }
 
@@ -3315,9 +3796,8 @@ fn assemble_combo_skill_in(
 
     // staging 原子写入 → rename（与 exe_to_plugin_in 同模式，避免半成品目录）
     let plugins_root = base.to_path_buf();
-    std::fs::create_dir_all(&plugins_root).map_err(|e| {
-        AppError::internal().with_detail(format!("创建插件目录失败：{e}"))
-    })?;
+    std::fs::create_dir_all(&plugins_root)
+        .map_err(|e| AppError::internal().with_detail(format!("创建插件目录失败：{e}")))?;
     let staging = plugins_root.join(format!(".staging-combo-{ts}"));
     let final_dir = plugins_root.join(&id);
     let _ = std::fs::remove_dir_all(&staging);
@@ -3353,17 +3833,25 @@ fn assemble_combo_skill_in(
         "contractVersion": "0.1.0",
         "installedAt": ts,
         "source": "combo-assemble",
+        "signatureStatus": "local",
         "stepCount": clean.len()
     });
-    std::fs::write(staging.join(".contract.json"), serde_json::to_string(&contract).map_err(|e| AppError::internal().with_detail(e.to_string()))?)
-        .map_err(|e| AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")))?;
+    std::fs::write(
+        staging.join(".contract.json"),
+        serde_json::to_string(&contract)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+    )
+    .map_err(|e| AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")))?;
 
     if final_dir.exists() {
         let _ = std::fs::remove_dir_all(&final_dir);
     }
     if let Err(e) = std::fs::rename(&staging, &final_dir) {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(AppError::new("COMBO_RENAME", format!("移入插件目录失败：{e}")));
+        return Err(AppError::new(
+            "COMBO_RENAME",
+            format!("移入插件目录失败：{e}"),
+        ));
     }
     parse_plugin_info(&final_dir)
         .ok_or_else(|| AppError::new("COMBO_JSON", "写入后解析 plugin.json 失败"))
@@ -3377,13 +3865,7 @@ pub async fn assemble_combo_skill(
     requirement: String,
     steps: Vec<ComboStep>,
 ) -> Result<PluginInfo, AppError> {
-    assemble_combo_skill_in(
-        &plugins_dir(),
-        &name,
-        &description,
-        &requirement,
-        &steps,
-    )
+    assemble_combo_skill_in(&plugins_dir(), &name, &description, &requirement, &steps)
 }
 
 /// Self-Improving 级别三 · 源码自举：返回平台自身源码根（复用 `app::source_root`）。
@@ -3432,7 +3914,7 @@ pub fn get_plugins() -> Result<Vec<PluginInfo>, AppError> {
 /// install_plugin_zip(archivePath) -> PluginInfo
 #[tauri::command]
 pub async fn install_plugin_zip(archive_path: String) -> Result<PluginInfo, AppError> {
-    install_zip_to(&plugins_dir(), Path::new(&archive_path))
+    install_local_zip_to(&plugins_dir(), Path::new(&archive_path))
 }
 
 /// install_plugin_from_url(url, fileName?) -> PluginInfo
@@ -3463,7 +3945,7 @@ pub async fn install_plugin_from_url(
         .build()
         .map_err(|e| AppError::new("PLUGIN_IO", format!("初始化 HTTP 客户端失败：{e}")))?;
     let resp = client
-        .get(parsed)
+        .get(parsed.clone())
         .send()
         .await
         .map_err(|e| AppError::new("PLUGIN_IO", format!("下载插件失败：{e}")))?;
@@ -3485,8 +3967,8 @@ pub async fn install_plugin_from_url(
         .filter(|s| s.eq_ignore_ascii_case("zip"))
         .map(str::to_lowercase)
         .unwrap_or_else(|| "zip".to_string());
-    let tmp_path = std::env::temp_dir()
-        .join(format!("webtowex-plugin-{}.{}", uuid::Uuid::new_v4(), ext));
+    let tmp_path =
+        std::env::temp_dir().join(format!("webtowex-plugin-{}.{}", uuid::Uuid::new_v4(), ext));
     if let Err(e) = std::fs::write(&tmp_path, &bytes) {
         return Err(AppError::new(
             "PLUGIN_IO",
@@ -3494,8 +3976,24 @@ pub async fn install_plugin_from_url(
         ));
     }
 
-    // 4) 解压安装 + 5) 清理临时文件（无论成败都不留垃圾）
-    let result = install_zip_to(&plugins_dir(), &tmp_path);
+    // 4) 尝试同源 <url>.minisig；有签名必须验真，无签名按 unsigned 安装并提示风险。
+    let mut signature_url = parsed.clone();
+    signature_url.set_query(None);
+    signature_url.set_fragment(None);
+    let signed_path = format!("{}.minisig", signature_url.path());
+    signature_url.set_path(&signed_path);
+    let signature = match client.get(signature_url).send().await {
+        Ok(resp) if resp.status().is_success() => resp.text().await.ok().and_then(|raw| {
+            let decoded = crate::gateway::integrity::decode_key_file(&raw);
+            (!decoded.trim().is_empty()).then_some(decoded)
+        }),
+        _ => None,
+    };
+    let result = match signature.as_deref() {
+        Some(sig) => install_signed_zip_to(&plugins_dir(), &tmp_path, sig),
+        None => install_zip_to_with_status(&plugins_dir(), &tmp_path, "unsigned"),
+    };
+    // 5) 清理临时文件（无论成败都不留垃圾）
     let _ = std::fs::remove_file(&tmp_path);
     result
 }
@@ -3630,16 +4128,11 @@ pub async fn call_plugin_method(
 /// 删除成功后刷新 plugin_runtime 进程池缓存（驱逐该插件常驻进程，避免复用已删目录进程）。
 #[tauri::command]
 pub fn uninstall_plugin(plugin_id: String, purge_data: bool) -> Result<(), AppError> {
-    let dir = find_plugin_dir(&plugins_dir(), &plugin_id).ok_or_else(|| {
-        AppError::new(
-            "PLUGIN_NOT_FOUND",
-            format!("未找到插件：{plugin_id}"),
-        )
-    })?;
+    let dir = find_plugin_dir(&plugins_dir(), &plugin_id)
+        .ok_or_else(|| AppError::new("PLUGIN_NOT_FOUND", format!("未找到插件：{plugin_id}")))?;
     if purge_data {
-        std::fs::remove_dir_all(&dir).map_err(|e| {
-            AppError::internal().with_detail(format!("删除插件目录失败：{e}"))
-        })?;
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| AppError::internal().with_detail(format!("删除插件目录失败：{e}")))?;
     } else {
         // 保留 data/，删其余（文件 + 非 data 子目录）
         if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -3664,15 +4157,10 @@ pub fn uninstall_plugin(plugin_id: String, purge_data: bool) -> Result<(), AppEr
 /// get_plugin_detail(pluginId) -> PluginInfo（契约 §3.1 配套）
 #[tauri::command]
 pub fn get_plugin_detail(plugin_id: String) -> Result<PluginInfo, AppError> {
-    let dir = find_plugin_dir(&plugins_dir(), &plugin_id).ok_or_else(|| {
-        AppError::new(
-            "PLUGIN_NOT_FOUND",
-            format!("未找到插件：{plugin_id}"),
-        )
-    })?;
-    parse_plugin_info(&dir).ok_or_else(|| {
-        AppError::new("PLUGIN_JSON", format!("解析插件 {plugin_id} 失败"))
-    })
+    let dir = find_plugin_dir(&plugins_dir(), &plugin_id)
+        .ok_or_else(|| AppError::new("PLUGIN_NOT_FOUND", format!("未找到插件：{plugin_id}")))?;
+    parse_plugin_info(&dir)
+        .ok_or_else(|| AppError::new("PLUGIN_JSON", format!("解析插件 {plugin_id} 失败")))
 }
 
 // ---------------------------------------------------------------------------
@@ -3714,10 +4202,8 @@ mod tests {
     }
 
     fn tmp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "webtoexe-plugin-{tag}-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("webtoexe-plugin-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -3728,7 +4214,14 @@ mod tests {
     static NODE_CHECK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// 写一个假 plugin.json 到 dir。
-    fn write_plugin_json(dir: &Path, id: &str, name: &str, version: &str, ptype: &str, enabled: bool) {
+    fn write_plugin_json(
+        dir: &Path,
+        id: &str,
+        name: &str,
+        version: &str,
+        ptype: &str,
+        enabled: bool,
+    ) {
         std::fs::create_dir_all(dir).unwrap();
         let json = serde_json::json!({
             "id": id,
@@ -3737,7 +4230,11 @@ mod tests {
             "type": ptype,
             "enabled": enabled,
         });
-        std::fs::write(dir.join("plugin.json"), serde_json::to_string_pretty(&json).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&json).unwrap(),
+        )
+        .unwrap();
     }
 
     /// 用 zip crate 生成一个测试 zip（entries: 文件名 → 内容）。
@@ -3752,12 +4249,98 @@ mod tests {
         w.finish().unwrap();
     }
 
+    #[test]
+    fn signed_zip_requires_valid_minisign_and_marks_verified() {
+        let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let base = tmp_dir("signed-install");
+        let zip = base.join("signed.zip");
+        make_zip(
+            &zip,
+            &[("plugin.json", br#"{"id":"signed","name":"Signed plugin"}"#)],
+        );
+        let bytes = std::fs::read(&zip).unwrap();
+        let sig = minisign::sign(
+            Some(&kp.pk),
+            &kp.sk,
+            std::io::Cursor::new(&bytes),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let info = install_signed_zip_to_with_key(&base, &zip, &sig.to_string(), &kp.pk)
+            .expect("有效 minisign 签名应允许安装");
+        assert_eq!(info.signature_status, "verified");
+
+        let other = tmp_dir("signed-install-tampered");
+        let tampered_zip = other.join("tampered.zip");
+        let mut tampered = bytes.clone();
+        tampered[0] ^= 0x01;
+        std::fs::write(&tampered_zip, tampered).unwrap();
+        let err = install_signed_zip_to_with_key(&other, &tampered_zip, &sig.to_string(), &kp.pk)
+            .expect_err("ZIP 任一字节变化都必须验签失败");
+        assert_eq!(err.code, "PLUGIN_SIGNATURE_INVALID");
+        assert!(!other.join("signed").exists(), "验签失败不得落插件目录");
+
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::remove_dir_all(&other).ok();
+    }
+
+    #[test]
+    fn install_rejects_unknown_permission_fields() {
+        let base = tmp_dir("permission-typo");
+        let zip = base.join("bad.zip");
+        make_zip(
+            &zip,
+            &[(
+                "plugin.json",
+                br#"{"id":"bad-perm","name":"Bad","permissions":{"spawnAll":true}}"#,
+            )],
+        );
+        let err = install_zip_to(&base, &zip).expect_err("拼错的权限字段不得静默忽略");
+        assert_eq!(err.code, "PLUGIN_JSON");
+        assert!(!base.join("bad-perm").exists());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn install_rejects_unsafe_listen_permissions() {
+        for (tag, listen) in [
+            ("public-host", serde_json::json!({"host":"0.0.0.0","port":8080})),
+            ("zero-port", serde_json::json!({"port":0})),
+            ("privileged", serde_json::json!({"port":80})),
+            ("bad-range", serde_json::json!({"port":[9000,8000]})),
+        ] {
+            let base = tmp_dir(tag);
+            let zip = base.join("bad.zip");
+            let manifest = serde_json::json!({
+                "id": "bad-listen",
+                "name": "Bad listen",
+                "permissions": {"listen": listen}
+            });
+            let raw = serde_json::to_string(&manifest).unwrap();
+            make_zip(&zip, &[("plugin.json", raw.as_bytes())]);
+            let err = install_zip_to(&base, &zip)
+                .expect_err("非回环地址、0/特权端口和倒置范围都必须拒绝");
+            assert_eq!(err.code, "PLUGIN_PERMISSION_DENIED", "case={tag}");
+            assert!(!base.join("bad-listen").exists(), "case={tag}");
+            std::fs::remove_dir_all(&base).ok();
+        }
+    }
+
     // ---- 1. get_plugins：正确解析假 plugin.json ----
     #[test]
     fn get_plugins_parses_plugin_json() {
         let base = tmp_dir("scan");
         write_plugin_json(&base.join("demo"), "demo", "演示插件", "1.2.3", "rpa", true);
-        write_plugin_json(&base.join("net"), "net-plugin", "网络助手", "0.9.0", "web", false);
+        write_plugin_json(
+            &base.join("net"),
+            "net-plugin",
+            "网络助手",
+            "0.9.0",
+            "web",
+            false,
+        );
         // 无 plugin.json 的目录应被跳过
         std::fs::create_dir_all(base.join("junk")).unwrap();
 
@@ -3769,7 +4352,10 @@ mod tests {
         assert_eq!(demo.plugin_type, "rpa");
         assert!(demo.enabled);
         assert_eq!(demo.dir.as_deref(), Some("demo"));
-        let net = list.iter().find(|p| p.id == "net-plugin").expect("应有 net-plugin");
+        let net = list
+            .iter()
+            .find(|p| p.id == "net-plugin")
+            .expect("应有 net-plugin");
         assert!(!net.enabled, "net-plugin 应处于禁用状态");
         std::fs::remove_dir_all(&base).ok();
     }
@@ -3795,10 +4381,16 @@ mod tests {
             "enabled": true,
         });
         let zip = base.join("hello.zip");
-        make_zip(&zip, &[
-            ("hello/plugin.json", serde_json::to_string_pretty(&manifest).unwrap().as_bytes()),
-            ("hello/main.js", b"console.log('hi');"),
-        ]);
+        make_zip(
+            &zip,
+            &[
+                (
+                    "hello/plugin.json",
+                    serde_json::to_string_pretty(&manifest).unwrap().as_bytes(),
+                ),
+                ("hello/main.js", b"console.log('hi');"),
+            ],
+        );
 
         let info = install_zip_to(&base, &zip).expect("安装应成功");
         assert_eq!(info.id, "hello");
@@ -3824,13 +4416,20 @@ mod tests {
         let base = tmp_dir("install-evil");
         let zip = base.join("evil.zip");
         // 恶意 entry：路径穿越 ../，企图逃出 plugins/
-        make_zip(&zip, &[
-            ("plugin.json", br#"{"id":"evil","name":"evil"}"#),
-            ("../evil.txt", b"pwned"),
-        ]);
+        make_zip(
+            &zip,
+            &[
+                ("plugin.json", br#"{"id":"evil","name":"evil"}"#),
+                ("../evil.txt", b"pwned"),
+            ],
+        );
 
         let err = install_zip_to(&base, &zip).expect_err("必须拒绝 ../ 路径穿越");
-        assert_eq!(err.code, "PLUGIN_UNSAFE", "应报 PLUGIN_UNSAFE：{}", err.message);
+        assert_eq!(
+            err.code, "PLUGIN_UNSAFE",
+            "应报 PLUGIN_UNSAFE：{}",
+            err.message
+        );
         // 越界文件绝不能写出 plugins/ 之外
         let parent = base.parent().unwrap();
         assert!(
@@ -3947,8 +4546,8 @@ mod tests {
         for bp in BUILTIN_PLUGINS {
             let dir = find_plugin_dir(&base, bp.id)
                 .unwrap_or_else(|| panic!("内置插件应被种子：{}", bp.id));
-            let info = parse_plugin_info(&dir)
-                .unwrap_or_else(|| panic!("{} manifest 应可解析", bp.id));
+            let info =
+                parse_plugin_info(&dir).unwrap_or_else(|| panic!("{} manifest 应可解析", bp.id));
             assert_eq!(info.id, bp.id);
             // 入口文件已落盘（按 entry_name）
             assert!(
@@ -3996,8 +4595,7 @@ mod tests {
     fn builtin_provider_stress_test_seeded() {
         let base = tmp_dir("builtin-stress");
         seed_builtin_to(&base);
-        let dir = find_plugin_dir(&base, "provider-stress-test")
-            .expect("压力测试插件应被种子");
+        let dir = find_plugin_dir(&base, "provider-stress-test").expect("压力测试插件应被种子");
         let info = parse_plugin_info(&dir).expect("manifest 应可解析");
         assert_eq!(info.plugin_type, "provider");
         assert_eq!(info.runtime, "node");
@@ -4154,7 +4752,11 @@ mod tests {
         .unwrap();
         std::fs::write(src.join("index.mjs"), b"// web-tool entry\n").unwrap();
         std::fs::write(src.join("dom.html"), b"<div>hello</div>").unwrap();
-        std::fs::write(src.join(".contract.json"), br#"{"contractVersion":"0.1.0"}"#).unwrap();
+        std::fs::write(
+            src.join(".contract.json"),
+            br#"{"contractVersion":"0.1.0"}"#,
+        )
+        .unwrap();
 
         // 2) zip_directory 打包
         let zip = base.join("web-tool.zip");
@@ -4168,7 +4770,10 @@ mod tests {
         assert_eq!(info.plugin_type, "web-tool", "type 应映射为 web-tool");
         assert_eq!(info.runtime, "node");
         assert_eq!(info.entry, "index.mjs");
-        assert!(info.methods.contains(&"getDom".to_string()), "应声明 getDom");
+        assert!(
+            info.methods.contains(&"getDom".to_string()),
+            "应声明 getDom"
+        );
         assert!(info.enabled);
 
         // 4) 文件落盘且 dom.html 内容原样保留
@@ -4206,9 +4811,14 @@ mod tests {
             None,
         )
         .expect("导入应成功");
-        assert!(info.id.starts_with("local-tool-"), "id 应 local-tool- 前缀：{}", info.id);
+        assert!(
+            info.id.starts_with("local-tool-"),
+            "id 应 local-tool- 前缀：{}",
+            info.id
+        );
         assert_eq!(info.plugin_type, "skill");
         assert_eq!(info.runtime, "node");
+        assert_eq!(info.signature_status, "local", "宿主本地生成应写入 local 回执");
         assert_eq!(info.entry, "index.mjs");
         assert!(info.methods.contains(&"get_system_prompt".to_string()));
         assert!(info.methods.contains(&"runExe".to_string()));
@@ -4225,10 +4835,9 @@ mod tests {
         assert!(dir.join(".contract.json").is_file());
 
         // manifest 自定义字段 + systemPrompt 注入
-        let manifest: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
-        )
-        .unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("plugin.json")).unwrap())
+                .unwrap();
         assert_eq!(manifest["exePath"], "bin/mytool.exe");
         assert_eq!(manifest["exeName"], "mytool.exe");
         assert_eq!(manifest["exeArgs"], "-i in.mp4");
@@ -4236,13 +4845,22 @@ mod tests {
         // V8.6：长任务超时由插件声明（默认 30s），并提供后台任务通道
         assert_eq!(manifest["timeoutMs"], 30000, "默认超时应为 30s 而非 5s");
         let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
-        assert!(idx.contains("manifest.timeoutMs"), "超时应从 plugin.json 读取");
+        assert!(
+            idx.contains("manifest.timeoutMs"),
+            "超时应从 plugin.json 读取"
+        );
         assert!(idx.contains("runExeAsync"), "index.mjs 应含后台任务入口");
         assert!(idx.contains("pollExe"), "index.mjs 应含进度轮询");
         assert!(idx.contains("killExe"), "index.mjs 应含任务强杀");
-        assert!(!idx.contains("const RUNEXE_TIMEOUT_MS = 5000"), "不得再写死 5 秒");
+        assert!(
+            !idx.contains("const RUNEXE_TIMEOUT_MS = 5000"),
+            "不得再写死 5 秒"
+        );
         assert!(idx.contains("runExe"), "index.mjs 应含 runExe");
-        assert!(idx.contains("child_process"), "index.mjs 应 import child_process");
+        assert!(
+            idx.contains("child_process"),
+            "index.mjs 应 import child_process"
+        );
         assert!(idx.contains("我的工具"), "systemPrompt 应注入工具名");
         // 安全加固：危险命令硬拦截 + 铁律注入 + runExe 沙箱超时强杀
         assert!(idx.contains("DANGEROUS"), "index.mjs 应含危险命令清单");
@@ -4252,8 +4870,14 @@ mod tests {
         );
         assert!(idx.contains("安全铁律"), "systemPrompt 应含安全铁律");
         // V6.3 安全加固：runExe 超时强杀（进程树）+ 危险清单补全
-        assert!(idx.contains("RUNEXE_TIMEOUT_MS"), "index.mjs 应含超时强杀常量");
-        assert!(idx.contains("taskkill"), "index.mjs 超时应 taskkill /T 强杀进程树");
+        assert!(
+            idx.contains("RUNEXE_TIMEOUT_MS"),
+            "index.mjs 应含超时强杀常量"
+        );
+        assert!(
+            idx.contains("taskkill"),
+            "index.mjs 超时应 taskkill /T 强杀进程树"
+        );
         assert!(idx.contains("regsvr32"), "DANGEROUS 应含 regsvr32");
         assert!(idx.contains("certutil"), "DANGEROUS 应含 certutil");
 
@@ -4308,21 +4932,33 @@ Usage: tool [options]
   -h, --help            显示帮助
 "#;
         let args = parse_help_args(help);
-        let input = args.iter().find(|a| a.flag == "--input").expect("应解析 --input");
+        let input = args
+            .iter()
+            .find(|a| a.flag == "--input")
+            .expect("应解析 --input");
         assert_eq!(input.aliases, vec!["-i".to_string()]);
         assert_eq!(input.value.as_deref(), Some("FILE"));
         assert!(input.required, "<FILE> 的值必填");
         assert_eq!(input.desc, "输入文件");
 
-        let output = args.iter().find(|a| a.flag == "--output").expect("应解析 --output");
+        let output = args
+            .iter()
+            .find(|a| a.flag == "--output")
+            .expect("应解析 --output");
         assert_eq!(output.value.as_deref(), Some("PATH"));
         assert!(!output.required, "裸大写占位符不强制必填");
 
-        let yes = args.iter().find(|a| a.flag == "--yes").expect("应解析 --yes");
+        let yes = args
+            .iter()
+            .find(|a| a.flag == "--yes")
+            .expect("应解析 --yes");
         assert!(yes.value.is_none());
         assert_eq!(yes.desc, "覆盖确认");
 
-        let quality = args.iter().find(|a| a.flag == "--quality").expect("等号写法也应解析");
+        let quality = args
+            .iter()
+            .find(|a| a.flag == "--quality")
+            .expect("等号写法也应解析");
         assert_eq!(quality.value.as_deref(), Some("QUALITY"));
     }
 
@@ -4338,8 +4974,18 @@ Usage: tool [options]
         let base = tmp_dir("exetool-bad");
         let txt = base.join("notes.txt");
         std::fs::write(&txt, b"hi").unwrap();
-        let err = exe_to_plugin_in(&base, txt.to_str().unwrap(), None, None, None, None, None, None, None)
-            .expect_err("非 exe 应报错");
+        let err = exe_to_plugin_in(
+            &base,
+            txt.to_str().unwrap(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("非 exe 应报错");
         assert_eq!(err.code, "EXE_TOOL_SRC");
         let err2 = exe_to_plugin_in(
             &base,
@@ -4372,8 +5018,7 @@ Usage: tool [options]
         }
         assert!(
             hits.iter().any(|h| {
-                h.name.to_lowercase().starts_with("git")
-                    || h.path.to_lowercase().contains("git")
+                h.name.to_lowercase().starts_with("git") || h.path.to_lowercase().contains("git")
             }),
             "命中项应包含 git"
         );
@@ -4399,25 +5044,51 @@ Usage: tool [options]
         assert!(info.methods.contains(&"runExe".to_string()));
         // manifest 写入 interactionType=gui
         let dir = base.join(&info.id);
-        let manifest: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
-        )
-        .unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("plugin.json")).unwrap())
+                .unwrap();
         assert_eq!(manifest["interactionType"], "gui");
         // index.mjs 注入 GUI 常量 + checkOutput + 启动探测
         let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
-        assert!(idx.contains("const IS_GUI = true"), "GUI 模式 IS_GUI 应为 true");
-        assert!(idx.contains("function checkOutput"), "index.mjs 应含 checkOutput");
-        assert!(idx.contains("GUI_LAUNCH_DETECT_MS"), "应含 GUI 启动探测常量");
+        assert!(
+            idx.contains("const IS_GUI = true"),
+            "GUI 模式 IS_GUI 应为 true"
+        );
+        assert!(
+            idx.contains("function checkOutput"),
+            "index.mjs 应含 checkOutput"
+        );
+        assert!(
+            idx.contains("GUI_LAUNCH_DETECT_MS"),
+            "应含 GUI 启动探测常量"
+        );
         assert!(idx.contains("launched"), "runExe 应返回 launched 标记");
         // systemPrompt 注入 GUI 指引
         assert!(idx.contains("GUI 交互铁律"), "systemPrompt 应含 GUI 铁律");
-        assert!(idx.contains("open_app"), "systemPrompt 应指引用 open_app 启动");
-        assert!(idx.contains("wait_for_window"), "systemPrompt 应指引先等窗口出现");
-        assert!(idx.contains("desktop_snapshot"), "systemPrompt 应指引真实存在的桌面眼工具");
-        assert!(idx.contains("desktop_look"), "systemPrompt 应指引无 UIA 树时看图");
-        assert!(!idx.contains("wte_shot"), "不得再引用不存在的 wte_shot 工具");
-        assert!(!idx.contains("simulate_click"), "不得再引用不存在的 simulate_click 工具");
+        assert!(
+            idx.contains("open_app"),
+            "systemPrompt 应指引用 open_app 启动"
+        );
+        assert!(
+            idx.contains("wait_for_window"),
+            "systemPrompt 应指引先等窗口出现"
+        );
+        assert!(
+            idx.contains("desktop_snapshot"),
+            "systemPrompt 应指引真实存在的桌面眼工具"
+        );
+        assert!(
+            idx.contains("desktop_look"),
+            "systemPrompt 应指引无 UIA 树时看图"
+        );
+        assert!(
+            !idx.contains("wte_shot"),
+            "不得再引用不存在的 wte_shot 工具"
+        );
+        assert!(
+            !idx.contains("simulate_click"),
+            "不得再引用不存在的 simulate_click 工具"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -4461,7 +5132,10 @@ Usage: tool [options]
             None,
             Some("gui".to_string()),
             Some("--input {input} --output {output}".to_string()),
-            Some(vec!["out/result.json".to_string(), "out/log.txt".to_string()]),
+            Some(vec![
+                "out/result.json".to_string(),
+                "out/log.txt".to_string(),
+            ]),
         )
         .expect("GUI 封装应成功");
         assert_eq!(info.interaction_type, "gui");
@@ -4473,15 +5147,20 @@ Usage: tool [options]
         assert_eq!(info.output_files.len(), 2, "outputFiles 应写入");
 
         let dir = base.join(&info.id);
-        let manifest: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(manifest["exeArgsTemplate"], "--input {input} --output {output}");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            manifest["exeArgsTemplate"],
+            "--input {input} --output {output}"
+        );
         assert_eq!(manifest["outputFiles"].as_array().map(|a| a.len()), Some(2));
         let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
         assert!(idx.contains("EXE_ARGS_TEMPLATE"), "应含模板常量");
-        assert!(idx.contains("--input {input} --output {output}"), "模板应注入");
+        assert!(
+            idx.contains("--input {input} --output {output}"),
+            "模板应注入"
+        );
         assert!(idx.contains("resolveArgs"), "应含参数模板解析函数");
         assert!(idx.contains("OUTPUT_FILES"), "应含产物清单常量");
         assert!(idx.contains("out/result.json"), "产物清单应注入");
@@ -4545,26 +5224,65 @@ Usage: tool [options]
     fn blacklist_rejects_system_tools() {
         // 纯函数：文件名（去扩展名、小写）命中黑名单（含 V6.3 补全的 LOLBins）
         for name in [
-            "cmd.exe", "powershell.exe", "PWSh.EXE", "regedit.exe", "taskkill.exe",
-            "diskpart.exe", "format.exe", "mshta.exe", "rundll32.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "PWSh.EXE",
+            "regedit.exe",
+            "taskkill.exe",
+            "diskpart.exe",
+            "format.exe",
+            "mshta.exe",
+            "rundll32.exe",
             // V6.3 安全加固新增：脚本宿主 / 下载执行 / 改配置 / 服务计划任务
-            "wscript.exe", "cscript.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe",
-            "schtasks.exe", "forfiles.exe", "wmic.exe", "sc.exe", "net.exe",
-            "dism.exe", "sfc.exe", "vssadmin.exe", "wbadmin.exe", "gpedit.exe",
-            "cacls.exe", "mklink.exe", "reg.exe", "psexec.exe",
+            "wscript.exe",
+            "cscript.exe",
+            "regsvr32.exe",
+            "certutil.exe",
+            "bitsadmin.exe",
+            "schtasks.exe",
+            "forfiles.exe",
+            "wmic.exe",
+            "sc.exe",
+            "net.exe",
+            "dism.exe",
+            "sfc.exe",
+            "vssadmin.exe",
+            "wbadmin.exe",
+            "gpedit.exe",
+            "cacls.exe",
+            "mklink.exe",
+            "reg.exe",
+            "psexec.exe",
         ] {
             assert!(is_blacklisted_exe(name), "{name} 应在黑名单");
         }
         // 安全工具不受影响
-        for name in ["ffmpeg.exe", "node.exe", "git.exe", "Trae.exe", "code.exe", "python.exe"] {
+        for name in [
+            "ffmpeg.exe",
+            "node.exe",
+            "git.exe",
+            "Trae.exe",
+            "code.exe",
+            "python.exe",
+        ] {
             assert!(!is_blacklisted_exe(name), "{name} 不应在黑名单");
         }
         // 入口统一拦截：exe_to_plugin_in 对黑名单 exe 直接拒绝（第一道保险）
         let base = tmp_dir("blacklist");
         let cmd = base.join("cmd.exe");
         std::fs::write(&cmd, b"MZ fake").unwrap();
-        let err = exe_to_plugin_in(&base, cmd.to_str().unwrap(), None, None, None, None, None, None, None)
-            .expect_err("黑名单 exe 应被 exe_to_plugin_in 拒绝");
+        let err = exe_to_plugin_in(
+            &base,
+            cmd.to_str().unwrap(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("黑名单 exe 应被 exe_to_plugin_in 拒绝");
         assert_eq!(err.code, "EXE_TOOL_BLACKLIST");
         // confirm_auto_install_in 复验黑名单（第二道保险：即使绕过搜索直接确认也被拒）
         let err2 = confirm_auto_install_in(&base, cmd.to_str().unwrap())
@@ -4573,8 +5291,8 @@ Usage: tool [options]
         // 非黑名单正常 exe 可被 confirm 封装（路径存在性校验后续由 exe_to_plugin_in 承担）
         let ok = base.join("ffmpeg.exe");
         std::fs::write(&ok, b"MZ fake").unwrap();
-        let info = confirm_auto_install_in(&base, ok.to_str().unwrap())
-            .expect("非黑名单 exe 应封装成功");
+        let info =
+            confirm_auto_install_in(&base, ok.to_str().unwrap()).expect("非黑名单 exe 应封装成功");
         assert!(info.id.starts_with("local-tool-"));
         std::fs::remove_dir_all(&base).ok();
     }
@@ -4598,10 +5316,16 @@ Usage: tool [options]
         .expect("rest API 应封装成功");
 
         assert_eq!(info.plugin_type, "api", "插件类型应为 api");
-        assert!(info.id.starts_with("local-api-"), "id 应为 local-api-*：{}", info.id);
+        assert_eq!(info.signature_status, "local", "宿主本地生成应写入 local 回执");
+        assert!(
+            info.id.starts_with("local-api-"),
+            "id 应为 local-api-*：{}",
+            info.id
+        );
 
         // plugin.json：结构 + 无明文 Key
-        let manifest_raw = std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap();
+        let manifest_raw =
+            std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap();
         assert!(
             !manifest_raw.contains(KEY),
             "plugin.json 绝不允许出现明文 API Key"
@@ -4623,7 +5347,10 @@ Usage: tool [options]
         let adapter = std::fs::read_to_string(base.join(&info.id).join("index.mjs")).unwrap();
         assert!(adapter.contains("callApi"), "适配器应实现 callApi");
         assert!(adapter.contains("fetch("), "REST 形态应使用全局 fetch");
-        assert!(adapter.contains("WTE_PLUGIN_SECRET"), "适配器应引用 WTE_PLUGIN_SECRET");
+        assert!(
+            adapter.contains("WTE_PLUGIN_SECRET"),
+            "适配器应引用 WTE_PLUGIN_SECRET"
+        );
         assert!(adapter.contains("Authorization"), "应注入 Bearer 头");
         assert!(!adapter.contains(KEY), "适配器源码绝不允许内嵌明文 Key");
 
@@ -4656,14 +5383,18 @@ Usage: tool [options]
         )
         .expect("mcp 应封装成功");
         assert_eq!(info.plugin_type, "api");
-        let m: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap())
-                .unwrap();
+        let m: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(m["apiKind"], "mcp");
         assert_eq!(m["runtime"], "node");
 
         let adapter = std::fs::read_to_string(base.join(&info.id).join("index.mjs")).unwrap();
-        assert!(adapter.contains("child_process"), "MCP 形态应 import child_process");
+        assert!(
+            adapter.contains("child_process"),
+            "MCP 形态应 import child_process"
+        );
         assert!(adapter.contains("spawn("), "MCP 形态应使用 spawn");
         assert!(adapter.contains("DANGEROUS"), "应带危险命令黑名单");
         assert!(adapter.contains("blocked: dangerous"), "应拦截危险命令");
@@ -4671,8 +5402,14 @@ Usage: tool [options]
         assert!(adapter.contains("tools/list"), "必须支持 tools/list");
         assert!(adapter.contains("tools/call"), "必须支持 tools/call");
         assert!(adapter.contains("jsonrpc"), "必须是 JSON-RPC 2.0 帧");
-        assert!(!adapter.contains("timeout 5000ms"), "旧实现「等 5 秒抓 stdout」必须移除");
-        assert!(adapter.contains("get_system_prompt"), "应实现 get_system_prompt");
+        assert!(
+            !adapter.contains("timeout 5000ms"),
+            "旧实现「等 5 秒抓 stdout」必须移除"
+        );
+        assert!(
+            adapter.contains("get_system_prompt"),
+            "应实现 get_system_prompt"
+        );
 
         std::fs::remove_dir_all(&base).ok();
     }
@@ -4709,7 +5446,10 @@ Usage: tool [options]
 
         for (kind, ep) in [
             ("rest", "https://api.xxx.com/v1"),
-            ("mcp", "npx -y @modelcontextprotocol/server-filesystem ./data"),
+            (
+                "mcp",
+                "npx -y @modelcontextprotocol/server-filesystem ./data",
+            ),
         ] {
             let _node_guard = NODE_CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let base = tmp_dir(&format!("api-syntax-{kind}"));
@@ -4734,13 +5474,29 @@ Usage: tool [options]
     fn combo_assemble_creates_skill_plugin() {
         let base = tmp_dir("combo-assemble");
         let steps = vec![
-            ComboStep { name: "apply_patch".into(), args: serde_json::json!({"path": "src/main.cpp", "patch": "SEARCH\nREPLACE"}) },
-            ComboStep { name: "write_file".into(), args: serde_json::json!({"code": "int main(){}"}) },
-            ComboStep { name: "compile".into(), args: serde_json::json!({}) },
+            ComboStep {
+                name: "apply_patch".into(),
+                args: serde_json::json!({"path": "src/main.cpp", "patch": "SEARCH\nREPLACE"}),
+            },
+            ComboStep {
+                name: "write_file".into(),
+                args: serde_json::json!({"code": "int main(){}"}),
+            },
+            ComboStep {
+                name: "compile".into(),
+                args: serde_json::json!({}),
+            },
         ];
-        let info = assemble_combo_skill_in(&base, "Qt 编译报错修复 SOP", "复现 Qt 修复路径", "做一个 Qt 程序", &steps)
-            .expect("组装应成功");
+        let info = assemble_combo_skill_in(
+            &base,
+            "Qt 编译报错修复 SOP",
+            "复现 Qt 修复路径",
+            "做一个 Qt 程序",
+            &steps,
+        )
+        .expect("组装应成功");
         assert_eq!(info.plugin_type, "skill");
+        assert_eq!(info.signature_status, "local", "宿主本地组装应写入 local 回执");
         assert!(info.id.starts_with("combo-"), "id 应为 combo- 前缀");
 
         let manifest: serde_json::Value = serde_json::from_str(
@@ -4754,13 +5510,19 @@ Usage: tool [options]
         assert_eq!(manifest["methods"][1], "runSteps");
 
         let mjs = std::fs::read_to_string(base.join(&info.id).join("index.mjs")).unwrap();
-        assert!(mjs.contains("get_system_prompt"), "应实现 get_system_prompt");
+        assert!(
+            mjs.contains("get_system_prompt"),
+            "应实现 get_system_prompt"
+        );
         assert!(mjs.contains("runSteps"), "应实现 runSteps");
         assert!(mjs.contains("apply_patch"), "应内嵌步骤名");
         assert!(mjs.contains("STEPS"), "应内嵌 STEPS 数组");
         assert!(mjs.contains("组合技能"), "应内嵌组合技能提示");
 
-        assert!(base.join(&info.id).join(".contract.json").is_file(), "应有安装回执");
+        assert!(
+            base.join(&info.id).join(".contract.json").is_file(),
+            "应有安装回执"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -4768,7 +5530,10 @@ Usage: tool [options]
     fn combo_assemble_rejects_empty_steps() {
         let base = tmp_dir("combo-empty");
         let err = assemble_combo_skill_in(&base, "空技能", "", "", &[]).unwrap_err();
-        assert_eq!(err.code, "COMBO_EMPTY_STEPS", "空步骤应报 COMBO_EMPTY_STEPS");
+        assert_eq!(
+            err.code, "COMBO_EMPTY_STEPS",
+            "空步骤应报 COMBO_EMPTY_STEPS"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -4864,13 +5629,18 @@ Usage: tool [options]
         let mut line = String::new();
         {
             use std::io::{BufRead, BufReader};
-            BufReader::new(stdout).read_line(&mut line).expect("读响应行");
+            BufReader::new(stdout)
+                .read_line(&mut line)
+                .expect("读响应行");
         }
         let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
         assert_eq!(resp["id"], 1);
         assert_eq!(resp["result"]["ok"], true, "callApi 应成功：{line}");
         assert_eq!(resp["result"]["status"], 200);
-        assert_eq!(resp["result"]["json"]["pong"], true, "应拿到服务器回显：{line}");
+        assert_eq!(
+            resp["result"]["json"]["pong"], true,
+            "应拿到服务器回显：{line}"
+        );
 
         // 5) 服务器端确认 Bearer 注入生效
         let (auth, req) = server.join().expect("服务器线程");
@@ -4925,7 +5695,8 @@ rl.on("line", (line) => {
         )
         .unwrap();
         let endpoint = format!("node {}", server.display());
-        let info = api_to_plugin_in(&base, &endpoint, "mcp", None, None, None).expect("生成 mcp 插件");
+        let info =
+            api_to_plugin_in(&base, &endpoint, "mcp", None, None, None).expect("生成 mcp 插件");
         let entry = base.join(&info.id).join("index.mjs");
         let mut child = std::process::Command::new("node")
             .arg(&entry)
@@ -4943,10 +5714,15 @@ rl.on("line", (line) => {
         };
         let mut call = |id: u32, params: &str| -> serde_json::Value {
             use std::io::{BufRead, Write};
-            writeln!(stdin, r#"{{"id":{id},"method":"callApi","params":{params}}}"#).unwrap();
+            writeln!(
+                stdin,
+                r#"{{"id":{id},"method":"callApi","params":{params}}}"#
+            )
+            .unwrap();
             let mut line = String::new();
             reader.read_line(&mut line).expect("读响应行");
-            serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("响应不是 JSON：{line}（{e}）"))
+            serde_json::from_str(line.trim())
+                .unwrap_or_else(|e| panic!("响应不是 JSON：{line}（{e}）"))
         };
 
         let list = call(1, r#"{"method":"tools/list"}"#);
@@ -4957,7 +5733,10 @@ rl.on("line", (line) => {
         );
 
         let invoked = call(2, r#"{"tool":"echo","arguments":{}}"#);
-        assert_eq!(invoked["result"]["ok"], true, "tools/call 应成功：{invoked}");
+        assert_eq!(
+            invoked["result"]["ok"], true,
+            "tools/call 应成功：{invoked}"
+        );
         assert!(
             invoked["result"]["json"]["content"][0]["text"]
                 .as_str()

@@ -1,15 +1,14 @@
-<!-- 🚀 V9.0 极客白嫖控制台
-     数据源：Pinia `useCruiseStore` → 5s 轮询 `cruise_status`。
-     三大指标：今日搜寻新池 X / 自动领取 ¥Y / 健康节点 Z；
-     实时事件流：冷却 / 切换 / 搜寻 / 领取 / 全灭，让「API 永远不欠费」肉眼可见。
-     注意：402/429/5xx 已在 Rust 侧被巡航调度吞掉并自动切节点，这里只展示不抛错。 -->
+<!-- 算力巡航控制台
+     数据源：Pinia useCruiseStore → 5s 轮询 cruise_status。
+     展示节点发现、页面回传的领取结果、健康节点与实时调度事件。
+     402/429/5xx 的冷却和切换由 Rust 调度层处理，这里只呈现真实状态。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from "vue";
 import { storeToRefs } from "pinia";
 import { useCruiseStore } from "../../stores/cruise";
 import type { CruiseEventDto } from "../../api/invoke";
 
-/** 领取福利统一在【Token 福利】页（卡牌/核实/雷达），这里只保留「去领取」入口。 */
+/** 福利活动与巡航位于同一算力页，事件用于滚动到活动区块。 */
 const emit = defineEmits<{ "open-welfare": [] }>();
 
 const store = useCruiseStore();
@@ -77,7 +76,7 @@ function kindMeta(kind: string): ToneMeta {
     case "verified":
       return { tone: "green", label: "探活通过", icon: "✓" };
     case "claimed":
-      return { tone: "green", label: "领取成功", icon: "¥" };
+      return { tone: "green", label: "页面回传领取结果", icon: "¥" };
     case "probed":
       return { tone: "cyan", label: "复探恢复", icon: "↺" };
     default:
@@ -100,8 +99,8 @@ onBeforeUnmount(() => store.stopPolling());
     <div class="cruise-head">
       <div class="cruise-title">
         <span class="cruise-ico">🚀</span>
-        <b>极客白嫖控制台</b>
-        <span class="cruise-sub">全网雷达自动找池 · 402/429 自动冷却切换 · 免费算力永不欠费</span>
+        <b>算力巡航</b>
+        <span class="cruise-sub">自动发现可用节点 · 402/429 自动冷却切换 · 运行状态可追踪</span>
         <span class="cruise-today">{{ todayLabel }}</span>
       </div>
       <div class="cruise-actions">
@@ -129,8 +128,8 @@ onBeforeUnmount(() => store.stopPolling());
       </div>
       <div class="stat-card claimed">
         <div class="stat-num">¥{{ quotaYuan }}</div>
-        <div class="stat-label">自动领取额度</div>
-        <div class="stat-sub">成功 {{ stats?.claims_succeeded ?? 0 }} / 尝试 {{ stats?.claims_attempted ?? 0 }}</div>
+        <div class="stat-label">页面回传领取额度</div>
+        <div class="stat-sub">成功 {{ stats?.claims_succeeded ?? 0 }} / 尝试 {{ stats?.claims_attempted ?? 0 }} · 不代表网关可用余额</div>
       </div>
       <div class="stat-card healthy">
         <div class="stat-num">{{ healthy }}<small>/ {{ total }}</small></div>
@@ -140,14 +139,12 @@ onBeforeUnmount(() => store.stopPolling());
       </div>
     </div>
 
-    <!-- 领取入口收口：【Token 福利】页统一负责活动领取 / 核实 / 雷达；
-         本页只保留跳转，避免两处各有一份「领取」下拉。 -->
     <div class="cruise-claim">
       <div class="claim-label">
-        🎁 领取免费额度
-        <span>活动领取 / 活动核实 / Token 雷达统一在【Token 福利】页，领到的额度与 Key 会补进网关免费池</span>
+        福利活动
+        <span>官方活动入口、活动核实与 Token 雷达已并入本页；已有 Key 可手动接入网关模型池</span>
       </div>
-      <button class="cruise-btn primary" @click="emit('open-welfare')">去「Token 福利」领取 →</button>
+      <button class="cruise-btn primary" @click="emit('open-welfare')">查看本页福利活动 →</button>
     </div>
 
     <div class="cruise-grid">
@@ -191,8 +188,8 @@ onBeforeUnmount(() => store.stopPolling());
     </div>
 
     <p class="cruise-foot">
-      安全说明：402（欠费）/ 429（限流）/ 5xx 错误不会抛到前端，巡航调度会自动冷却坏节点并切到下一个健康节点。
-      发现的 Key 经系统保险箱加密存储（<code>disc-*</code>），控制台绝不显示明文。
+      调度说明：符合策略的 402（欠费）/ 429（限流）/ 5xx 会触发节点冷却与切换，实际可用性以探活和请求结果为准。
+      发现的 Key 经系统保险箱加密存储（<code>disc-*</code>），控制台不显示明文。
     </p>
   </div>
 </template>

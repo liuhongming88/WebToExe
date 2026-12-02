@@ -139,7 +139,11 @@ fn parse_hit(v: &Value) -> PromptHit {
     let tags = v
         .get("tags")
         .and_then(|t| t.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     PromptHit {
         id: s("id"),
@@ -294,7 +298,11 @@ fn extract_prompt_content(v: &Value) -> Option<String> {
 /// slug 优先；slug 未命中且给了 id 时再试 id。失败返回 ok=false（不抛 IPC 异常）。
 #[tauri::command]
 pub async fn prompt_get(slug: String, id: Option<String>) -> Result<PromptGetResult, AppError> {
-    let fail = |msg: String| PromptGetResult { ok: false, content: String::new(), error: Some(msg) };
+    let fail = |msg: String| PromptGetResult {
+        ok: false,
+        content: String::new(),
+        error: Some(msg),
+    };
     let slug = slug.trim().to_string();
     let id = id.unwrap_or_default().trim().to_string();
     if slug.is_empty() && id.is_empty() {
@@ -330,7 +338,11 @@ pub async fn prompt_get(slug: String, id: Option<String>) -> Result<PromptGetRes
             }
         };
         if let Some(content) = extract_prompt_content(&inner) {
-            return Ok(PromptGetResult { ok: true, content, error: None });
+            return Ok(PromptGetResult {
+                ok: true,
+                content,
+                error: None,
+            });
         }
         last_err = "响应里没有提示词全文（content 字段缺失）".to_string();
     }
@@ -343,7 +355,10 @@ mod tests {
 
     #[test]
     fn build_call_has_expected_shape() {
-        let body = build_call("search_prompts", serde_json::json!({"query": "code", "limit": 5}));
+        let body = build_call(
+            "search_prompts",
+            serde_json::json!({"query": "code", "limit": 5}),
+        );
         assert_eq!(body["method"], "tools/call");
         assert_eq!(body["params"]["name"], "search_prompts");
         assert_eq!(body["params"]["arguments"]["query"], "code");
@@ -413,13 +428,13 @@ mod tests {
         assert!(r.ok, "live search failed: {:?}", r.error);
         assert!(r.count > 0, "count should be > 0");
         assert!(!r.prompts.is_empty(), "prompts should not be empty");
-        assert!(!r.prompts[0].title.trim().is_empty(), "title should not be empty");
+        assert!(
+            !r.prompts[0].title.trim().is_empty(),
+            "title should not be empty"
+        );
         eprintln!(
             "live_prompt_search OK: query={} count={} first={} elapsed={}ms",
-            r.query,
-            r.count,
-            r.prompts[0].title,
-            r.elapsed_ms
+            r.query, r.count, r.prompts[0].title, r.elapsed_ms
         );
     }
 }

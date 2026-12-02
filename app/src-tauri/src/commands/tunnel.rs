@@ -166,8 +166,7 @@ async fn ensure_binary() -> Result<PathBuf, String> {
             .unwrap_or_else(|| url.clone());
         match try_source(&url, &tmp).await {
             Ok(size) => {
-                std::fs::rename(&tmp, &path)
-                    .map_err(|e| format!("替换 cloudflared 失败：{e}"))?;
+                std::fs::rename(&tmp, &path).map_err(|e| format!("替换 cloudflared 失败：{e}"))?;
                 println!(
                     "[WebToExeLhm] cloudflared 就绪（来源 {source}，{} MB）",
                     size / 1_048_576
@@ -280,14 +279,12 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
                 .map(std::path::PathBuf::from)
                 .map(|d| d.join("WebToExeLhm").join("logs").join("tunnel.log"))
                 .ok();
-            let mut sink = log_path
-                .as_ref()
-                .and_then(|p| {
-                    if let Some(dir) = p.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    std::fs::File::create(p).ok()
-                });
+            let mut sink = log_path.as_ref().and_then(|p| {
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                std::fs::File::create(p).ok()
+            });
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
                 if let Some(ref mut f) = sink {
@@ -374,9 +371,7 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
 
-    let pair_page = format!(
-        "http://127.0.0.1:{port}/v1/multimodal?host={host}&tls=1"
-    );
+    let pair_page = format!("http://127.0.0.1:{port}/v1/multimodal?host={host}&tls=1");
     if let Ok(mut slot) = child_slot().lock() {
         *slot = Some(child);
     }

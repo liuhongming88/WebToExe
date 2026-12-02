@@ -384,27 +384,43 @@ async function ragContextBlock(root: string, requirement: string): Promise<strin
     }
   }
 
-  // 大项目：先让副大脑按「目录树+签名」点名，失败走本地启发式
-  const tree = analysis.files
-    .map((f) => {
-      const sigs = f.signatures.slice(0, 12).map((s) => `  - ${s}`).join("\n");
-      return `${f.path} (${(f.bytes / 1024).toFixed(1)} KB)${sigs ? `\n${sigs}` : ""}`;
-    })
-    .join("\n");
-  const candidates = analysis.files.map((f) => f.path);
+  // 大项目：先用本地代码块语义索引，未命中才让副大脑按「目录树+签名」点名。
   let selected: string[] = [];
   try {
-    const r = await api.selectProjectFiles(requirement, tree.slice(0, 6000), candidates);
-    if (r.usedBrain && r.files.length) {
-      selected = r.files;
-      log.push("RAG", `副大脑已点名 ${r.files.length} 个相关文件：${r.files.join("、")}`, "ok");
+    const indexed = await api.searchProjectCode(root, requirement, 8);
+    if (indexed.files.length) {
+      selected = indexed.files;
+      const cache = indexed.cacheHit ? "缓存复用" : "增量建索引";
+      log.push(
+        "RAG",
+        `语义索引命中 ${selected.length} 个文件：${selected.join("、")}（${indexed.indexedFiles} 文件 / ${indexed.indexedChunks} 块，${cache}）`,
+        "ok",
+      );
     }
   } catch {
-    // 选文件是辅助能力，静默降级
+    // 索引不可用时沿用原副大脑与启发式链路
+  }
+  if (!selected.length) {
+    const tree = analysis.files
+      .map((f) => {
+        const sigs = f.signatures.slice(0, 12).map((s) => `  - ${s}`).join("\n");
+        return `${f.path} (${(f.bytes / 1024).toFixed(1)} KB)${sigs ? `\n${sigs}` : ""}`;
+      })
+      .join("\n");
+    const candidates = analysis.files.map((f) => f.path);
+    try {
+      const r = await api.selectProjectFiles(requirement, tree.slice(0, 6000), candidates);
+      if (r.usedBrain && r.files.length) {
+        selected = r.files;
+        log.push("RAG", `副大脑已点名 ${r.files.length} 个相关文件：${r.files.join("、")}`, "ok");
+      }
+    } catch {
+      // 选文件是辅助能力，静默降级
+    }
   }
   if (!selected.length) {
     selected = heuristicSelect(requirement, analysis.files);
-    log.push("RAG", `副大脑未点名，按关键词启发式选中 ${selected.length} 个文件：${selected.join("、")}`, "warn");
+    log.push("RAG", `语义索引与副大脑未点名，按关键词启发式选中 ${selected.length} 个文件：${selected.join("、")}`, "warn");
   }
   // 预算内收敛：超出 96 KB 的按顺序截断
   const sizeOf = new Map(analysis.files.map((f) => [f.path, f.bytes]));

@@ -120,8 +120,8 @@ fn normalize_blank_lines(s: &str) -> String {
 
 /// 从 zip 容器里按条目拼接文本（EPUB 的 xhtml / DOCX 的 document.xml）。
 fn read_zip_text(path: &Path, keep: impl Fn(&str) -> bool) -> Result<String, AppError> {
-    let file = fs::File::open(path)
-        .map_err(|e| AppError::new("BOOK_OPEN", format!("打不开文件：{e}")))?;
+    let file =
+        fs::File::open(path).map_err(|e| AppError::new("BOOK_OPEN", format!("打不开文件：{e}")))?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| AppError::new("BOOK_ZIP", format!("不是有效的压缩容器：{e}")))?;
     let mut names: Vec<String> = (0..zip.len())
@@ -131,7 +131,9 @@ fn read_zip_text(path: &Path, keep: impl Fn(&str) -> bool) -> Result<String, App
     names.sort();
     let mut out = String::new();
     for name in names {
-        let Ok(mut f) = zip.by_name(&name) else { continue };
+        let Ok(mut f) = zip.by_name(&name) else {
+            continue;
+        };
         let mut buf = Vec::new();
         if f.read_to_end(&mut buf).is_ok() {
             let text = String::from_utf8_lossy(&buf);
@@ -161,7 +163,10 @@ fn read_pdf_text(path: &Path) -> Result<String, AppError> {
         Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
         Ok(o) => Err(AppError::new(
             "BOOK_PDF",
-            format!("pdftotext 解析失败：{}", String::from_utf8_lossy(&o.stderr).trim()),
+            format!(
+                "pdftotext 解析失败：{}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
         )),
         Err(_) => Err(AppError::new(
             "BOOK_PDF_TOOL",
@@ -204,7 +209,10 @@ fn load_text(path: &Path, format: &str) -> Result<(String, Vec<String>), AppErro
                 .map_err(|e| AppError::new("BOOK_OPEN", format!("读文件失败：{e}")))?;
             let text = String::from_utf8_lossy(&bytes).into_owned();
             if text.contains('\u{FFFD}') {
-                notes.push("检测到非法 UTF-8 字节：非 UTF-8 文本可能显示为乱码，建议先转成 UTF-8。".to_string());
+                notes.push(
+                    "检测到非法 UTF-8 字节：非 UTF-8 文本可能显示为乱码，建议先转成 UTF-8。"
+                        .to_string(),
+                );
             }
             text
         }
@@ -216,7 +224,10 @@ fn load_text(path: &Path, format: &str) -> Result<(String, Vec<String>), AppErro
             cut -= 1;
         }
         text.truncate(cut);
-        notes.push(format!("正文超过 {} MB，已截断。", MAX_TEXT_BYTES / 1024 / 1024));
+        notes.push(format!(
+            "正文超过 {} MB，已截断。",
+            MAX_TEXT_BYTES / 1024 / 1024
+        ));
     }
     Ok((text, notes))
 }
@@ -275,16 +286,16 @@ fn split_chapters(text: &str) -> Vec<(String, String)> {
             refined.push((t, b));
             continue;
         }
-        for (i, chunk) in chunk_by_chars(&b, MAX_CHAPTER_CHARS).into_iter().enumerate() {
+        for (i, chunk) in chunk_by_chars(&b, MAX_CHAPTER_CHARS)
+            .into_iter()
+            .enumerate()
+        {
             refined.push((format!("{t}（{}）", i + 1), chunk));
         }
     }
     // 章节上限：多出来的并入最后一章
     if refined.len() > MAX_CHAPTERS {
-        let tail: String = refined
-            .drain(MAX_CHAPTERS - 1..)
-            .map(|(_, b)| b)
-            .collect();
+        let tail: String = refined.drain(MAX_CHAPTERS - 1..).map(|(_, b)| b).collect();
         refined.push(("其余内容".to_string(), tail));
     }
     refined
@@ -322,7 +333,12 @@ fn slugify(s: &str, max: usize) -> String {
         }
     }
     let trimmed = out.trim_matches('-').to_string();
-    trimmed.chars().take(max).collect::<String>().trim_matches('-').to_string()
+    trimmed
+        .chars()
+        .take(max)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
 }
 
 /// 书籍/文档 → 章节文件。`out_dir` 为空时写到书旁的 `.bookskill/<书名>/`。
@@ -445,7 +461,10 @@ pub async fn write_text_file(
     let target = crate::security::normalize_inside(&root_path, &path)?;
     let existed = target.exists();
     let rel = path.replace('\\', "/");
-    let rel = rel.trim_start_matches("./").trim_start_matches('/').to_string();
+    let rel = rel
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
     // A 级守卫：命门文件（index.html / package.json / Cargo.toml / src/main.*）覆盖前必须读过
     let mut backup: Option<String> = None;
     if let Some(paths) = read_paths.as_ref() {
@@ -462,10 +481,7 @@ pub async fn write_text_file(
                 // 强制 .bak：write_text_file 原先没有备份能力，命门覆盖必须留底
                 let bak = target.with_extension(format!(
                     "{}.bak",
-                    target
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("txt")
+                    target.extension().and_then(|e| e.to_str()).unwrap_or("txt")
                 ));
                 if fs::copy(&target, &bak).is_ok() {
                     backup = Some(bak.to_string_lossy().into_owned());

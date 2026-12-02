@@ -37,12 +37,10 @@ pub async fn profile_load() -> Result<UserProfile, AppError> {
     if !path.exists() {
         return Ok(UserProfile::default());
     }
-    let content = fs::read_to_string(&path).map_err(|e| {
-        AppError::internal().with_detail(format!("读取 profile.json 失败：{e}"))
-    })?;
-    let profile = serde_json::from_str(&content).map_err(|e| {
-        AppError::internal().with_detail(format!("解析 profile.json 失败：{e}"))
-    })?;
+    let content = fs::read_to_string(&path)
+        .map_err(|e| AppError::internal().with_detail(format!("读取 profile.json 失败：{e}")))?;
+    let profile = serde_json::from_str(&content)
+        .map_err(|e| AppError::internal().with_detail(format!("解析 profile.json 失败：{e}")))?;
     Ok(profile)
 }
 
@@ -51,16 +49,13 @@ pub async fn profile_load() -> Result<UserProfile, AppError> {
 pub async fn profile_save(profile: UserProfile) -> Result<SimpleOk, AppError> {
     let path = profile_path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            AppError::internal().with_detail(format!("创建 profile 目录失败：{e}"))
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| AppError::internal().with_detail(format!("创建 profile 目录失败：{e}")))?;
     }
-    let json = serde_json::to_string_pretty(&profile).map_err(|e| {
-        AppError::internal().with_detail(format!("序列化 profile.json 失败：{e}"))
-    })?;
-    fs::write(&path, json).map_err(|e| {
-        AppError::internal().with_detail(format!("写入 profile.json 失败：{e}"))
-    })?;
+    let json = serde_json::to_string_pretty(&profile)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 profile.json 失败：{e}")))?;
+    fs::write(&path, json)
+        .map_err(|e| AppError::internal().with_detail(format!("写入 profile.json 失败：{e}")))?;
     Ok(SimpleOk { ok: true })
 }
 

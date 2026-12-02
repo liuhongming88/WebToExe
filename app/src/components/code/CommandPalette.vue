@@ -15,6 +15,7 @@ import { usePreviewStore } from "../../stores/preview";
 import { useProblemsStore } from "../../stores/problems";
 import { useProjectStore } from "../../stores/project";
 import { useThemeStore } from "../../stores/theme";
+import { useVideoPluginStore } from "../../stores/videoPlugin";
 
 interface PaletteCommand {
   id: string;
@@ -32,6 +33,7 @@ const problems = useProblemsStore();
 const layout = useLayoutStore();
 const build = useBuildStore();
 const theme = useThemeStore();
+const videoPlugin = useVideoPluginStore();
 const router = useRouter();
 
 const input = ref<HTMLInputElement | null>(null);
@@ -61,7 +63,7 @@ function broadcast(name: string) {
   window.dispatchEvent(new CustomEvent(name));
 }
 
-const commands: PaletteCommand[] = [
+const commands = computed<PaletteCommand[]>(() => [
   { id: "save-file", title: "文件：保存当前文件", shortcut: "Ctrl+S", run: () => broadcast("wte:save-file") },
   { id: "close-tab", title: "文件：关闭当前标签", shortcut: "Ctrl+W", run: () => broadcast("wte:close-tab") },
   { id: "new-file", title: "文件：新建文件", run: () => broadcast("wte:new-file") },
@@ -72,6 +74,7 @@ const commands: PaletteCommand[] = [
   { id: "clear-problems", title: "问题：清空诊断列表", run: () => problems.clear() },
   { id: "toggle-code", title: "视图：显示 / 隐藏代码预览", run: () => layout.toggleCode() },
   { id: "toggle-log", title: "视图：显示 / 隐藏执行日志", run: () => layout.toggleLog() },
+  { id: "toggle-terminal", title: "终端：显示 / 隐藏项目系统终端", shortcut: "Ctrl+`", run: () => layout.toggleTerminal() },
   {
     id: "rebuild",
     title: "构建：重新编译当前项目",
@@ -85,8 +88,10 @@ const commands: PaletteCommand[] = [
   },
   { id: "theme", title: "外观：切换深色 / 浅色主题", run: () => theme.toggle() },
   { id: "settings", title: "设置：打开全局设置", run: () => router.push("/settings") },
-  { id: "video", title: "视频：打开视频生成终端", run: () => router.push("/video") },
-];
+  ...(videoPlugin.enabled
+    ? [{ id: "video", title: "视频：打开视频生成终端", run: () => router.push("/video") }]
+    : []),
+]);
 
 const modeLabel = computed(() =>
   palette.mode === "files" ? "快速打开" : palette.mode === "commands" ? "命令面板" : "全局搜索",
@@ -128,12 +133,12 @@ const commandMatches = computed(() => {
   if (!q) {
     // 空查询：最近使用的命令置顶
     const recent = palette.recentCommands
-      .map((id) => commands.find((c) => c.id === id))
+      .map((id) => commands.value.find((c) => c.id === id))
       .filter((c): c is PaletteCommand => !!c);
-    const rest = commands.filter((c) => !palette.recentCommands.includes(c.id));
+    const rest = commands.value.filter((c) => !palette.recentCommands.includes(c.id));
     return [...recent, ...rest];
   }
-  return commands
+  return commands.value
     .map((c) => ({ c, s: fuzzyScore(c.title, q) }))
     .filter((x) => x.s >= 0)
     .sort((a, b) => b.s - a.s)
@@ -328,6 +333,9 @@ function onGlobalKey(e: KeyboardEvent) {
   } else if (k === "f" && e.shiftKey) {
     e.preventDefault();
     palette.show("search");
+  } else if (e.code === "Backquote") {
+    e.preventDefault();
+    layout.toggleTerminal();
   }
 }
 

@@ -1,6 +1,6 @@
 //! V9.0 免费算力巡航引擎 · 命令层
 //!
-//! 前端「极客白嫖控制台」与后台主脑通过这些命令观测/驱动巡航引擎：
+//! 前端「算力巡航」与后台主脑通过这些命令观测/驱动巡航引擎：
 //! - `cruise_status`  拉取实时状态（统计 + 健康/冷却节点数 + 事件流）
 //! - `cruise_scan_now` 立即触发一次全网雷达扫描（5 分钟节流，force 绕过）
 //! - `cruise_probe`   手动探活单个冷却节点，或复探全部冷却节点
@@ -122,7 +122,11 @@ pub async fn cruise_events(limit: Option<u64>) -> Result<Value, AppError> {
 /// 1) 按 selector_hint 或文案（领取/claim/免费额度/立即领取）找按钮并点击；
 /// 2) 延时后扫描页面提取额度（元/¥/credits）；
 /// 3) 若页面暴露 __TAURI__ 则回传 cruise_claim_report，否则写 window.__CRUISE_CLAIM_RESULT__。
-fn claim_inject_script(selector_hint: Option<&str>, token_id: Option<&str>, url: Option<&str>) -> String {
+fn claim_inject_script(
+    selector_hint: Option<&str>,
+    token_id: Option<&str>,
+    url: Option<&str>,
+) -> String {
     let hint = selector_hint.unwrap_or("");
     let tid = token_id.unwrap_or("");
     let src_url = url.unwrap_or("");
@@ -203,17 +207,16 @@ pub async fn cruise_claim(
     }
     cruise::mark_claim_started();
     let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) else {
-        return Ok(json!({ "ok": false, "mounted": false, "hint": "请先打开「网页 AI」窗口，并登录对应平台后再领取" }));
+        return Ok(
+            json!({ "ok": false, "mounted": false, "hint": "请先打开「网页 AI」窗口，并登录对应平台后再领取" }),
+        );
     };
     if let Some(engine) = cruise::global() {
         engine.stats.add_claim_attempt();
         engine.log.push(
             "claimed",
             token_id.as_deref().unwrap_or(""),
-            format!(
-                "开始自动领取：{}",
-                url.as_deref().unwrap_or("当前网页")
-            ),
+            format!("开始自动领取：{}", url.as_deref().unwrap_or("当前网页")),
         );
     }
     // 若指定了领取页，先导航过去
@@ -226,9 +229,15 @@ pub async fn cruise_claim(
         // 等页面加载（硬延时，简单可靠；领取页多为静态活动页）
         tokio::time::sleep(std::time::Duration::from_millis(3800)).await;
     }
-    let script = claim_inject_script(selector_hint.as_deref(), token_id.as_deref(), url.as_deref());
+    let script = claim_inject_script(
+        selector_hint.as_deref(),
+        token_id.as_deref(),
+        url.as_deref(),
+    );
     match web.eval(&script) {
-        Ok(_) => Ok(json!({ "ok": true, "pending": true, "hint": "已注入领取脚本，结果将回传至控制台事件流" })),
+        Ok(_) => Ok(
+            json!({ "ok": true, "pending": true, "hint": "已注入领取脚本，结果将回传至控制台事件流" }),
+        ),
         Err(e) => Ok(json!({ "ok": false, "mounted": true, "error": e.to_string() })),
     }
 }
@@ -236,11 +245,11 @@ pub async fn cruise_claim(
 /// 领取结果回传（由注入页面的 JS 通过 __TAURI__.invoke 调用）：写统计 + 推事件。
 #[tauri::command]
 pub async fn cruise_claim_report(result: Value) -> Result<Value, AppError> {
-    let yuan = result
-        .get("yuan")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let clicked = result.get("clicked").and_then(|v| v.as_bool()).unwrap_or(false);
+    let yuan = result.get("yuan").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let clicked = result
+        .get("clicked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let quota_text = result
         .get("quota_text")
         .and_then(|v| v.as_str())
@@ -261,12 +270,19 @@ pub async fn cruise_claim_report(result: Value) -> Result<Value, AppError> {
     } else if clicked {
         if let Some(e) = cruise::global() {
             e.stats.add_claimed(0.0);
-            e.log.push("claimed", token_id, format!("已点击领取：{quota_text}（未识别到数值额度）"));
+            e.log.push(
+                "claimed",
+                token_id,
+                format!("已点击领取：{quota_text}（未识别到数值额度）"),
+            );
         }
     }
 
     // 机制 #2 后半段：领取页若露出 BaseURL + Key，探活通过后自动合成 API 配置。
-    let base_url = result.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
+    let base_url = result
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let api_key = result.get("api_key").and_then(|v| v.as_str()).unwrap_or("");
     let source = result
         .get("url")

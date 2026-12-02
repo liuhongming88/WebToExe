@@ -114,7 +114,10 @@ pub fn plugin_risk(labels: &[String]) -> PluginRisk {
     if has("risk-low") || has("install-verified") {
         return PluginRisk::Low;
     }
-    if has("install-unverified") || labels.iter().any(|l| l.to_ascii_lowercase().starts_with("risk-"))
+    if has("install-unverified")
+        || labels
+            .iter()
+            .any(|l| l.to_ascii_lowercase().starts_with("risk-"))
     {
         return PluginRisk::Unverified;
     }
@@ -223,7 +226,10 @@ struct FetchFail {
 
 impl FetchFail {
     fn new(code: &'static str, msg: impl Into<String>) -> Self {
-        Self { code, msg: msg.into() }
+        Self {
+            code,
+            msg: msg.into(),
+        }
     }
 }
 
@@ -236,13 +242,24 @@ fn localized_of(v: Option<&Value>) -> Option<String> {
     match v? {
         Value::String(s) => {
             let s = s.trim();
-            if s.is_empty() { None } else { Some(s.to_string()) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
         }
         Value::Object(m) => {
             let get = |k: &str| {
-                m.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+                m.get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
             };
-            get("zh").or_else(|| get("zh-CN")).or_else(|| get("zh-Hans")).or_else(|| get("en"))
+            get("zh")
+                .or_else(|| get("zh-CN"))
+                .or_else(|| get("zh-Hans"))
+                .or_else(|| get("en"))
         }
         _ => None,
     }
@@ -262,9 +279,12 @@ fn num_u64(v: Option<&Value>) -> u64 {
 fn author_of(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Object(m)) => {
-            m.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string()
-        }
+        Some(Value::Object(m)) => m
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -342,7 +362,12 @@ fn dsh_lite_from_value(v: &Value) -> Option<DshPluginLite> {
     let labels: Vec<String> = meta
         .and_then(|m| m.get("labels"))
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
 
     let repository_url = v
@@ -367,7 +392,9 @@ fn dsh_lite_from_value(v: &Value) -> Option<DshPluginLite> {
             .to_string(),
         keywords,
         labels,
-        source_type: latest.map(|x| x.source_type.clone()).unwrap_or_else(|| "npm".into()),
+        source_type: latest
+            .map(|x| x.source_type.clone())
+            .unwrap_or_else(|| "npm".into()),
         latest_version: latest.map(|x| x.version.clone()).unwrap_or_default(),
         latest_publish_ts: latest.map(|x| x.publish_ts).unwrap_or(0),
         repository_url,
@@ -396,7 +423,8 @@ fn parse_dsh_index(raw: &str) -> Result<DshIndex, AppError> {
         ));
     }
     let meta = v.get("metadata");
-    let title = localized_of(meta.and_then(|m| m.get("title"))).unwrap_or_else(|| "DSH 插件市场".into());
+    let title =
+        localized_of(meta.and_then(|m| m.get("title"))).unwrap_or_else(|| "DSH 插件市场".into());
     let categories = meta
         .and_then(|m| m.get("categories"))
         .and_then(Value::as_array)
@@ -427,7 +455,12 @@ fn parse_dsh_index(raw: &str) -> Result<DshIndex, AppError> {
         })
         .unwrap_or_default();
 
-    Ok(DshIndex { title, categories, plugins, versions_map })
+    Ok(DshIndex {
+        title,
+        categories,
+        plugins,
+        versions_map,
+    })
 }
 
 /// 关键词过滤：name/title/description/author/keywords 不分大小写包含匹配；空白 query = 全部。
@@ -457,7 +490,12 @@ fn normalize_source(source: Option<&str>) -> Result<&'static str, AppError> {
             .iter()
             .copied()
             .find(|a| a.eq_ignore_ascii_case(s))
-            .ok_or_else(|| AppError::new("DSH_SOURCE", format!("未知索引源：{s}（可选 top-rank / index）"))),
+            .ok_or_else(|| {
+                AppError::new(
+                    "DSH_SOURCE",
+                    format!("未知索引源：{s}（可选 top-rank / index）"),
+                )
+            }),
     }
 }
 
@@ -490,7 +528,11 @@ fn build_page(
         total,
         page,
         page_size,
-        plugins: all.into_iter().skip(start).take(page_size as usize).collect(),
+        plugins: all
+            .into_iter()
+            .skip(start)
+            .take(page_size as usize)
+            .collect(),
         cached_at: cached.cached_at,
         cache_hit: cached.cache_hit,
         stale: cached.stale,
@@ -503,7 +545,9 @@ fn build_page(
 
 /// 生产磁盘缓存目录：`%APPDATA%/WebToExeLhm/cache/dsh`。
 fn dsh_cache_dir() -> PathBuf {
-    crate::toolchain::manager::app_data_root().join("cache").join("dsh")
+    crate::toolchain::manager::app_data_root()
+        .join("cache")
+        .join("dsh")
 }
 
 fn cache_file_path(cache_dir: &Path, source: &str) -> PathBuf {
@@ -568,7 +612,10 @@ async fn fetch_index_url(url: &str) -> Result<String, FetchFail> {
         ));
     }
     if !status.is_success() {
-        return Err(FetchFail::new("DSH_FETCH", format!("索引返回非 2xx 状态：{status}")));
+        return Err(FetchFail::new(
+            "DSH_FETCH",
+            format!("索引返回非 2xx 状态：{status}"),
+        ));
     }
     resp.text()
         .await
@@ -576,7 +623,11 @@ async fn fetch_index_url(url: &str) -> Result<String, FetchFail> {
 }
 
 /// 生产入口：真实网络 + `%APPDATA%/WebToExeLhm/cache/dsh` 磁盘缓存。
-async fn load_index_in(cache_dir: &Path, source: &str, force: bool) -> Result<CachedIndex, AppError> {
+async fn load_index_in(
+    cache_dir: &Path,
+    source: &str,
+    force: bool,
+) -> Result<CachedIndex, AppError> {
     load_index_impl(cache_dir, source, force, None).await
 }
 
@@ -594,7 +645,10 @@ async fn load_index_impl(
     force: bool,
     mock_fetch: Option<Result<String, FetchFail>>,
 ) -> Result<CachedIndex, AppError> {
-    debug_assert!(SOURCES_ALLOWED.contains(&source), "source 必须先经 normalize_source 白名单校验");
+    debug_assert!(
+        SOURCES_ALLOWED.contains(&source),
+        "source 必须先经 normalize_source 白名单校验"
+    );
     let is_mock = mock_fetch.is_some();
 
     // 1) 内存缓存（mock 模式跳过：保证 tempdir 测试不被进程级单例串味）
@@ -666,7 +720,12 @@ async fn load_index_impl(
                     index: index.clone(),
                 });
             }
-            Ok(CachedIndex { index, cached_at: fetched_at, cache_hit: false, stale: false })
+            Ok(CachedIndex {
+                index,
+                cached_at: fetched_at,
+                cache_hit: false,
+                stale: false,
+            })
         }
         Err(net_err) => {
             // 4) 网络失败：过期磁盘缓存 stale 回退（不写内存缓存——下次调用继续重试网络）
@@ -683,7 +742,10 @@ async fn load_index_impl(
                     stale: true,
                 });
             }
-            Err(AppError::new(net_err.code, format!("{}；且无本地缓存可回退", net_err.msg)))
+            Err(AppError::new(
+                net_err.code,
+                format!("{}；且无本地缓存可回退", net_err.msg),
+            ))
         }
     }
 }
@@ -705,7 +767,12 @@ pub async fn dsh_market_list(
 ) -> Result<DshMarketPage, AppError> {
     let source = normalize_source(source.as_deref())?;
     let cached = load_index_in(&dsh_cache_dir(), source, force.unwrap_or(false)).await?;
-    Ok(build_page(&cached, category.as_deref(), page.unwrap_or(1), page_size.unwrap_or(30)))
+    Ok(build_page(
+        &cached,
+        category.as_deref(),
+        page.unwrap_or(1),
+        page_size.unwrap_or(30),
+    ))
 }
 
 /// 【扩展中心 · 技能发现】DSH 插件市场关键词搜索（limit 上限 50）。
@@ -722,7 +789,11 @@ pub async fn dsh_market_search(
     let matched = filter_dsh(&cached.index.plugins, &query);
     let cat = category.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let out: Vec<DshPluginLite> = match cat {
-        Some(c) => matched.into_iter().filter(|p| p.category.eq_ignore_ascii_case(c)).cloned().collect(),
+        Some(c) => matched
+            .into_iter()
+            .filter(|p| p.category.eq_ignore_ascii_case(c))
+            .cloned()
+            .collect(),
         None => matched.into_iter().cloned().collect(),
     };
     Ok(out.into_iter().take(limit).collect())
@@ -732,7 +803,10 @@ pub async fn dsh_market_search(
 ///
 /// `source` 未指定时先查 top-rank，未命中兜底全量 index（最多两次加载，均走缓存）。
 #[tauri::command]
-pub async fn dsh_market_detail(name: String, source: Option<String>) -> Result<DshPluginDetail, AppError> {
+pub async fn dsh_market_detail(
+    name: String,
+    source: Option<String>,
+) -> Result<DshPluginDetail, AppError> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::new("DSH_PARAM", "插件名为空"));
@@ -745,11 +819,22 @@ pub async fn dsh_market_detail(name: String, source: Option<String>) -> Result<D
     for src in sources {
         let cached = load_index_in(&dsh_cache_dir(), src, false).await?;
         if let Some(lite) = cached.index.plugins.iter().find(|p| p.name == name) {
-            let versions = cached.index.versions_map.get(&name).cloned().unwrap_or_default();
-            return Ok(DshPluginDetail { lite: lite.clone(), versions });
+            let versions = cached
+                .index
+                .versions_map
+                .get(&name)
+                .cloned()
+                .unwrap_or_default();
+            return Ok(DshPluginDetail {
+                lite: lite.clone(),
+                versions,
+            });
         }
     }
-    Err(AppError::new("DSH_NOT_FOUND", format!("DSH 市场未找到插件：{name}")))
+    Err(AppError::new(
+        "DSH_NOT_FOUND",
+        format!("DSH 市场未找到插件：{name}"),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -830,7 +915,10 @@ mod tests {
         assert_eq!(parse_dsh_index(&raw).unwrap_err().code, "DSH_FORMAT");
         // format 缺失同样拒收（不做猜测性兼容）
         let raw_missing = json!({"plugins": []}).to_string();
-        assert_eq!(parse_dsh_index(&raw_missing).unwrap_err().code, "DSH_FORMAT");
+        assert_eq!(
+            parse_dsh_index(&raw_missing).unwrap_err().code,
+            "DSH_FORMAT"
+        );
     }
 
     #[test]
@@ -845,10 +933,18 @@ mod tests {
     #[test]
     fn localized_zh_prefers_en_fallback() {
         let index = sample_index();
-        let pdf = index.plugins.iter().find(|p| p.name == "pdf-reader").unwrap();
+        let pdf = index
+            .plugins
+            .iter()
+            .find(|p| p.name == "pdf-reader")
+            .unwrap();
         assert_eq!(pdf.title, "PDF 阅读器", "zh 优先");
         assert_eq!(pdf.description, "读取 PDF 文件");
-        let git = index.plugins.iter().find(|p| p.name == "git-fetcher").unwrap();
+        let git = index
+            .plugins
+            .iter()
+            .find(|p| p.name == "git-fetcher")
+            .unwrap();
         assert_eq!(git.title, "Git Fetcher", "只有 en → 回退 en");
         assert_eq!(git.description, "只有英文的纯字符串描述", "纯字符串直接用");
     }
@@ -856,8 +952,15 @@ mod tests {
     #[test]
     fn latest_version_picks_max_timestamp() {
         let index = sample_index();
-        let pdf = index.plugins.iter().find(|p| p.name == "pdf-reader").unwrap();
-        assert_eq!(pdf.latest_version, "1.2.0", "不假设 versions 有序，取 publishTimestamp 最大");
+        let pdf = index
+            .plugins
+            .iter()
+            .find(|p| p.name == "pdf-reader")
+            .unwrap();
+        assert_eq!(
+            pdf.latest_version, "1.2.0",
+            "不假设 versions 有序，取 publishTimestamp 最大"
+        );
         assert_eq!(pdf.latest_publish_ts, 1700000200);
         assert_eq!(pdf.source_type, "npm");
         assert_eq!(pdf.stars, 120);
@@ -865,9 +968,16 @@ mod tests {
         assert_eq!(pdf.rank, 1);
         assert_eq!(pdf.keywords.len(), KEYWORDS_MAX, "关键词最多 5 个");
 
-        let git = index.plugins.iter().find(|p| p.name == "git-fetcher").unwrap();
+        let git = index
+            .plugins
+            .iter()
+            .find(|p| p.name == "git-fetcher")
+            .unwrap();
         assert_eq!(git.source_type, "git");
-        assert_eq!(git.repository_url, "https://github.com/community/git-fetcher");
+        assert_eq!(
+            git.repository_url,
+            "https://github.com/community/git-fetcher"
+        );
         assert_eq!(git.stars, 0, "无 sortKeys 给默认 0");
     }
 
@@ -880,26 +990,52 @@ mod tests {
         assert_eq!(versions[1].version, "1.1.0");
         assert_eq!(versions[0].engines_dsh.as_deref(), Some(">=0.9"));
         let git = index.versions_map.get("git-fetcher").unwrap();
-        assert_eq!(git[0].source_url.as_deref(), Some("https://gitee.com/community/git-fetcher"));
+        assert_eq!(
+            git[0].source_url.as_deref(),
+            Some("https://gitee.com/community/git-fetcher")
+        );
     }
 
     #[test]
     fn filter_dsh_case_insensitive() {
         let index = sample_index();
-        assert_eq!(filter_dsh(&index.plugins, "PDF").len(), 1, "不分大小写命中 name/keywords");
-        assert_eq!(filter_dsh(&index.plugins, "COMMUNITY").len(), 1, "命中 author");
+        assert_eq!(
+            filter_dsh(&index.plugins, "PDF").len(),
+            1,
+            "不分大小写命中 name/keywords"
+        );
+        assert_eq!(
+            filter_dsh(&index.plugins, "COMMUNITY").len(),
+            1,
+            "命中 author"
+        );
         assert_eq!(filter_dsh(&index.plugins, "不存在的词").len(), 0);
-        assert_eq!(filter_dsh(&index.plugins, "   ").len(), 2, "空白 query = 全部");
+        assert_eq!(
+            filter_dsh(&index.plugins, "   ").len(),
+            2,
+            "空白 query = 全部"
+        );
     }
 
     #[test]
     fn normalize_source_whitelist() {
         assert_eq!(normalize_source(None).unwrap(), SOURCE_TOP_RANK);
         assert_eq!(normalize_source(Some("index")).unwrap(), SOURCE_INDEX);
-        assert_eq!(normalize_source(Some("Top-Rank")).unwrap(), SOURCE_TOP_RANK, "大小写不敏感");
-        assert_eq!(normalize_source(Some("  ")).unwrap(), SOURCE_TOP_RANK, "空白 = 默认");
+        assert_eq!(
+            normalize_source(Some("Top-Rank")).unwrap(),
+            SOURCE_TOP_RANK,
+            "大小写不敏感"
+        );
+        assert_eq!(
+            normalize_source(Some("  ")).unwrap(),
+            SOURCE_TOP_RANK,
+            "空白 = 默认"
+        );
         // source 用作缓存文件名，必须杜绝路径注入
-        assert_eq!(normalize_source(Some("../../etc/passwd")).unwrap_err().code, "DSH_SOURCE");
+        assert_eq!(
+            normalize_source(Some("../../etc/passwd")).unwrap_err().code,
+            "DSH_SOURCE"
+        );
     }
 
     #[tokio::test]
@@ -955,7 +1091,9 @@ mod tests {
     #[tokio::test]
     async fn network_fail_without_cache_errors() {
         let dir = temp_cache_dir("empty");
-        let err = load_index_impl(&dir, SOURCE_TOP_RANK, false, Some(mock_err())).await.unwrap_err();
+        let err = load_index_impl(&dir, SOURCE_TOP_RANK, false, Some(mock_err()))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "DSH_FETCH");
         assert!(err.message.contains("无本地缓存"));
     }
@@ -963,7 +1101,9 @@ mod tests {
     #[tokio::test]
     async fn network_fetch_parses_and_writes_disk() {
         let dir = temp_cache_dir("net");
-        let cached = load_index_impl(&dir, SOURCE_TOP_RANK, false, Some(mock_ok())).await.unwrap();
+        let cached = load_index_impl(&dir, SOURCE_TOP_RANK, false, Some(mock_ok()))
+            .await
+            .unwrap();
         assert!(!cached.cache_hit);
         assert!(!cached.stale);
         assert_eq!(cached.index.plugins.len(), 2);
@@ -975,7 +1115,9 @@ mod tests {
         assert!(file.versions_map.contains_key("pdf-reader"));
 
         // 二次加载（force=false）命中新鲜磁盘缓存——即使这次网络是坏的
-        let again = load_index_impl(&dir, SOURCE_TOP_RANK, false, Some(mock_err())).await.unwrap();
+        let again = load_index_impl(&dir, SOURCE_TOP_RANK, false, Some(mock_err()))
+            .await
+            .unwrap();
         assert!(again.cache_hit);
         assert!(!again.stale);
     }
@@ -1022,22 +1164,34 @@ mod tests {
         assert_eq!(plugin_risk(&ls(&["risk-malicious"])), PluginRisk::High);
         assert!(plugin_is_high_risk(&ls(&["risk-high", "shell"])));
         // 高危标签即使混着 verified 也判高危（防投毒不因单标签放行）
-        assert!(plugin_is_high_risk(&ls(&["install-verified", "risk-dangerous"])));
+        assert!(plugin_is_high_risk(&ls(&[
+            "install-verified",
+            "risk-dangerous"
+        ])));
     }
 
     #[test]
     fn risk_low_and_verified_pass() {
         assert_eq!(plugin_risk(&ls(&["risk-low"])), PluginRisk::Low);
         assert_eq!(plugin_risk(&ls(&["install-verified"])), PluginRisk::Low);
-        assert_eq!(plugin_risk(&ls(&["install-verified", "risk-low"])), PluginRisk::Low);
+        assert_eq!(
+            plugin_risk(&ls(&["install-verified", "risk-low"])),
+            PluginRisk::Low
+        );
         assert!(!plugin_is_high_risk(&ls(&["risk-low"])));
         assert!(!plugin_is_high_risk(&ls(&[])));
     }
 
     #[test]
     fn risk_unverified_is_caution() {
-        assert_eq!(plugin_risk(&ls(&["install-unverified"])), PluginRisk::Unverified);
-        assert_eq!(plugin_risk(&ls(&["risk-something"])), PluginRisk::Unverified);
+        assert_eq!(
+            plugin_risk(&ls(&["install-unverified"])),
+            PluginRisk::Unverified
+        );
+        assert_eq!(
+            plugin_risk(&ls(&["risk-something"])),
+            PluginRisk::Unverified
+        );
         assert!(!plugin_is_high_risk(&ls(&["install-unverified"])));
     }
 }

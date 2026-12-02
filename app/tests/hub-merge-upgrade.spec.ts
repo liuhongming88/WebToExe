@@ -1,10 +1,9 @@
 // 2026-11-22 扩展中心去重合并 + 能力升级的接线契约。
 //
-// 覆盖四件事（都是「接线型」改动，任何一处被拆掉功能就静默失效）：
-// ① 发现技能 + 天梯热榜合并、算力调度 + 巡航引擎合并（旧 id 别名直达）；
+// 覆盖三件事（都是「接线型」改动，任何一处被拆掉功能就静默失效）：
+// ① 发现技能 + 天梯热榜合并；福利 + 巡航 + 端点 + 模型源统一并入算力调度（旧 id 别名直达）；
 // ② 提示词「一键存为技能」：prompt_get 全文 + save_prompt_skill 落盘 + 前端按钮；
-// ③ 本地专家技能目录关联：list/add/remove_skill_root 三命令 + 只读外部合并；
-// ④ 福利卡七彩左右扫描 + 立体阴影 + 激活动效。
+// ③ 本地专家技能目录关联：list/add/remove_skill_root 三命令 + 只读外部合并。
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -18,19 +17,21 @@ const SKILLS_RS = "../src-tauri/src/skills.rs";
 const PROMPT_RS = "../src-tauri/src/commands/prompt_mcp.rs";
 const WELFARE_PANEL = "../src/components/hub/TokenWelfarePanel.vue";
 
-describe("扩展中心 Tab 合并（发现+热榜 / 算力+巡航）", () => {
-  it("rank / cruise 不再是独立 Tab，旧 id 由别名直达合并后的页", () => {
+describe("扩展中心 Tab 合并（发现+热榜 / 福利+巡航+算力）", () => {
+  it("rank / cruise / token 不再是独立 Tab，旧 id 由别名直达合并后的页", () => {
     const src = read(HUB);
     expect(src).not.toContain('{ id: "rank", label:');
     expect(src).not.toContain('{ id: "cruise", label:');
+    expect(src).not.toContain('{ id: "token", label:');
     expect(src).toContain('rank: "discover"');
     expect(src).toContain('cruise: "models"');
+    expect(src).toContain('token: "models"');
     // focusTab / switchTab 都必须走归一化，外部旧入口不哑火
     expect(src).toContain("activeTab.value = normalizeTab(id)");
     expect(src).toContain("const target = normalizeTab(id)");
   });
 
-  it("热榜内嵌进发现技能页（置顶），巡航内嵌进算力调度页", () => {
+  it("热榜内嵌发现技能页；福利、端点、模型源和巡航全部内嵌算力调度页", () => {
     const src = read(HUB);
     const discoverAt = src.indexOf('v-show="activeTab === \'discover\'"');
     const rankAt = src.indexOf("<SkillRankPanel />");
@@ -39,37 +40,45 @@ describe("扩展中心 Tab 合并（发现+热榜 / 算力+巡航）", () => {
     expect(rankAt).toBeGreaterThan(discoverAt);
     expect(rankAt).toBeLessThan(discoverEnd);
     const modelsAt = src.indexOf('v-show="activeTab === \'models\'"');
-    const cruiseAt = src.indexOf("<CruiseConsole");
     const mcpAt = src.indexOf('v-show="activeTab === \'mcp\'"');
-    expect(cruiseAt).toBeGreaterThan(modelsAt);
-    expect(cruiseAt).toBeLessThan(mcpAt);
-    // 独立区块已删：不允许再出现 rank / cruise 的 v-show 区块
+    for (const marker of ["<CruiseConsole", "<TokenWelfarePanel", "<EndpointCrawlerPanel", "<GatewaySourcesPanel"]) {
+      const at = src.indexOf(marker);
+      expect(at, marker).toBeGreaterThan(modelsAt);
+      expect(at, marker).toBeLessThan(mcpAt);
+    }
     expect(src).not.toContain('v-show="activeTab === \'rank\'"');
     expect(src).not.toContain('v-show="activeTab === \'cruise\'"');
+    expect(src).not.toContain('v-show="activeTab === \'token\'"');
   });
 });
 
-// V8.4.46 两页分工：算力调度 = 免费池运行态（健康/水位/切换），Token 福利 = 免费池补给（领取/核实/雷达）。
-// 两边都必须服务于网关免费池，但同一件事只能有一个入口 —— 契约一旦回退就立刻红。
-describe("Token 福利 / 算力调度 分工（免费池补给 vs 运行态）", () => {
+describe("福利与巡航去游戏化（真实活动信息 + 可观测调度）", () => {
   const CRUISE = "../src/components/hub/CruiseConsole.vue";
+  const STORE = "../src/stores/tokenWelfare.ts";
 
-  it("算力调度保留节点健康与额度水位，领取下拉收口到 Token 福利", () => {
+  it("保留节点健康、额度水位、冷却切换与同页福利定位", () => {
     const hub = read(HUB);
     expect(hub).toContain("ProviderPoolBlock");
     expect(hub).toContain("今日额度");
+    expect(hub).toContain('@open-welfare="focusWelfare"');
     const cruise = read(CRUISE);
-    expect(cruise).not.toContain("一键自动领取");
     expect(cruise).toContain("emit('open-welfare')");
-    expect(hub).toContain('@open-welfare="switchTab(\'token\')"');
+    expect(cruise).not.toMatch(/白嫖|永不欠费|一键自动领取/);
   });
 
-  it("Token 福利只做免费池补给：保留个人福利金，水位/今日额度不再重复", () => {
+  it("福利只展示官方活动与接入入口，不再有卡牌、打卡、等级和演示领取", () => {
     const tw = read(WELFARE_PANEL);
-    expect(tw).toContain("个人福利金");
-    expect(tw).toContain("见【算力调度】页");
-    expect(tw).not.toContain("免费池节点水位");
-    expect(tw).not.toContain("平台今日赠送额度");
+    expect(tw).toContain("实际领取与到账额度以平台官方页面和控制台为准");
+    expect(tw).toContain("打开官方领取页");
+    expect(tw).not.toMatch(/个人福利金|LEVEL_THRESHOLDS|demoStreak|cardLevel|effectiveStreak|一键领取|打卡|点亮|翻牌|盲盒/);
+    const store = read(STORE);
+    expect(store).not.toMatch(/LEVEL_THRESHOLDS|demoStreak|effectiveStreak|setDemoStreak|welfareClaim|welfareSave/);
+    expect(store).toContain("api.welfareRadar()");
+    expect(store).toContain("api.welfareSync()");
+    const backend = read("../src-tauri/src/commands/welfare.rs");
+    expect(backend).not.toMatch(/welfare_claim|welfare_save|last_claim_date|append_claim_event/);
+    expect(read("../src/api/modules/welfare.ts")).not.toMatch(/welfareClaim|welfareSave/);
+    expect(read("../src-tauri/src/commands/gateway.rs")).not.toContain("个人福利金");
   });
 });
 
@@ -182,30 +191,11 @@ describe("本地专家技能目录关联（桌面 SKILL 多文件专家包）", 
   });
 });
 
-describe("福利卡视觉升级（七彩左右扫描 + 立体阴影 + 激活动效）", () => {
-  it("七彩光带水平往返扫描（不是旧版单向斜扫）", () => {
+describe("福利活动视觉边界", () => {
+  it("新活动只使用信息标记，不保留集卡翻面和领取爆点动画", () => {
     const src = read(WELFARE_PANEL);
-    // 彩虹色带：红橙黄绿蓝紫都在渐变里
-    for (const c of ["255, 90, 90", "255, 180, 60", "255, 240, 100", "90, 220, 130", "80, 170, 255", "170, 100, 255"]) {
-      expect(src).toContain(c);
-    }
-    // 水平渐变 + 左右往返关键帧
-    expect(src).toMatch(/\.tw-shine\s*\{[\s\S]*?linear-gradient\(\s*90deg/);
-    expect(src).toMatch(/@keyframes tw-shine-sweep\s*\{[\s\S]*?50%\s*\{\s*transform:\s*translateX\(120%\)/);
-    expect(src).toMatch(/@keyframes tw-shine-sweep\s*\{[\s\S]*?100%\s*\{\s*transform:\s*translateX\(-120%\)/);
-  });
-
-  it("立体阴影（多层投影 + hover 抬起）与激活爆点联动", () => {
-    const src = read(WELFARE_PANEL);
-    // 正反面都有多层立体投影
-    expect(src).toMatch(/\.tw-front\s*\{[\s\S]*?0 12px 26px/);
-    expect(src).toMatch(/\.tw-back\s*\{[\s\S]*?0 12px 26px/);
-    // hover 抬起 + 阴影加深
-    expect(src).toContain(".tw-card-wrap:hover { transform: translateY(-5px) scale(1.02); }");
-    expect(src).toContain(".tw-card-wrap:hover .tw-face");
-    // 激活（领取成功）瞬间扫光提速拉满，原有爆点动画保留
-    expect(src).toContain(".tw-card-wrap.is-flashing .tw-shine");
-    expect(src).toContain("tw-claim-burst");
-    expect(src).toContain("tw-claim-ring");
+    expect(src).toContain("新发现");
+    expect(src).toContain("store.markSeen(c.id)");
+    expect(src).not.toMatch(/tw-card-inner|tw-card-wrap|tw-claim-burst|tw-claim-ring|tw-shine|tw-demo/);
   });
 });

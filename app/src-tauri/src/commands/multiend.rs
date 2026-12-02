@@ -88,11 +88,23 @@ pub struct WindowOpResult {
 
 fn expand_dir(template: &str) -> String {
     let repl = [
-        ("%LOCALAPPDATA%", std::env::var("LOCALAPPDATA").unwrap_or_default()),
+        (
+            "%LOCALAPPDATA%",
+            std::env::var("LOCALAPPDATA").unwrap_or_default(),
+        ),
         ("%APPDATA%", std::env::var("APPDATA").unwrap_or_default()),
-        ("%USERPROFILE%", std::env::var("USERPROFILE").unwrap_or_default()),
-        ("%PROGRAMFILES%", std::env::var("ProgramFiles").unwrap_or_default()),
-        ("%PROGRAMFILES(X86)%", std::env::var("ProgramFiles(x86)").unwrap_or_default()),
+        (
+            "%USERPROFILE%",
+            std::env::var("USERPROFILE").unwrap_or_default(),
+        ),
+        (
+            "%PROGRAMFILES%",
+            std::env::var("ProgramFiles").unwrap_or_default(),
+        ),
+        (
+            "%PROGRAMFILES(X86)%",
+            std::env::var("ProgramFiles(x86)").unwrap_or_default(),
+        ),
     ];
     let mut s = template.to_string();
     for (k, v) in &repl {
@@ -173,7 +185,8 @@ fn glob_first(pattern: &str) -> Option<String> {
 #[cfg(windows)]
 fn alive_image_names() -> std::collections::HashMap<String, u32> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
     let mut map = std::collections::HashMap::new();
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -184,7 +197,11 @@ fn alive_image_names() -> std::collections::HashMap<String, u32> {
     entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
     let mut first = unsafe { Process32FirstW(snapshot, &mut entry) != 0 };
     while first {
-        let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
         if !name.is_empty() {
             // szExeFile 带 `.exe`，而 CATALOG 的 image_names 是去扩展名的显示名；
@@ -297,7 +314,10 @@ fn resolve_command(cmd: &str) -> (String, bool) {
     let p = std::path::Path::new(&c);
     let is_shim = |p: &std::path::Path| -> bool {
         matches!(
-            p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
             Some("cmd") | Some("bat")
         )
     };
@@ -473,10 +493,7 @@ const CATALOG: &[CatalogEnd] = &[
 
 /// 目录检测核心（同步，可单测）：按 CATALOG 逐项判定进程/路径/CLI，产出端清单。
 /// `light=true` 时跳过 CLI 探活（实时轮询用，避免每几秒起进程）。
-fn build_ends(
-    alive: &std::collections::HashMap<String, u32>,
-    light: bool,
-) -> Vec<EndInfo> {
+fn build_ends(alive: &std::collections::HashMap<String, u32>, light: bool) -> Vec<EndInfo> {
     let mut ends: Vec<EndInfo> = Vec::new();
     for c in CATALOG {
         // 进程
@@ -512,7 +529,8 @@ fn build_ends(
         // 回退到探活命令名；model/ide 端为 None。
         let cli_cmd = if c.kind == "agent" {
             agent_cli_cmd(c).or_else(|| {
-                c.cli_probe.map(|s| s.split(' ').next().unwrap_or(s).to_string())
+                c.cli_probe
+                    .map(|s| s.split(' ').next().unwrap_or(s).to_string())
             })
         } else {
             None
@@ -522,7 +540,12 @@ fn build_ends(
             id: c.id.to_string(),
             name: c.name.to_string(),
             kind: c.kind.to_string(),
-            source: if c.provider_ref.is_some() { "preset" } else { "discover" }.to_string(),
+            source: if c.provider_ref.is_some() {
+                "preset"
+            } else {
+                "discover"
+            }
+            .to_string(),
             found,
             process_alive,
             pid,
@@ -549,7 +572,10 @@ pub async fn detect_ends(light: Option<bool>) -> Result<DetectResult, AppError> 
     .await;
     Ok(match r {
         Ok(ends) => DetectResult { ok: true, ends },
-        Err(_) => DetectResult { ok: false, ends: vec![] },
+        Err(_) => DetectResult {
+            ok: false,
+            ends: vec![],
+        },
     })
 }
 
@@ -558,7 +584,11 @@ pub async fn detect_ends(light: Option<bool>) -> Result<DetectResult, AppError> 
 pub async fn spawn_end(cmd: String, args: Vec<String>) -> Result<SpawnResult, AppError> {
     let cmd = expand_dir(&cmd);
     if cmd.trim().is_empty() {
-        return Ok(SpawnResult { ok: false, pid: None, err: Some("命令为空".into()) });
+        return Ok(SpawnResult {
+            ok: false,
+            pid: None,
+            err: Some("命令为空".into()),
+        });
     }
     #[cfg(windows)]
     {
@@ -568,14 +598,26 @@ pub async fn spawn_end(cmd: String, args: Vec<String>) -> Result<SpawnResult, Ap
         c.args(&args);
         c.creation_flags(CREATE_NO_WINDOW);
         match c.spawn() {
-            Ok(child) => Ok(SpawnResult { ok: true, pid: Some(child.id()), err: None }),
-            Err(e) => Ok(SpawnResult { ok: false, pid: None, err: Some(e.to_string()) }),
+            Ok(child) => Ok(SpawnResult {
+                ok: true,
+                pid: Some(child.id()),
+                err: None,
+            }),
+            Err(e) => Ok(SpawnResult {
+                ok: false,
+                pid: None,
+                err: Some(e.to_string()),
+            }),
         }
     }
     #[cfg(not(windows))]
     {
         let _ = (cmd, args);
-        Ok(SpawnResult { ok: false, pid: None, err: Some("仅 Windows 支持启动端".into()) })
+        Ok(SpawnResult {
+            ok: false,
+            pid: None,
+            err: Some("仅 Windows 支持启动端".into()),
+        })
     }
 }
 
@@ -605,7 +647,13 @@ pub async fn run_command(
 /// run_command 的同步实现（供 spawn_blocking 复用，也便于单测）。
 fn run_command_blocking(cmd: &str, args: &[String], workdir: &str, timeout_ms: u64) -> RunResult {
     if cmd.trim().is_empty() {
-        return RunResult { ok: false, exit_code: None, stdout: String::new(), stderr: "命令为空".into(), timed_out: false };
+        return RunResult {
+            ok: false,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: "命令为空".into(),
+            timed_out: false,
+        };
     }
     // 解析命令：自动定位绝对/相对路径或在 PATH 里找（含 .exe/.cmd/.bat），
     // npm .cmd 垫片与 opencode-cli.exe 不在 PATH 都能命中；.cmd/.bat 需走 cmd.exe。
@@ -710,16 +758,25 @@ pub async fn minimize_windows(pids: Vec<u32>) -> Result<WindowOpResult, AppError
             }
             1
         }
-        let mut ctx = Ctx { pids: pids.into_iter().collect(), count: 0 };
+        let mut ctx = Ctx {
+            pids: pids.into_iter().collect(),
+            count: 0,
+        };
         unsafe {
             EnumWindows(Some(cb), &mut ctx as *mut Ctx as isize);
         }
-        return Ok(WindowOpResult { ok: true, windows: ctx.count });
+        return Ok(WindowOpResult {
+            ok: true,
+            windows: ctx.count,
+        });
     }
     #[cfg(not(windows))]
     {
         let _ = pids;
-        Ok(WindowOpResult { ok: false, windows: 0 })
+        Ok(WindowOpResult {
+            ok: false,
+            windows: 0,
+        })
     }
 }
 
@@ -730,7 +787,8 @@ pub async fn focus_window(pid: u32) -> Result<WindowOpResult, AppError> {
     {
         use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+            ShowWindow, SW_RESTORE,
         };
         struct Ctx {
             pid: u32,
@@ -759,12 +817,18 @@ pub async fn focus_window(pid: u32) -> Result<WindowOpResult, AppError> {
             EnumWindows(Some(cb), &mut ctx as *mut Ctx as isize);
         }
         let n = ctx.count;
-        return Ok(WindowOpResult { ok: n > 0, windows: n });
+        return Ok(WindowOpResult {
+            ok: n > 0,
+            windows: n,
+        });
     }
     #[cfg(not(windows))]
     {
         let _ = pid;
-        Ok(WindowOpResult { ok: false, windows: 0 })
+        Ok(WindowOpResult {
+            ok: false,
+            windows: 0,
+        })
     }
 }
 
@@ -839,7 +903,18 @@ mod tests {
             );
         }
         // 本机已装的 10 个真实工具应全部被找到（除个别纯配置目录端）
-        let expected = ["opencode", "workbuddy", "doubao", "trae", "cursor", "deepseek", "claude", "codex", "qwen", "gemini"];
+        let expected = [
+            "opencode",
+            "workbuddy",
+            "doubao",
+            "trae",
+            "cursor",
+            "deepseek",
+            "claude",
+            "codex",
+            "qwen",
+            "gemini",
+        ];
         for id in expected {
             let e = ends.iter().find(|x| x.id == id);
             assert!(e.is_some(), "目录缺少 {id}");
@@ -870,11 +945,17 @@ mod tests {
         if let Some(p) = agent_cli_cmd(claude) {
             let lp = p.to_lowercase();
             assert!(lp.contains("claude"), "claude 注入命令应含 claude，got {p}");
-            assert!(std::path::Path::new(&p).is_file(), "解析出的 CLI 路径必须存在：{p}");
+            assert!(
+                std::path::Path::new(&p).is_file(),
+                "解析出的 CLI 路径必须存在：{p}"
+            );
         }
         let opencode = CATALOG.iter().find(|c| c.id == "opencode").unwrap();
         if let Some(p) = agent_cli_cmd(opencode) {
-            assert!(std::path::Path::new(&p).is_file(), "opencode CLI 路径必须存在：{p}");
+            assert!(
+                std::path::Path::new(&p).is_file(),
+                "opencode CLI 路径必须存在：{p}"
+            );
         }
     }
 

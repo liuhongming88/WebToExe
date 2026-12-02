@@ -42,9 +42,7 @@ pub fn run_state_load(task_id: String) -> Result<LoadedCheckpoint, String> {
 /// 列出所有未删除任务的最新检查点摘要（按更新时间倒序）。
 #[tauri::command]
 pub fn run_state_list() -> Vec<CheckpointSummary> {
-    checkpoint_manager()
-        .map(|m| m.list())
-        .unwrap_or_default()
+    checkpoint_manager().map(|m| m.list()).unwrap_or_default()
 }
 
 /// 删除任务检查点（用户主动放弃任务）。
@@ -63,7 +61,9 @@ pub fn run_state_derive_goal(raw: String) -> GoalSpec {
 /// 领域识别：code / novel / video / doc。
 #[tauri::command]
 pub fn run_state_detect_domain(text: String) -> String {
-    crate::kernel::domain::detect_domain(&text).tag().to_string()
+    crate::kernel::domain::detect_domain(&text)
+        .tag()
+        .to_string()
 }
 
 /// 领域适配器清单（前端计划面板展示模板与验收提示）。
@@ -85,7 +85,11 @@ pub fn run_state_domain_profiles() -> Vec<DomainInfo> {
         .map(|p| DomainInfo {
             tag: p.tag().to_string(),
             display_name: p.display_name().to_string(),
-            subgoal_templates: p.subgoal_templates().iter().map(|s| s.to_string()).collect(),
+            subgoal_templates: p
+                .subgoal_templates()
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             acceptance_hints: p.acceptance_hints().iter().map(|s| s.to_string()).collect(),
             requires_objective_evidence: p.requires_objective_evidence(),
             confidence_ceiling: p.confidence_ceiling(),
@@ -183,9 +187,7 @@ pub fn kernel_set_enabled(enabled: bool) -> Result<KernelLimits, String> {
 
 /// 账本汇总：默认最近 24 小时，用于 L6 面板展示真实消耗（任务数/Token/金额）。
 #[tauri::command]
-pub fn kernel_ledger_summary(
-    hours: Option<u32>,
-) -> crate::kernel::ledger::LedgerSummary {
+pub fn kernel_ledger_summary(hours: Option<u32>) -> crate::kernel::ledger::LedgerSummary {
     let Some(path) = crate::kernel::config::ledger_path() else {
         return crate::kernel::ledger::LedgerSummary::default();
     };

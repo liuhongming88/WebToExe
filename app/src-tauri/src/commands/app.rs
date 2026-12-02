@@ -60,7 +60,12 @@ pub async fn get_app_info() -> Result<AppInfo, AppError> {
 /// 删除 `%APPDATA%/WebToExeLhm/cache`（下载包与解压中转），不影响已安装工具链。
 #[tauri::command]
 pub async fn clear_cache(state: tauri::State<'_, AppState>) -> Result<CacheClear, AppError> {
-    if !state.installs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+    if !state
+        .installs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
         return Err(AppError::internal().with_detail("工具链安装进行中，暂不能清理缓存"));
     }
     let cache = crate::toolchain::manager::app_data_root().join("cache");
@@ -69,7 +74,10 @@ pub async fn clear_cache(state: tauri::State<'_, AppState>) -> Result<CacheClear
         std::fs::remove_dir_all(&cache)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     }
-    Ok(CacheClear { ok: true, freed_bytes })
+    Ok(CacheClear {
+        ok: true,
+        freed_bytes,
+    })
 }
 
 /// append_history_log({ day, lines }) -> { ok }
@@ -254,7 +262,10 @@ static PACKAGING: AtomicBool = AtomicBool::new(false);
 
 /// 路径词典序规范化（统一斜杠 + 小写 + 去尾斜杠），用于 Windows 大小写无关比较。
 fn norm_lex(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
+    p.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
 }
 
 /// 防死锁纯函数：正在运行的 exe 是否落在源码 `src-tauri/target/` 内。
@@ -296,21 +307,34 @@ fn emit_package_log(app: &tauri::AppHandle, stream: &str, line: &str) {
 
 /// 在 bundle 目录里找最新的安装包（NSIS 的 *.exe，退回 msi）。
 fn find_installer(app_root: &Path) -> Option<PathBuf> {
-    let bundle = app_root.join("src-tauri").join("target").join("release").join("bundle");
+    let bundle = app_root
+        .join("src-tauri")
+        .join("target")
+        .join("release")
+        .join("bundle");
     if !bundle.is_dir() {
         return None;
     }
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in walkdir::WalkDir::new(&bundle).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(&bundle)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         if !entry.file_type().is_file() {
             continue;
         }
-        let ext = entry.path().extension().and_then(|x| x.to_str()).unwrap_or("");
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("");
         if !matches!(ext, "exe" | "msi") {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
-        let Ok(modified) = meta.modified() else { continue };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
         if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
             best = Some((modified, entry.path().to_path_buf()));
         }
@@ -350,7 +374,10 @@ pub async fn package_self(
     root: Option<String>,
 ) -> Result<PackageResult, AppError> {
     if PACKAGING.swap(true, Ordering::SeqCst) {
-        return Err(AppError::new("PACKAGE_BUSY", "已有打包任务正在进行，请等待完成"));
+        return Err(AppError::new(
+            "PACKAGE_BUSY",
+            "已有打包任务正在进行，请等待完成",
+        ));
     }
     // 用 guard 保证异常路径也能复位标记
     struct Guard;
@@ -483,10 +510,9 @@ pub async fn package_self(
         }));
     }
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| AppError::new("PACKAGE_FAILED", "等待打包进程失败").with_detail(e.to_string()))?;
+    let status = child.wait().await.map_err(|e| {
+        AppError::new("PACKAGE_FAILED", "等待打包进程失败").with_detail(e.to_string())
+    })?;
 
     if let Some(t) = out_task {
         if let Ok(t) = t.await {
@@ -502,15 +528,26 @@ pub async fn package_self(
         tail = tail.split_off(tail.len() - 40);
     }
 
-    let installer = if status.success() { find_installer(&app_root) } else { None };
+    let installer = if status.success() {
+        find_installer(&app_root)
+    } else {
+        None
+    };
     let mut ok = status.success();
     if let Some(p) = installer.as_ref() {
         let sig = PathBuf::from(format!("{}.sig", p.to_string_lossy()));
         if sig.is_file() {
-            emit_package_log(&app, "info", &format!("签名文件已生成：{}", sig.to_string_lossy()));
+            emit_package_log(
+                &app,
+                "info",
+                &format!("签名文件已生成：{}", sig.to_string_lossy()),
+            );
         } else {
             ok = false;
-            let msg = format!("安装包已生成但缺少签名文件 {}，无法用于自动更新", sig.to_string_lossy());
+            let msg = format!(
+                "安装包已生成但缺少签名文件 {}，无法用于自动更新",
+                sig.to_string_lossy()
+            );
             emit_package_log(&app, "stderr", &msg);
             tail.push(msg);
         }
@@ -576,8 +613,11 @@ pub async fn apply_bootstrap_update(
         "@echo off\r\ntimeout /t 2 /nobreak >nul\r\n{install_line}\r\nstart \"\" \"%~2\"\r\ndel \"%~f0\"\r\n"
     );
     std::fs::write(&script, body).map_err(|e| {
-        AppError::new("UPDATE_SCRIPT_FAILED", "无法写入更新脚本，请检查 %TEMP% 权限")
-            .with_detail(e.to_string())
+        AppError::new(
+            "UPDATE_SCRIPT_FAILED",
+            "无法写入更新脚本，请检查 %TEMP% 权限",
+        )
+        .with_detail(e.to_string())
     })?;
 
     let mut cmd = std::process::Command::new("cmd.exe");
@@ -637,10 +677,7 @@ mod ghost_guard {
         };
         let root: *mut core::ffi::c_void = h.0;
         let mut out: HashSet<isize> = HashSet::new();
-        unsafe extern "system" fn cb(
-            hwnd: *mut core::ffi::c_void,
-            lp: LPARAM,
-        ) -> i32 {
+        unsafe extern "system" fn cb(hwnd: *mut core::ffi::c_void, lp: LPARAM) -> i32 {
             let mut buf = [0u16; 64];
             let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
             if n > 0 {
@@ -662,7 +699,10 @@ mod ghost_guard {
     /// （`(l,t,r,b)` 逐个列出，附「相对客户区原点」的偏移），用于定位子 Webview 落到哪。
     pub fn wry_child_hwnds_rects(window: &tauri::Window) -> String {
         let hwnds = wry_child_hwnds(window);
-        let origin = window.hwnd().ok().and_then(|h| super::client_origin(h.0 as isize));
+        let origin = window
+            .hwnd()
+            .ok()
+            .and_then(|h| super::client_origin(h.0 as isize));
         let mut s = String::new();
         for h in hwnds {
             match super::hwnd_screen_rect(h) {
@@ -885,8 +925,9 @@ fn sub_webview_data_dir(app: &tauri::AppHandle, label: &str) -> Result<PathBuf, 
     let dir = base.join("webview-user-data").join(label);
     // WebView2 会自动创建不存在的 user data folder，这里 ensure 一下仅为提前暴露
     // 权限/路径异常（避免失败发生在环境创建深处、错误信息难读）。
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AppError::internal().with_detail(format!("创建子 Webview 数据目录失败: {e}")))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        AppError::internal().with_detail(format!("创建子 Webview 数据目录失败: {e}"))
+    })?;
     Ok(dir)
 }
 
@@ -1019,12 +1060,7 @@ fn apply_web_chat_bounds_unit(
                     );
                 }
                 return Ok(match (got_p, got_s) {
-                    (Some(p), Some(s)) => (
-                        p.x as f64,
-                        p.y as f64,
-                        s.width as f64,
-                        s.height as f64,
-                    ),
+                    (Some(p), Some(s)) => (p.x as f64, p.y as f64, s.width as f64, s.height as f64),
                     _ => (x, y, width, height),
                 });
             }
@@ -1046,9 +1082,8 @@ fn apply_web_chat_bounds_unit(
     let size_ok = |s: tauri::PhysicalSize<u32>| {
         s.width.abs_diff(want_w) <= 2 && s.height.abs_diff(want_h) <= 2
     };
-    let pos_ok = |p: tauri::PhysicalPosition<i32>| {
-        (p.x - want_x).abs() <= 2 && (p.y - want_y).abs() <= 2
-    };
+    let pos_ok =
+        |p: tauri::PhysicalPosition<i32>| (p.x - want_x).abs() <= 2 && (p.y - want_y).abs() <= 2;
     let read_ok = |w: &tauri::Webview| {
         let ok_size = w.size().map(size_ok).unwrap_or(true);
         // Webview::position() 直接返回物理像素坐标
@@ -1341,15 +1376,8 @@ pub async fn set_web_chat_bounds(
         .get_window("main")
         .and_then(|w| w.scale_factor().ok())
         .unwrap_or(1.0);
-    let (applied_x, applied_y, applied_w, applied_h) = apply_web_chat_bounds_unit(
-        &web,
-        x,
-        y,
-        width,
-        height,
-        scale,
-        physical.unwrap_or(false),
-    )?;
+    let (applied_x, applied_y, applied_w, applied_h) =
+        apply_web_chat_bounds_unit(&web, x, y, width, height, scale, physical.unwrap_or(false))?;
     Ok(serde_json::json!({
         "ok": true,
         "mounted": true,
@@ -1481,9 +1509,7 @@ pub async fn set_web_takeover(
 /// 拦截后到平台真正发送之间可能间隔十几秒（意图分析 / 技能挂载），
 /// 期间桥接会持续拦下重复回车；平台处理结束（发送 / 不发送 / 失败）调用本命令解锁。
 #[tauri::command]
-pub async fn release_web_submit_hold(
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, AppError> {
+pub async fn release_web_submit_hold(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
     let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
         return Ok(serde_json::json!({ "ok": false, "mounted": false }));
@@ -1615,7 +1641,11 @@ pub async fn inject_real_paste(
                 if !handle.is_null() {
                     let locked = GlobalLock(handle);
                     if !locked.is_null() {
-                        std::ptr::copy_nonoverlapping(wide.as_ptr(), locked as *mut u16, wide.len());
+                        std::ptr::copy_nonoverlapping(
+                            wide.as_ptr(),
+                            locked as *mut u16,
+                            wide.len(),
+                        );
                         let _ = GlobalUnlock(handle);
                         let set = SetClipboardData(CF_UNICODETEXT, handle);
                         clipboard_ok = !set.is_null();
@@ -1721,7 +1751,10 @@ fn detect_prompt_lang(text: &str) -> &'static str {
     if low.contains("```html") || low.contains("<html") || low.contains("<!doctype") {
         return "html";
     }
-    if low.contains("html") || low.contains("网页") || low.contains("单文件") || low.contains("浏览器")
+    if low.contains("html")
+        || low.contains("网页")
+        || low.contains("单文件")
+        || low.contains("浏览器")
     {
         return "html";
     }
@@ -1760,7 +1793,9 @@ pub async fn send_web_prompt(
     })?;
 
     // JSON 序列化后再拼进 JS，避免换行、引号与反斜杠破坏脚本
-    let json = |v: &str| serde_json::to_string(v).map_err(|e| AppError::internal().with_detail(e.to_string()));
+    let json = |v: &str| {
+        serde_json::to_string(v).map_err(|e| AppError::internal().with_detail(e.to_string()))
+    };
 
     // 桥接脚本缺失时不能静默失败（否则消息被丢弃、前端白等 45 秒再切站）：
     // 主动回传状态，前端据此重新注入桥接并重发一次。
@@ -1854,8 +1889,9 @@ fn shell_open_url(url: &str) -> Result<(), AppError> {
     if code > 32 {
         Ok(())
     } else {
-        Err(AppError::internal()
-            .with_detail(format!("系统未能打开链接（ShellExecuteW 返回 {code}）：{url}")))
+        Err(AppError::internal().with_detail(format!(
+            "系统未能打开链接（ShellExecuteW 返回 {code}）：{url}"
+        )))
     }
 }
 
@@ -1939,9 +1975,10 @@ pub async fn capture_screen() -> Result<serde_json::Value, AppError> {
         &script,
     ]);
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let out = cmd.output().await.map_err(|e| {
-        AppError::internal().with_detail(format!("截屏进程启动失败：{e}"))
-    })?;
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| AppError::internal().with_detail(format!("截屏进程启动失败：{e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(AppError::new(
@@ -1950,7 +1987,10 @@ pub async fn capture_screen() -> Result<serde_json::Value, AppError> {
         ));
     }
     if !path.exists() {
-        return Err(AppError::new("SCREENSHOT_FAILED", "截屏失败：未生成图片文件"));
+        return Err(AppError::new(
+            "SCREENSHOT_FAILED",
+            "截屏失败：未生成图片文件",
+        ));
     }
     let preview = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok(serde_json::json!({
@@ -1974,11 +2014,13 @@ pub async fn send_web_image(
     use tauri::Manager;
 
     let path = std::path::PathBuf::from(&image_path);
-    let bytes = std::fs::read(&path).map_err(|e| {
-        AppError::new("IMAGE_IO", format!("无法读取图片：{e}"))
-    })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| AppError::new("IMAGE_IO", format!("无法读取图片：{e}")))?;
     if bytes.len() > 20 * 1024 * 1024 {
-        return Err(AppError::new("IMAGE_TOO_LARGE", "图片超过 20 MB，请先压缩再上传"));
+        return Err(AppError::new(
+            "IMAGE_TOO_LARGE",
+            "图片超过 20 MB，请先压缩再上传",
+        ));
     }
     let file_name = path
         .file_name()
@@ -2038,14 +2080,13 @@ pub async fn send_web_brain_prompt(
 ) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
-    let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
-        AppError::internal().with_detail("网页尚未加载，请先挂载网页对话")
-    })?;
+    let web = app
+        .get_webview(WEB_CHAT_LABEL)
+        .ok_or_else(|| AppError::internal().with_detail("网页尚未加载，请先挂载网页对话"))?;
     let json = serde_json::to_string(&prompt)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let ms = timeout_ms.unwrap_or(30000);
-    let script =
-        format!("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.askBrain({json}, {ms});");
+    let script = format!("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.askBrain({json}, {ms});");
     web.eval(&script)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(serde_json::json!({ "ok": true }))
@@ -2056,9 +2097,9 @@ pub async fn send_web_brain_prompt(
 pub async fn extract_web_dom(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
-    let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
-        AppError::internal().with_detail("网页尚未加载，请先挂载网页对话")
-    })?;
+    let web = app
+        .get_webview(WEB_CHAT_LABEL)
+        .ok_or_else(|| AppError::internal().with_detail("网页尚未加载，请先挂载网页对话"))?;
     web.eval("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.reportDom();")
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(serde_json::json!({ "ok": true }))
@@ -2100,9 +2141,9 @@ pub async fn spawn_rpa_probe(
     }
     let theme_mode = normalize_theme_mode(theme_mode.as_deref());
     let theme_head = format!("window.__WTE_THEME_MODE__ = \"{theme_mode}\";\n");
-    let target: tauri::Url = url.parse().map_err(|e| {
-        AppError::internal().with_detail(format!("URL 解析失败: {e}"))
-    })?;
+    let target: tauri::Url = url
+        .parse()
+        .map_err(|e| AppError::internal().with_detail(format!("URL 解析失败: {e}")))?;
     let script = format!(
         "{theme_head}{}\n{}",
         state.adapters.bridge_prelude(),
@@ -2116,13 +2157,11 @@ pub async fn spawn_rpa_probe(
         .app_data_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("rpa-probe-profile"))
         .join("rpa-probe-profile");
-    let builder = tauri::webview::WebviewBuilder::new(
-        RPA_PROBE_LABEL,
-        tauri::WebviewUrl::External(target),
-    )
-    .initialization_script(script)
-    // 独立 user data：与 mount_web_chat 同理，避免同 user data 双环境 0x8007139F
-    .data_directory(probe_data_dir);
+    let builder =
+        tauri::webview::WebviewBuilder::new(RPA_PROBE_LABEL, tauri::WebviewUrl::External(target))
+            .initialization_script(script)
+            // 独立 user data：与 mount_web_chat 同理，避免同 user data 双环境 0x8007139F
+            .data_directory(probe_data_dir);
     // 屏幕外坐标 + 完整尺寸：WebView2 离屏仍能正常渲染桥接/JS，不抢占可见区域
     window
         .add_child(
@@ -2158,9 +2197,9 @@ pub async fn spawn_rpa_probe(
 pub async fn extract_rpa_dom(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
-    let web = app.get_webview(RPA_PROBE_LABEL).ok_or_else(|| {
-        AppError::internal().with_detail("后台 RPA 探测尚未就绪")
-    })?;
+    let web = app
+        .get_webview(RPA_PROBE_LABEL)
+        .ok_or_else(|| AppError::internal().with_detail("后台 RPA 探测尚未就绪"))?;
     web.eval("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.reportDom();")
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(serde_json::json!({ "ok": true }))
@@ -2285,13 +2324,11 @@ pub async fn spawn_ui_probe(
         .app_data_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("ui-probe-profile"))
         .join("ui-probe-profile");
-    let builder = tauri::webview::WebviewBuilder::new(
-        UI_PROBE_LABEL,
-        tauri::WebviewUrl::External(target),
-    )
-    .initialization_script(UI_PROBE_HARNESS)
-    // 独立 user data：与 web-chat / rpa-probe 隔离，避免同 user data 双环境冲突
-    .data_directory(profile);
+    let builder =
+        tauri::webview::WebviewBuilder::new(UI_PROBE_LABEL, tauri::WebviewUrl::External(target))
+            .initialization_script(UI_PROBE_HARNESS)
+            // 独立 user data：与 web-chat / rpa-probe 隔离，避免同 user data 双环境冲突
+            .data_directory(profile);
     window
         .add_child(
             builder,
@@ -2395,7 +2432,11 @@ pub async fn force_extract_web_code(
         AppError::internal().with_detail("网页尚未加载，请先切换到「网页对话」标签")
     })?;
     let skip = skip_validate.unwrap_or(false);
-    let reason = if skip { "自动强制抓取（跳过完整性校验）" } else { "手动强制扫描" };
+    let reason = if skip {
+        "自动强制抓取（跳过完整性校验）"
+    } else {
+        "手动强制扫描"
+    };
     let script = force_extract_script(reason, skip);
     web.eval(script)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
@@ -2429,11 +2470,23 @@ mod tests {
         let key = dir.join("webtoexe-nopass.key");
         std::fs::write(&key, "FILEKEY\n").unwrap();
 
-        assert_eq!(signing_key_from(Some("ENVKEY"), Some(key.as_path())).as_deref(), Some("ENVKEY"));
-        assert_eq!(signing_key_from(Some("   "), Some(key.as_path())).as_deref(), Some("FILEKEY"));
-        assert_eq!(signing_key_from(None, Some(key.as_path())).as_deref(), Some("FILEKEY"));
+        assert_eq!(
+            signing_key_from(Some("ENVKEY"), Some(key.as_path())).as_deref(),
+            Some("ENVKEY")
+        );
+        assert_eq!(
+            signing_key_from(Some("   "), Some(key.as_path())).as_deref(),
+            Some("FILEKEY")
+        );
+        assert_eq!(
+            signing_key_from(None, Some(key.as_path())).as_deref(),
+            Some("FILEKEY")
+        );
         assert_eq!(signing_key_from(Some(""), None), None);
-        assert_eq!(signing_key_from(None, Some(dir.join("missing.key").as_path())), None);
+        assert_eq!(
+            signing_key_from(None, Some(dir.join("missing.key").as_path())),
+            None
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2444,11 +2497,17 @@ mod tests {
     #[test]
     fn force_extract_script_passes_skip_validate() {
         let skip = force_extract_script("自动强制抓取", true);
-        assert!(skip.contains("forceExtract('自动强制抓取', true)"), "{skip}");
+        assert!(
+            skip.contains("forceExtract('自动强制抓取', true)"),
+            "{skip}"
+        );
 
         let strict = force_extract_script("手动强制扫描", false);
         assert!(strict.contains("forceExtract('手动强制扫描')"), "{strict}");
-        assert!(!strict.contains(", true)"), "未要求跳过校验时不得带 true：{strict}");
+        assert!(
+            !strict.contains(", true)"),
+            "未要求跳过校验时不得带 true：{strict}"
+        );
 
         // 桥接未注入时仍要发状态事件（否则用户完全看不到失败原因）
         assert!(skip.contains("web-ai-status"));

@@ -104,8 +104,11 @@ pub async fn build_mobile_apk(
     let src = root.join("src");
     std::fs::create_dir_all(&src)
         .map_err(|e| AppError::internal().with_detail(format!("创建手机端工程失败：{e}")))?;
-    std::fs::write(src.join("index.html"), mobile_single_file_with(&host, port, secure))
-        .map_err(|e| AppError::internal().with_detail(format!("写入手机端页面失败：{e}")))?;
+    std::fs::write(
+        src.join("index.html"),
+        mobile_single_file_with(&host, port, secure),
+    )
+    .map_err(|e| AppError::internal().with_detail(format!("写入手机端页面失败：{e}")))?;
     let out = root.join("dist");
     std::fs::create_dir_all(&out)
         .map_err(|e| AppError::internal().with_detail(format!("创建产物目录失败：{e}")))?;
@@ -141,7 +144,7 @@ pub async fn build_mobile_apk(
     Ok(MobileApkResult {
         ok: true,
         apk_path: dest.to_string_lossy().to_string(),
-        note: "已生成到桌面：拖到手机或发微信给自己安装（首次安装需允许「未知来源」）".into(),
+        note: "已生成到桌面：内置调试证书，仅供侧载测试（首次安装需允许「未知来源」）；正式上架需使用正式证书并升级 targetSdk".into(),
     })
 }
 
@@ -153,7 +156,10 @@ mod mobile_tests {
     fn single_file_inlines_assets() {
         let html = mobile_single_file();
         assert!(html.contains("<style>"), "样式未内联");
-        assert!(html.contains("WebSocket") || html.contains("<script>"), "脚本未内联");
+        assert!(
+            html.contains("WebSocket") || html.contains("<script>"),
+            "脚本未内联"
+        );
         assert!(!html.contains(r#"href="./app.css""#), "仍有外链样式");
         assert!(!html.contains(r#"src="./app.js""#), "仍有外链脚本");
         // APK 内置服务器：file:// 域没有 location.host，必须注入默认 host/port
@@ -181,9 +187,7 @@ fn adb_cmd() -> StdCommand {
 /// 不视为错误（前端据此弹环境引导）。
 #[tauri::command]
 pub async fn adb_check() -> Result<AdbStatus, AppError> {
-    let out = adb_cmd()
-        .arg("devices")
-        .output();
+    let out = adb_cmd().arg("devices").output();
     let out = match out {
         Ok(o) => o,
         Err(_) => {
@@ -271,12 +275,16 @@ pub async fn adb_install(
     path: String,
 ) -> Result<AdbInstallResult, AppError> {
     let root = crate::security::validate_project_root(&root)?;
-    let dist = dunce::canonicalize(root.join("dist"))
-        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let dist = dunce::canonicalize(root.join("dist")).map_err(|e| {
+        AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string())
+    })?;
     let target = dunce::canonicalize(&path)
         .map_err(|e| AppError::new("ARTIFACT_INVALID", "APK 不存在").with_detail(e.to_string()))?;
     if !target.starts_with(&dist) || !target.is_file() {
-        return Err(AppError::new("ARTIFACT_INVALID", "只能安装 dist/ 目录下的构建产物"));
+        return Err(AppError::new(
+            "ARTIFACT_INVALID",
+            "只能安装 dist/ 目录下的构建产物",
+        ));
     }
     if target
         .extension()

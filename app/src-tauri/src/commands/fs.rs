@@ -76,10 +76,14 @@ fn preview_blocking(path: &str) -> Result<LocalFilePreview, AppError> {
         return Err(AppError::new("FILE_NOT_FOUND", "文件不存在").with_detail(path.to_string()));
     }
     if !p.is_file() {
-        return Err(AppError::new("FILE_NOT_FOUND", "只能预览文件，不能预览目录"));
+        return Err(AppError::new(
+            "FILE_NOT_FOUND",
+            "只能预览文件，不能预览目录",
+        ));
     }
-    let meta = std::fs::metadata(p)
-        .map_err(|e| AppError::new("FILE_READ_FAILED", "读取文件信息失败").with_detail(e.to_string()))?;
+    let meta = std::fs::metadata(p).map_err(|e| {
+        AppError::new("FILE_READ_FAILED", "读取文件信息失败").with_detail(e.to_string())
+    })?;
     let size = meta.len();
     let name = p
         .file_name()
@@ -98,8 +102,9 @@ fn preview_blocking(path: &str) -> Result<LocalFilePreview, AppError> {
                 "图片超过 12MB，建议用系统默认程序打开",
             ));
         }
-        let bytes = std::fs::read(p)
-            .map_err(|e| AppError::new("FILE_READ_FAILED", "读取图片失败").with_detail(e.to_string()))?;
+        let bytes = std::fs::read(p).map_err(|e| {
+            AppError::new("FILE_READ_FAILED", "读取图片失败").with_detail(e.to_string())
+        })?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         return Ok(LocalFilePreview {
             name,
@@ -153,18 +158,28 @@ fn open_with_system(p: &Path) -> std::io::Result<()> {
         Command::new("explorer").arg(p).spawn().map(|_| ())
     } else {
         // start 让 Windows 按文件关联调起默认软件；空标题参数避免路径被当成窗口标题
-        Command::new("cmd").args(["/C", "start", ""]).arg(p).spawn().map(|_| ())
+        Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(p)
+            .spawn()
+            .map(|_| ())
     }
 }
 
 #[cfg(target_os = "macos")]
 fn open_with_system(p: &Path) -> std::io::Result<()> {
-    std::process::Command::new("open").arg(p).spawn().map(|_| ())
+    std::process::Command::new("open")
+        .arg(p)
+        .spawn()
+        .map(|_| ())
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn open_with_system(p: &Path) -> std::io::Result<()> {
-    std::process::Command::new("xdg-open").arg(p).spawn().map(|_| ())
+    std::process::Command::new("xdg-open")
+        .arg(p)
+        .spawn()
+        .map(|_| ())
 }
 
 /// open_local_path({ path }) -> ()
@@ -176,8 +191,9 @@ pub async fn open_local_path(path: String) -> Result<(), AppError> {
     if !p.exists() {
         return Err(AppError::new("FILE_NOT_FOUND", "文件不存在").with_detail(path));
     }
-    open_with_system(p)
-        .map_err(|e| AppError::new("FILE_OPEN_FAILED", "调用系统程序打开失败").with_detail(e.to_string()))
+    open_with_system(p).map_err(|e| {
+        AppError::new("FILE_OPEN_FAILED", "调用系统程序打开失败").with_detail(e.to_string())
+    })
 }
 
 #[cfg(windows)]
@@ -195,13 +211,24 @@ fn reveal_with_system(p: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn reveal_with_system(p: &Path) -> std::io::Result<()> {
-    std::process::Command::new("open").arg("-R").arg(p).spawn().map(|_| ())
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(p)
+        .spawn()
+        .map(|_| ())
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn reveal_with_system(p: &Path) -> std::io::Result<()> {
-    let dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
-    std::process::Command::new("xdg-open").arg(dir).spawn().map(|_| ())
+    let dir = if p.is_dir() {
+        p
+    } else {
+        p.parent().unwrap_or(p)
+    };
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
 }
 
 /// reveal_local_path({ path }) -> ()
@@ -213,8 +240,9 @@ pub async fn reveal_local_path(path: String) -> Result<(), AppError> {
     if !p.exists() {
         return Err(AppError::new("FILE_NOT_FOUND", "文件不存在").with_detail(path));
     }
-    reveal_with_system(p)
-        .map_err(|e| AppError::new("FILE_REVEAL_FAILED", "打开所在目录失败").with_detail(e.to_string()))
+    reveal_with_system(p).map_err(|e| {
+        AppError::new("FILE_REVEAL_FAILED", "打开所在目录失败").with_detail(e.to_string())
+    })
 }
 
 #[cfg(test)]

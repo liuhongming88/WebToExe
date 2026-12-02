@@ -61,21 +61,30 @@
 
 ### 1.4 安装回执 `.contract.json`（宿主写入）
 
-插件安装（`install_plugin_zip`）成功后，宿主在插件目录根部写入安装回执，用于审计与幂等：
+ZIP 插件安装成功后，宿主在插件目录根部覆盖写入安装回执，用于审计与来源判定：
 
 ```json
 {
   "contractVersion": "0.1.0",
   "installedAt": 1730000000000,
-  "installedBy": "user" | "bootstrap" | "auto_update",
   "sourceArchiveSha256": "64位十六进制摘要",
-  "resolvedEntry": "index.mjs"
+  "signatureStatus": "builtin | verified | local | unsigned",
+  "source": "可选的宿主来源标识"
 }
 ```
 
-- `installedAt`：毫秒 Unix 时间戳（`ts`）。
-- `sourceArchiveSha256`：安装源 zip 的 SHA-256，用于重复安装去重与完整性校验。
-- 宿主**只读**此回执，插件作者与插件本身不得依赖其内容做业务判断。
+- `installedAt`：毫秒 Unix 时间戳；内置插件回执额外携带 `builtin: true`。
+- `sourceArchiveSha256`：安装源 ZIP 的 SHA-256，仅用于完整性校验与审计，**不能证明发布者身份**。
+- `signatureStatus`：`builtin`（宿主内置）、`verified`（发布公钥验签通过）、`local`（宿主本地生成流程）、`unsigned`（未签名）；缺失或未知值按 `unsigned` 处理。
+- 包内自带的 `.contract.json` 不可信，宿主安装时必须覆盖信任字段；`get_plugins` 只从该回执读取状态，忽略 `plugin.json` 中伪造的同名字段。
+- 插件作者与插件本身不得依赖此回执做业务判断；`manifest.author` 仅用于展示，不参与信任判定。
+
+### 1.5 发布签名与安装来源
+
+- **远程市场**：清单条目必须提供 `signature`，宿主用内嵌发布公钥对**整个 ZIP 字节**执行 minisign 验签；缺签名返回 `PLUGIN_SIGNATURE_REQUIRED`，验签失败返回 `PLUGIN_SIGNATURE_INVALID`，不得退化为未签名安装。
+- **本地 ZIP**：依次查找旁置 `.minisig` / `.sig`。存在签名时必须验真；无签名可经用户风险确认流程安装，但回执固定写为 `unsigned`。
+- **普通下载 URL**：尝试同源 `<url>.minisig`（去掉原 URL 的 query/fragment）；存在签名时必须验真，无签名按 `unsigned` 安装。
+- SHA256 与 minisign 职责分离：前者回答“字节是否符合预期”，后者回答“是否由持有发布私钥的一方签名”。
 
 ---
 
@@ -88,7 +97,7 @@
  *  "api"（V8.0 Agent Reach）：直连外部 API/MCP 服务，主脑可经 callApi 触达 */
 export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify" | "api";
 
-/** 权限声明：白名单式，未声明即默认拒绝 */
+/** 权限声明：严格白名单，未声明即默认拒绝；未知字段使清单解析失败 */
 export interface PluginPermissions {
   /** 允许访问网络（HTTP/WebSocket 出站） */
   network?: boolean;
@@ -100,6 +109,8 @@ export interface PluginPermissions {
   spawn?: boolean;
   /** 允许向宿主发出事件（默认允许 status/log） */
   events?: string[];
+  /** 监听声明：仅允许回环地址、非 0 且 >=1024 的端口或正序闭区间 */
+  listen?: { host?: string; port?: number | [number, number] };
 }
 
 /** 插件元数据 —— plugin.json 的唯一权威结构 */
@@ -155,24 +166,45 @@ pub enum PluginType {
     Api,        // 直连外部 API/MCP 服务（V8.0 Agent Reach，见 §2.6）
 }
 
-/// 权限声明（白名单式）
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilePermissions {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub write: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum ListenPort {
+    Single(u16),
+    Range(u16, u16),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListenSpec {
+    pub host: Option<String>,
+    pub port: Option<ListenPort>,
+}
+
+/// 权限声明（严格白名单，未知字段拒绝解析）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPermissions {
     #[serde(default)]
     pub network: bool,
     #[serde(default)]
-    pub data_read: bool,
+    pub data: FilePermissions,
     #[serde(default)]
-    pub data_write: bool,
-    #[serde(default)]
-    pub fs_read: bool,
-    #[serde(default)]
-    pub fs_write: bool,
+    pub fs: FilePermissions,
     #[serde(default)]
     pub spawn: bool,
     #[serde(default)]
     pub events: Vec<String>,
+    #[serde(default)]
+    pub listen: Option<ListenSpec>,
 }
 
 /// 入口运行时
@@ -183,7 +215,8 @@ pub enum PluginRuntime {
     Deno,
     Bun,
     Exe,
-    None, // 纯配置包（如 skill 类只读能力）
+    None,    // 纯配置包（如 skill 类只读能力）
+    Builtin, // 宿主内置分支执行，不拉起子进程
 }
 
 /// plugin.json 的权威结构
@@ -222,7 +255,8 @@ pub struct PluginManifest {
 | `type` | 必须 ∈ 六类型（provider/toolchain/skill/linter/verify/api） | 同上 |
 | `entry` | 非空、相对路径、解析后落在插件目录内、文件存在 | 同上 |
 | `runtime` | `node/deno/bun/exe/none/builtin` | 同上 |
-| `methods` | 可选；若声明，宿主启动即预检（缺失→`load_failed`） | 预检失败→状态降级 |
+| `methods` | 调用前必须包含目标方法；未声明即拒绝，不拉进程 | `PLUGIN_PERMISSION_DENIED` |
+| `permissions` | 严格白名单；`listen.host` 仅允许 `127.0.0.1` / `localhost` / `::1`，端口 >=1024，范围必须正序 | 非法声明→`PLUGIN_PERMISSION_DENIED`，拒装/拒调 |
 | 重复 id | 目录重名 | 宿主保留先装，后者 `install_plugin_zip` 返回 `PLUGIN_ID_CONFLICT` |
 
 ### 2.4 `plugin.json` 参考样例（**仅示意，非实现**）
@@ -319,6 +353,24 @@ pub struct PluginManifest {
 
 **调用方式**：主脑与其它 node 插件同一通道 —— 前端 `call_plugin_method({ pluginId, method: "callApi", params })`；插件进程由宿主 spawn，带 `WTE_PLUGIN_SECRET` 环境变量。
 
+### 2.7 宿主权限执行点与真实沙箱边界
+
+宿主在拉起进程前解析严格白名单并校验 `listen`；目标方法必须出现在 `methods` 中。以下能力门返回 `PLUGIN_PERMISSION_DENIED`：
+
+- `runExe` / `runExeAsync` / `pollExe` / `killExe` / `openTool`、MCP 与连接器的 `callApi`，以及 `runtime="exe"`：必须声明 `permissions.spawn`。
+- 非 MCP 的 API `callApi`：必须声明 `permissions.network`；连接器还需要 `spawn`，因为其适配器会调用本机工具。
+- 子进程环境先清空，再恢复系统运行必需项和宿主显式注入项；网关 token、API secret、Git 凭据等只在对应权限满足后注入，避免继承宿主秘密。
+
+运行时原生限制：
+
+| runtime | 已接入的限制 | 明确边界 |
+| --- | --- | --- |
+| Node | 通过实际 `node --help` 探测 `--permission` / `--experimental-permission`；默认只读入口，`data.read` 开放插件目录，`data.write` 仅开放 `data/`，`fs` 可开放任意路径，`spawn` 映射 `--allow-child-process` | Node 权限模型**不限制网络**；由 EXE 拉起的孙进程不继承 Node 文件权限 |
+| Deno | 映射 `--allow-read` / `--allow-write` / `--allow-net` / `--allow-run` | 以 Deno 自身权限模型为准 |
+| Bun / EXE | 宿主 RPC 方法门、环境清理与进程看门狗 | **没有同等的文件/网络 OS 沙箱**；不得宣称权限声明已形成完整隔离 |
+
+`listen` 当前是清单合法性校验，不是独立的用户授权通道，也不会自动重写网关绑定地址；非回环地址、0/特权端口和倒置范围直接拒绝。不能把该校验描述为对所有运行时监听行为的完整拦截。
+
 ---
 
 ## 3. Rust ↔ 前端 IPC 接口契约
@@ -370,8 +422,12 @@ pub struct PluginInfo {
     pub status: PluginStatus,
     pub enabled: bool,
     pub methods: Vec<String>,
+    pub permissions: PluginPermissions,
     pub installed_at: u64,           // 毫秒时间戳
     pub description: String,
+    pub author: String,              // 仅展示，不是信任凭据
+    #[serde(skip_deserializing)]
+    pub signature_status: String,    // 只由宿主安装回执填充
 }
 
 /// call_plugin_method 的调用参数（Rust 侧形参）
@@ -436,6 +492,8 @@ export type PluginStatus =
   | "installed" | "running" | "ready" | "idle"
   | "busy" | "load_failed" | "crashed" | "disabled";
 
+export type PluginSignatureStatus = "builtin" | "verified" | "local" | "unsigned";
+
 export interface PluginInfo {
   id: string;
   name: string;
@@ -447,6 +505,9 @@ export interface PluginInfo {
   methods: string[];
   installedAt: number;       // 毫秒时间戳
   description: string;
+  author: string;            // 仅展示，不能证明官方身份
+  signatureStatus?: PluginSignatureStatus; // 来自宿主回执；旧数据可能缺省
+  permissions?: PluginPermissions;
 }
 
 export interface CallPluginParams {
@@ -562,26 +623,26 @@ export interface PluginStreamEvent {
 错误遵循既有 `AppError { code, message, detail? }` 模型，新增插件域错误码（前缀 `PLUGIN_*`）：
 
 ```text
-PLUGIN_MANIFEST_INVALID    plugin.json 缺失/字段非法/路径穿越
+PLUGIN_MANIFEST_INVALID    plugin.json 缺失/字段非法/路径穿越（契约分类）
+PLUGIN_INVALID             ZIP、URL 或清单内容非法
+PLUGIN_JSON                plugin.json JSON 解析失败（含未知权限字段）
+PLUGIN_UNSAFE              ZIP 路径穿越或符号链接等不安全条目
+PLUGIN_IO                  插件包、清单或回执读写失败
 PLUGIN_ID_CONFLICT         plugin_id 与目录名不符或重复
 PLUGIN_NOT_FOUND           指定 plugin_id 未安装
 PLUGIN_DISABLED            插件被禁用，拒绝调用
 PLUGIN_ENTRY_MISSING       入口文件缺失
 PLUGIN_PROCESS_SPAWN       进程拉起失败（runtime 不可用等）
-PLUGIN_RPC_TIMEOUT         JSON-RPC 调用超时
+PLUGIN_RPC_TIMEOUT         JSON-RPC 调用超时（增量间隔 / 总时长 / 看门狗硬超时）
 PLUGIN_RPC_PARSE           JSON-RPC 消息格式非法
-PLUGIN_RPC_METHOD_NOT_FOUND 方法未在 methods 声明 / 未实现
-PLUGIN_RPC_INTERNAL        插件内部错误（透传 error.code 时）
-PLUGIN_BUSY                插件正在处理中，拒绝并发
-PLUGIN_UNSUPPORTED_RUNTIME  runtime 不在支持列表
-PLUGIN_RPC_TIMEOUT         JSON-RPC 调用超时（未按时响应：增量间隔 / 总时长 / 看门狗 30s 硬超时）
-PLUGIN_RPC_PARSE           JSON-RPC 消息格式非法
-PLUGIN_RPC_METHOD_NOT_FOUND 方法未在 methods 声明 / 未实现
+PLUGIN_RPC_METHOD_NOT_FOUND 插件已声明但未实现该方法
 PLUGIN_RPC_INTERNAL        插件内部错误（透传 error.code 时）
 PLUGIN_RESOURCE_EXCEEDED   资源越界（子进程内存 > 200MB / CPU 失控），宿主 kill 防熔断
 PLUGIN_BUSY                插件正在处理中，拒绝并发
-PLUGIN_UNSUPPORTED_RUNTIME  runtime 不在支持列表
-PLUGIN_PERMISSION_DENIED   超出 permissions 白名单的操作
+PLUGIN_UNSUPPORTED_RUNTIME  runtime 不在支持列表或不支持所需权限模型
+PLUGIN_PERMISSION_DENIED   方法未声明、listen 非法或超出 permissions 白名单
+PLUGIN_SIGNATURE_REQUIRED  远程市场条目缺少 minisign 签名，拒绝安装
+PLUGIN_SIGNATURE_INVALID   插件 ZIP 的 minisign 验签失败，拒绝安装
 ```
 
 > **错误码语义边界（务必区分，勿合并）**

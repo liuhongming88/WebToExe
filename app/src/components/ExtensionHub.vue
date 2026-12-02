@@ -9,9 +9,8 @@
           └ ✨ 添加本地技能（网址→网页插件 / 软件名→技能 / 手动封装 EXE / API·MCP）
        ③ 🔌 连接器（GitHub / S3 兼容对象存储）
        ④ 📱 手机遥控（同 WiFi 扫码配对，内嵌 MobileRemotePanel）
-       ⑤ 🧠 统一算力调度台（内置免费 + 用户私有：健康度 / 延迟 / 频控 / 私有标签）
-       ⑥ 🎁 Token 福利（聚合全网免费 Token，每日领取集卡进化 白/蓝/金/闪）
-       ⑦ 💡 提示词（prompts.chat 搜索 · 一键存为技能）
+       ⑤ 统一算力调度台（健康度 / 延迟 / 频控 / 巡航 / 官方福利活动 / 端点 / 模型源）
+       ⑥ 💡 提示词（prompts.chat 搜索 · 一键存为技能）
      历史沿革：Popover → 居中 Modal → 本版全屏 Hub。
      V6.2.0 网关原生化：网关内嵌在主程序里（与主程序同生共死，软件开即在线），
      不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。
@@ -37,6 +36,7 @@ import { useSkillRankStore, type RankSkill } from "../stores/skillRank";
 import { useProjectStore } from "../stores/project";
 import { useSessionModeStore } from "../stores/sessionMode";
 import { useLayoutStore } from "../stores/layout";
+import { useVideoPluginStore } from "../stores/videoPlugin";
 import { useAgentStore } from "../stores/agent";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
 import { useOrchestratorStore } from "../stores/orchestrator";
@@ -325,7 +325,7 @@ async function applyGatewayToBrainConfig() {
 
 const pluginStore = usePluginStore();
 const skills = useSkillsStore();
-// 前端防线②：插件风险判定（作者白名单 + runExe 能力），非官方/未签名插件标红并在运行前强制确认
+// 前端防线②：只依据宿主验签回执 + runExe 能力提示；manifest.author 永不作为官方凭据
 const security = useSecurityStore();
 /** 插件风险等级（模板里直接调用，纯函数无副作用） */
 function riskOf(p: PluginInfo) {
@@ -821,8 +821,8 @@ async function runExePlugin(p: PluginInfo) {
   const verdict = security.pluginRisk(p);
   if (verdict.level !== "ok") {
     const go = await security.request({
-      title: `即将运行${verdict.level === "danger" ? "非官方" : "未签名"}插件「${p.name}」`,
-      subtitle: "该插件会在你的电脑上拉起可执行文件，拥有与你本人同等的文件与网络权限。",
+      title: `即将运行${p.signatureStatus === "local" ? "本地生成/导入" : "未签名"}插件「${p.name}」`,
+      subtitle: "该插件可拉起本机进程；宿主按权限声明拦截可管控能力，但 Bun/EXE 及 EXE 子进程没有完整文件与网络隔离。",
       items: verdict.reasons,
       level: verdict.level === "danger" ? "danger" : "warn",
       confirmText: "我确认来源可信，继续运行",
@@ -995,13 +995,24 @@ function onSourcesToggle(e: Event) {
   sourcesOpen.value = (e.target as HTMLDetailsElement).open;
 }
 
-/** 调度台齿轮 / 私有节点编辑：留在扩展中心，切到 Token 福利并展开「我的模型源」。 */
+/** 调度台齿轮 / 私有节点编辑：切到统一算力页并展开「我的模型源」。 */
 async function editPrivateNode(channelId: string) {
   gatewayFocusChannel.value = channelId;
   sourcesOpen.value = true;
-  switchTab("token");
+  switchTab("models");
   await nextTick();
   sourcesEl.value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+}
+
+const welfareEl = ref<HTMLElement | null>(null);
+function scrollToWelfare() {
+  welfareEl.value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+}
+/** 巡航中的活动入口只滚动到同页活动区，不再制造第二个资源页。 */
+async function focusWelfare() {
+  switchTab("models");
+  await nextTick();
+  scrollToWelfare();
 }
 
 // ================= V8.0 · Tab 化大弹窗 =================
@@ -1011,7 +1022,8 @@ async function editPrivateNode(channelId: string) {
 //   旧 ExpertCenterPanel 已删除；外部旧 id "team" 由 normalizeTab 别名直达，不破坏既有入口。
 // - 「发现技能 + 天梯热榜」合并为一个【技能天梯热榜】：热榜置顶 + 发现技能 + 已安装 + 添加本地同页折叠；
 //   旧 id "rank" / "installed" / "addlocal" 别名直达，不破坏既有入口。
-// - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
+// - 【算力调度】统一承载节点健康、会话模型、巡航、官方福利活动、端点与模型源；
+//   旧 id "cruise" / "token" 均由别名直达，不破坏托盘、设置页等历史入口。
 type ExtTab = "tools" | "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable" | "multiend" | "deck";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
@@ -1022,6 +1034,7 @@ const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   installed: "discover",
   addlocal: "discover",
   cruise: "models",
+  token: "models",
 };
 function normalizeTab(id: ExtTab): ExtTab {
   return TAB_ALIAS[id] ?? id;
@@ -1063,9 +1076,8 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group:
   { id: "connectors", label: "连接器", icon: "plug", group: "能力", tip: "GitHub / 对象存储（S3 兼容）：凭据入 DPAPI 保险箱，主脑经 callApi 调用" },
   { id: "discover", label: "技能天梯热榜", icon: "zap", group: "能力", tip: "天梯热榜（默认展开，每页 10 个，翻页自动译中文）+ 发现技能 + 已安装 + 添加本地（均可折叠）" },
 
-  // ③ 算力与设备：算力调度（运行态）→ Token 福利（补给）→ 手机遥控
-  { id: "models", label: "算力调度", icon: "cpu", group: "资源", tip: "免费池运行态：节点健康度 / 额度水位 / 会话模型 / 巡航引擎（自动找池 · 冷却切换）" },
-  { id: "token", label: "Token 福利", icon: "gift", group: "资源", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
+  // ③ 算力与设备：统一算力页 → 手机遥控
+  { id: "models", label: "算力调度", icon: "cpu", group: "资源", tip: "节点健康 / 额度水位 / 会话模型 / 巡航 / 官方福利活动 / 端点与模型源" },
   { id: "mobile", label: "手机遥控", icon: "phone", group: "资源", tip: "同一 WiFi 扫码直连；两端都登录 Tailscale 可 4G/5G 跨网；支持一键生成直连 APK" },
 
   // ④ 提示词放最右；HTML 演示紧邻其左
@@ -1120,8 +1132,8 @@ function revealLegacyFold(id: ExtTab) {
   } else if (id === "roundtable") {
     folds.value.roundtable = true;
   } else if (id === "cruise") {
-    // 旧 id "cruise"（极客白嫖控制台）并入「算力调度」页签的巡航区块：直达须展开该折叠区，
-    // 否则落到 models 页签后请求的内容仍藏起（对应托盘「极客白嫖控制台」直达）。
+    // 旧 id "cruise" 并入「算力调度」页签的巡航区块：直达须展开该折叠区，
+    // 否则落到 models 页签后请求的内容仍藏起（对应托盘「算力巡航」直达）。
     folds.value.cruise = true;
   }
 }
@@ -1139,7 +1151,7 @@ function switchTab(id: ExtTab) {
 // （进开发者终端 / 展开执行日志 / 打开项目目录 / 系统浏览器），平台未内置的走外链兜底，
 // 保证每张卡片点下去都有确定行为，而不是一个死图标。
 type ToolCard = { id: string; label: string; icon: string; tip: string };
-const toolCards: ToolCard[] = [
+const toolCards = computed<ToolCard[]>(() => [
   { id: "browser", label: "浏览器", icon: "globe", tip: "用系统浏览器打开当前网页 AI 站点（豆包 / DeepSeek 等）" },
   { id: "editor", label: "编辑器", icon: "command", tip: "在资源管理器打开当前构建项目目录（改代码后回来重新编译）" },
   { id: "changes", label: "代码变更", icon: "history", tip: "展开执行日志：每轮写盘前的自动快照可一键回滚" },
@@ -1152,12 +1164,15 @@ const toolCards: ToolCard[] = [
   { id: "agents", label: "智能体", icon: "users", tip: "专家 / 团队办公室：名册、召唤、协作室" },
   { id: "mcp", label: "MCP", icon: "link", tip: "MCP 推荐：内置 codegraph / Graphify" },
   { id: "figma", label: "Figma", icon: "palette", tip: "在系统浏览器打开 Figma（外部设计工具，非本平台内置）" },
-  { id: "video", label: "视频生成", icon: "play", tip: "视频生成终端：分镜质量门 + 外部 hyperframes CLI 出片" },
-];
+  ...(videoPlugin.enabled
+    ? [{ id: "video", label: "视频生成", icon: "play", tip: "可选插件：分镜质量门 + 外部 hyperframes CLI 出片" }]
+    : []),
+]);
 
 const router = useRouter();
 const mode = useSessionModeStore();
 const layout = useLayoutStore();
+const videoPlugin = useVideoPluginStore();
 
 /** 进入开发者终端：与 MainLayout「编程模式即终端」的既有约定保持一致 */
 function enterDevTerminal(msg: string) {
@@ -1351,6 +1366,7 @@ function focusTab(id: ExtTab, origin = "") {
   // 再落到合并后的 Tab。外部直达是唯一入口，不能漏折叠区，否则请求的内容看不见。
   revealLegacyFold(id);
   activeTab.value = normalizeTab(id);
+  if (id === "token") void nextTick(scrollToWelfare);
 }
 defineExpose({ focusTab });
 
@@ -1751,7 +1767,7 @@ watch(
           </div>
 
           <!-- ---- Tab · 大模型 ---- -->
-          <div v-show="activeTab === 'models'" class="ext-section">
+          <div v-show="activeTab === 'models'" class="ext-section ext-section-models">
             <!-- 算力健康度看板（IPC 直读网关 ProviderHealthPool + RateLedger） -->
             <ProviderPoolBlock @edit-private="editPrivateNode" />
             <div class="ext-section-title">当前会话模型</div>
@@ -1822,14 +1838,37 @@ watch(
                 @click="toggleFold('cruise')"
               >
                 <span class="ext-fold-ico"><LineIcon name="rocket" :size="16" /></span>
-                <span class="ext-fold-title">巡航引擎 · 免费算力永不欠费</span>
-                <span class="ext-fold-badge">全网自动找池 · 429 自动冷却切换 · 每日额度心跳</span>
+                <span class="ext-fold-title">算力巡航</span>
+                <span class="ext-fold-badge">自动发现节点 · 429 冷却切换 · 每日运行统计</span>
                 <span class="ext-fold-spacer" />
                 <span class="ext-fold-caret">{{ folds.cruise ? "▾" : "▸" }}</span>
               </button>
               <div v-show="folds.cruise" class="ext-fold-body ext-fold-body-flush">
-                <CruiseConsole @open-welfare="switchTab('token')" />
+                <CruiseConsole @open-welfare="focusWelfare" />
               </div>
+            </section>
+
+            <!-- 官方活动、端点和模型源与节点调度同页；旧 token 深链会滚动到这里。 -->
+            <section ref="welfareEl" class="ext-welfare-block">
+              <TokenWelfarePanel />
+              <EndpointCrawlerPanel />
+              <details
+                ref="sourcesEl"
+                class="ext-sources"
+                :open="sourcesOpen"
+                @toggle="onSourcesToggle"
+              >
+                <summary class="ext-sources-head">
+                  <span>我的模型源 · 外部 Agent 直连</span>
+                  <span class="ext-sources-tag">高级 · 默认收起</span>
+                </summary>
+                <p class="ext-sources-note">
+                  这里管的是<strong>本地网关模型池</strong>（upstreams.json）：用户粘贴的有效 Key 可加入模型池，
+                  并给 Cursor / Cline 等外部 Agent 提供直连地址与 Key。
+                  主脑对话自己的 API 直连通道请在「设置 → 模型网关」维护（providers.json），两处数据互不重复。
+                </p>
+                <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
+              </details>
             </section>
           </div>
 
@@ -2583,31 +2622,6 @@ watch(
             <MobileRemotePanel embedded />
           </div>
 
-          <!-- ---- Tab · 🎁 Token 福利（免费池补给：活动领取 + 核实 + 雷达） ---- -->
-          <div v-show="activeTab === 'token'" class="ext-section ext-section-token">
-            <TokenWelfarePanel />
-            <!-- 免 Token API 端点爬取：与福利领取同页，构成「免费池补给」完整闭环 -->
-            <EndpointCrawlerPanel />
-            <!-- 我的模型源：进阶能力，默认收起；免费网关开箱即用，无需任何配置 -->
-            <details
-              ref="sourcesEl"
-              class="ext-sources"
-              :open="sourcesOpen"
-              @toggle="onSourcesToggle"
-            >
-              <summary class="ext-sources-head">
-                <span>我的模型源 · 外部 Agent 直连</span>
-                <span class="ext-sources-tag">高级 · 默认收起</span>
-              </summary>
-              <p class="ext-sources-note">
-                这里管的是<strong>本地网关模型池</strong>（upstreams.json）：福利领到的 Key 会自动进池，
-                并给 Cursor / Cline 等外部 Agent 提供直连地址与 Key。
-                主脑对话自己的 API 直连通道请在「设置 → 模型网关」维护（providers.json），两处数据互不重复。
-              </p>
-              <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
-            </details>
-          </div>
-
           <!-- ---- Tab · 🔍 找提示词（prompts.chat 生态王牌） ---- -->
           <div v-show="activeTab === 'prompts'" class="ext-section ext-section-prompts">
             <div class="prompt-search-bar">
@@ -3021,11 +3035,13 @@ watch(
   flex-direction: column;
   gap: 8px;
 }
-/* ===== V8.0 用户增长 · Token 福利卡牌面板 ===== */
-.ext-section-token {
-  padding: 12px 16px 16px;
+/* 福利活动、端点与模型源统一收在算力页。 */
+.ext-welfare-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
-/* 我的模型源：进阶配置，默认收起在 Token 福利顶部 */
+/* 我的模型源：进阶配置，默认收起 */
 .ext-sources {
   margin-bottom: 14px;
   border: 1px solid var(--line);

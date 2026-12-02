@@ -204,11 +204,13 @@ fn invalid(msg: impl Into<String>) -> AppError {
 
 /// 解析并校验 HTTP(S) URL：仅用于 endpoint / publicBaseUrl。
 fn validate_http_url(raw: &str, field: &str) -> Result<(), AppError> {
-    let url = reqwest::Url::parse(raw)
-        .map_err(|_| invalid(format!("「{field}」不是合法 URL：{raw}")))?;
+    let url =
+        reqwest::Url::parse(raw).map_err(|_| invalid(format!("「{field}」不是合法 URL：{raw}")))?;
     let scheme = url.scheme().to_lowercase();
     if scheme != "http" && scheme != "https" {
-        return Err(invalid(format!("「{field}」必须以 http:// 或 https:// 开头")));
+        return Err(invalid(format!(
+            "「{field}」必须以 http:// 或 https:// 开头"
+        )));
     }
     if url.host_str().unwrap_or("").is_empty() {
         return Err(invalid(format!("「{field}」缺少主机名")));
@@ -222,7 +224,9 @@ fn validate_repo(repo: &str) -> Result<(), AppError> {
     let owner = parts.next().unwrap_or("");
     let name = parts.next().unwrap_or("");
     if parts.next().is_some() || owner.is_empty() || name.is_empty() {
-        return Err(invalid("仓库格式无效：应为 owner/repo，例如 your-name/your-project"));
+        return Err(invalid(
+            "仓库格式无效：应为 owner/repo，例如 your-name/your-project",
+        ));
     }
     let ok = |s: &str| {
         !s.is_empty()
@@ -239,9 +243,9 @@ fn validate_repo(repo: &str) -> Result<(), AppError> {
 fn validate_ref(name: &str, field: &str) -> Result<(), AppError> {
     let bad = name.starts_with('-')
         || name.contains("..")
-        || name.chars().any(|c| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-        });
+        || name
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')));
     if bad {
         return Err(invalid(format!("「{field}」名称无效：{name}")));
     }
@@ -255,7 +259,9 @@ fn validate_bucket(bucket: &str) -> Result<(), AppError> {
             .chars()
             .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'));
     if bad {
-        return Err(invalid("Bucket 名称无效（不能为空、不能含空格或 / \\ ? #）"));
+        return Err(invalid(
+            "Bucket 名称无效（不能为空、不能含空格或 / \\ ? #）",
+        ));
     }
     Ok(())
 }
@@ -311,12 +317,26 @@ fn merged_config(
 }
 
 fn validate_config(preset: &ConnectorPreset, cfg: &Map<String, Value>) -> Result<(), AppError> {
-    let text = |k: &str| cfg.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let text = |k: &str| {
+        cfg.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     if preset.id == "github" {
-        if let Some(repo) = cfg.get("repo").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        if let Some(repo) = cfg
+            .get("repo")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
             validate_repo(repo.trim())?;
         }
-        if let Some(branch) = cfg.get("branch").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        if let Some(branch) = cfg
+            .get("branch")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
             validate_ref(branch.trim(), "默认分支")?;
         }
         return Ok(());
@@ -367,6 +387,7 @@ fn write_plugin(
         "runtime": "node",
         "enabled": enabled,
         "methods": ["get_system_prompt", "callApi"],
+        "permissions": { "network": true, "spawn": true, "data": { "read": true } },
         "hostMinVersion": "8.0.0",
         "apiKind": "connector",
         "connectorKind": preset.id,
@@ -380,15 +401,19 @@ fn write_plugin(
             .map_err(|e| AppError::internal().with_detail(format!("序列化插件清单失败：{e}")))?,
     )
     .map_err(|e| AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")))?;
-    std::fs::write(dir.join("index.mjs"), connector_index_mjs(preset.id).as_bytes())
-        .map_err(|e| AppError::internal().with_detail(format!("写连接器适配器失败：{e}")))?;
+    std::fs::write(
+        dir.join("index.mjs"),
+        connector_index_mjs(preset.id).as_bytes(),
+    )
+    .map_err(|e| AppError::internal().with_detail(format!("写连接器适配器失败：{e}")))?;
     // 安装回执只在首次生成：保留原始安装时间，避免每次保存凭据都刷新 installedAt。
     let contract = dir.join(".contract.json");
     if !contract.is_file() {
         let body = serde_json::json!({
             "contractVersion": "0.1.0",
             "installedAt": now_millis(),
-            "source": "builtin-connector"
+            "source": "builtin-connector",
+            "signatureStatus": "local"
         });
         let _ = std::fs::write(
             contract,
@@ -1018,10 +1043,16 @@ mod tests {
         assert_eq!(list[0].id, "github");
         assert_eq!(list[0].plugin_id, "connector-github");
         assert!(list[0].actions.contains(&"push"));
-        assert!(list[0].fields.iter().any(|f| f.key == "token" && f.secret && f.required));
+        assert!(list[0]
+            .fields
+            .iter()
+            .any(|f| f.key == "token" && f.secret && f.required));
         assert_eq!(list[1].id, "s3");
         assert_eq!(list[1].plugin_id, "connector-s3");
-        assert!(list[1].fields.iter().any(|f| f.key == "secretAccessKey" && f.secret));
+        assert!(list[1]
+            .fields
+            .iter()
+            .any(|f| f.key == "secretAccessKey" && f.secret));
     }
 
     #[test]
@@ -1029,14 +1060,22 @@ mod tests {
         let _guard = SECRET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let base = temp_base("save");
         let mut cfg = Map::new();
-        cfg.insert("token".into(), Value::String("ghp_connector_test_123".into()));
+        cfg.insert(
+            "token".into(),
+            Value::String("ghp_connector_test_123".into()),
+        );
         let info = save_connector_in(&base, "github", &cfg).expect("保存应成功");
         assert_eq!(info.id, "connector-github");
         assert_eq!(info.plugin_type, "api");
+        assert_eq!(info.signature_status, "local", "宿主本地生成应写入 local 回执");
 
         // 清单：连接器形态 + 密钥引用，且绝无明文 Token
-        let raw = std::fs::read_to_string(base.join("connector-github").join("plugin.json")).unwrap();
-        assert!(!raw.contains("ghp_connector_test_123"), "plugin.json 不允许出现明文 Token");
+        let raw =
+            std::fs::read_to_string(base.join("connector-github").join("plugin.json")).unwrap();
+        assert!(
+            !raw.contains("ghp_connector_test_123"),
+            "plugin.json 不允许出现明文 Token"
+        );
         let m: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(m["apiKind"], "connector");
         assert_eq!(m["connectorKind"], "github");
@@ -1044,8 +1083,15 @@ mod tests {
         assert_eq!(m["runtime"], "node");
 
         // 适配器：动作齐全 + 不内嵌密钥
-        let adapter = std::fs::read_to_string(base.join("connector-github").join("index.mjs")).unwrap();
-        for token in ["get_system_prompt", "\"push\"", "\"release\"", "extraheader", "WTE_PLUGIN_SECRET"] {
+        let adapter =
+            std::fs::read_to_string(base.join("connector-github").join("index.mjs")).unwrap();
+        for token in [
+            "get_system_prompt",
+            "\"push\"",
+            "\"release\"",
+            "extraheader",
+            "WTE_PLUGIN_SECRET",
+        ] {
             assert!(adapter.contains(token), "适配器应包含 {token}");
         }
         assert!(!adapter.contains("ghp_connector_test_123"));
@@ -1085,12 +1131,21 @@ mod tests {
         }
         let e = save_connector_in(&base, "s3", &cfg).unwrap_err();
         assert_eq!(e.code, "CONNECTOR_CONFIG");
-        assert!(e.to_string().contains("http"), "应拒绝非 http(s) endpoint：{e}");
+        assert!(
+            e.to_string().contains("http"),
+            "应拒绝非 http(s) endpoint：{e}"
+        );
 
-        cfg.insert("endpoint".into(), Value::String("http://127.0.0.1:9000".into()));
+        cfg.insert(
+            "endpoint".into(),
+            Value::String("http://127.0.0.1:9000".into()),
+        );
         cfg.insert("bucket".into(), Value::String("demo bad".into()));
         let e2 = save_connector_in(&base, "s3", &cfg).unwrap_err();
-        assert!(e2.to_string().contains("Bucket"), "应拒绝含空格的 Bucket：{e2}");
+        assert!(
+            e2.to_string().contains("Bucket"),
+            "应拒绝含空格的 Bucket：{e2}"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -1179,7 +1234,10 @@ mod tests {
         assert!(!r.to_string().contains(TOKEN), "返回值不得包含 Token：{r}");
 
         // push 参数校验：坏 repo / 缺 cwd 都必须本地拒绝（不会真的联网）
-        let r = rpc.call(3, serde_json::json!({"action": "push", "cwd": repo_dir, "repo": "bad repo"}));
+        let r = rpc.call(
+            3,
+            serde_json::json!({"action": "push", "cwd": repo_dir, "repo": "bad repo"}),
+        );
         assert_eq!(r["ok"], false);
         assert!(
             r["error"].as_str().unwrap_or("").contains("repo 格式无效"),
@@ -1262,14 +1320,18 @@ mod tests {
         assert_eq!(r["uploaded"], 1);
 
         let (head, body) = server.join().expect("服务器线程");
-        assert!(head.starts_with("PUT /demo-bucket/build/artifact.txt "), "应为路径风格 PUT：{head}");
+        assert!(
+            head.starts_with("PUT /demo-bucket/build/artifact.txt "),
+            "应为路径风格 PUT：{head}"
+        );
         assert!(
             head.contains(&format!("Credential={AK}/")),
             "应带 SigV4 Credential：{head}"
         );
         let hash = format!("{:x}", Sha256::digest(&body));
         assert!(
-            head.to_lowercase().contains(&format!("x-amz-content-sha256: {hash}")),
+            head.to_lowercase()
+                .contains(&format!("x-amz-content-sha256: {hash}")),
             "payload hash 应为正文 sha256：{head}"
         );
         assert_eq!(body, b"hello s3 connector");
@@ -1284,7 +1346,10 @@ mod tests {
         assert!(url.contains("X-Amz-Signature="), "应生成签名 URL：{url}");
         assert!(url.contains("X-Amz-Expires=600"));
         assert!(!url.contains(SK), "签名 URL 不得包含 Secret：{url}");
-        assert!(url.starts_with(&format!("http://{addr}/demo-bucket/build/artifact.txt?")), "{url}");
+        assert!(
+            url.starts_with(&format!("http://{addr}/demo-bucket/build/artifact.txt?")),
+            "{url}"
+        );
 
         std::fs::remove_dir_all(&base).ok();
     }

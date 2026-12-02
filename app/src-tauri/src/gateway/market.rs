@@ -3,12 +3,12 @@
 //! 从真实 Gitee 仓库的 `updater/plugins/manifest.json` 定期拉取市场清单，缓存在内存，
 //! `/api/market/plugins` 返回真实数据（网络不通时用内置 seed 兜底，市场永不空）。
 //!
-//! - GET /api/market/plugins      → 市场清单（id/name/version/description/downloadUrl/sha256）
-//! - GET /api/market/download/:id → reqwest 拉取 Gitee ZIP → SHA256 校验 → 解压到 plugins 目录
+//! - GET /api/market/plugins      → 市场清单（id/name/version/description/downloadUrl/sha256/signed）
+//! - GET /api/market/download/:id → 下载 ZIP → SHA256 完整性校验 → 整个 ZIP 的 minisign 验签 → 安装
 //! - spawn_poller()               → tokio 定时任务：立即拉一次 + 每 10 分钟刷新缓存
 //!
-//! 下载复用现有 `install_zip_to`（Zip Slip 防护 + plugin.json 校验 + 原子移入 plugins/<id>/），
-//! 下载完成后无论成败清理临时文件，绝不遗留垃圾。
+//! 下载必须提供签名并复用 `install_signed_zip_to`；SHA256 不能替代发布者真实性验证。
+//! 安装保留 Zip Slip 防护、plugin.json 权限校验与原子移入；无论成败都清理临时文件。
 
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::router::json_error;
+use crate::error::AppError;
 
 /// 市场清单源：Gitee WebToExeLhm 仓库 `updater/plugins/manifest.json`（v6.2.0 开发线）。
 const MANIFEST_URL: &str =
@@ -39,6 +40,8 @@ pub struct MarketEntry {
     pub description: String,
     pub download_url: String,
     pub sha256: String,
+    /// 整个 ZIP 的 minisign 文本（或外层 base64）；SHA256 仅校验完整性，不能替代此字段。
+    pub signature: Option<String>,
 }
 
 /// 内置 seed 兜底（首次轮询未完成 / 全部源拉取失败时保证市场不空）。
@@ -50,6 +53,7 @@ fn seed_entries() -> Vec<MarketEntry> {
         description: "官方免 Key 免费大模型 Provider：一键接入内嵌 Rust 网关（30 款免费模型），安装后模型下拉框即读 30 款。".to_string(),
         download_url: "https://gitee.com/WebToExe/dsh-ai-swe-full/releases/download/v1.1.0/provider.zip".to_string(),
         sha256: "e2e023e0b06eaa639140abedeeabc017028143cc7ef08a35cb2a9e392a026313".to_string(),
+        signature: None,
     }]
 }
 
@@ -115,7 +119,25 @@ fn parse_entry(v: &Value) -> Option<MarketEntry> {
             .to_string(),
         download_url: v.get("downloadUrl")?.as_str()?.to_string(),
         sha256: v.get("sha256")?.as_str()?.to_string(),
+        signature: v
+            .get("signature")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
     })
+}
+
+/// 市场下载的硬门槛：缺失签名直接拒绝，绝不能拿 SHA256 冒充发布者真实性。
+fn require_market_signature(entry: &MarketEntry) -> Result<&str, AppError> {
+    entry
+        .signature
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::new(
+                "PLUGIN_SIGNATURE_REQUIRED",
+                format!("市场插件 {} 缺少 minisign 签名，已拒绝安装", entry.id),
+            )
+        })
 }
 
 /// 拉取真实 manifest 并刷新内存缓存（成功返回条数；失败保留现有缓存）。
@@ -162,6 +184,7 @@ pub async fn market_plugins() -> impl IntoResponse {
                 "description": e.description,
                 "downloadUrl": e.download_url,
                 "sha256": e.sha256,
+                "signed": e.signature.as_deref().is_some_and(|s| !s.trim().is_empty()),
             })
         })
         .collect();
@@ -173,6 +196,10 @@ pub async fn market_download(Path(id): Path<String>) -> Response {
     let entries = cache().read().map(|c| c.clone()).unwrap_or_default();
     let Some(entry) = entries.iter().find(|e| e.id == id).cloned() else {
         return json_error(404, format!("市场里没有插件 {id}"), "plugin_not_found");
+    };
+    let signature = match require_market_signature(&entry) {
+        Ok(s) => crate::gateway::integrity::decode_key_file(s),
+        Err(e) => return json_error(400, e.message, e.code),
     };
 
     // 1) 下载 Gitee ZIP（60s 超时）
@@ -209,14 +236,15 @@ pub async fn market_download(Path(id): Path<String>) -> Response {
         );
     }
 
-    // 3) 写临时文件 → 复用 install_zip_to（Zip Slip + plugin.json 校验 + 原子移入）→ 清理
+    // 3) 写临时文件 → 整个 ZIP 验签 → 安全解压与权限校验 → 原子移入 → 清理
     let tmp_path = std::env::temp_dir().join(format!("wte-market-{}.zip", uuid::Uuid::new_v4()));
     if let Err(e) = std::fs::write(&tmp_path, &bytes) {
         return json_error(500, format!("写入临时市场包失败：{e}"), "internal");
     }
-    let result = crate::commands::plugins::install_zip_to(
+    let result = crate::commands::plugins::install_signed_zip_to(
         &crate::commands::plugins::plugins_dir(),
         &tmp_path,
+        &signature,
     );
     let _ = std::fs::remove_file(&tmp_path);
 
@@ -258,6 +286,20 @@ mod tests {
         let mid = t2.len() / 2;
         t2[mid] = b'X';
         assert_ne!(good, sha256_hex(&t2), "中间篡改哈希应不同");
+    }
+
+    #[test]
+    fn market_download_requires_real_signature_not_only_sha256() {
+        let entry = parse_entry(&json!({
+            "id": "demo",
+            "name": "Demo",
+            "version": "1.0.0",
+            "downloadUrl": "https://example.com/demo.zip",
+            "sha256": "abc"
+        }))
+        .expect("未签名条目可展示，但不能安装");
+        let err = require_market_signature(&entry).expect_err("SHA256 不能代替发布者签名");
+        assert_eq!(err.code, "PLUGIN_SIGNATURE_REQUIRED");
     }
 
     /// 已知向量：sha256("abc") 权威值，验证算法实现正确。

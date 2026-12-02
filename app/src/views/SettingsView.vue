@@ -217,7 +217,7 @@ const appInfo = ref<{ version: string; platform: string } | null>(null);
 
 // 事件监听已由 App.vue 在应用启动时注册一次，这里只刷新状态，避免重复绑定
 onMounted(() => {
-  // 旧深链兼容：模型源已迁到「扩展中心 → Token 福利 → 我的模型源」，不再打开保险箱
+  // 旧深链兼容：token 别名直达「扩展中心 → 算力调度 → 我的模型源」，不再打开保险箱
   if (route.query.panel === "gateway-sources") {
     layout.requestOpenHubTab("token");
     void router.replace("/");

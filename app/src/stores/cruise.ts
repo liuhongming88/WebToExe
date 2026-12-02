@@ -1,10 +1,7 @@
-// 🚀 V9.0 免费算力巡航引擎 · 前端状态
+// 免费算力巡航引擎 · 前端状态
 //
-// 数据源：Tauri IPC `cruise_status` → 直读网关侧 `gateway::cruise::CruiseEngine`
-// （每日统计账本 + 健康/冷却节点数 + 环形事件流）。
-// 打开「极客白嫖控制台」时 5s 轮询一次；面板关闭即停（不常驻后台，不浪费 CPU）。
-// 所有 402/429/5xx 错误在 Rust 侧 `upstream::stream_auto` 已被吞掉并自动切节点，
-// 这里只负责把「引擎在跑、今天薅到了多少、哪个节点在冷却」可视化给用户。
+// 数据源：Tauri IPC cruise_status，直读网关侧 CruiseEngine。
+// 面板打开时 5s 轮询一次，关闭即停；节点冷却、切换和页面回传统计均由后端产生。
 import { defineStore } from "pinia";
 import { api, errMsg, type CruiseEndpointDto, type CruiseEventDto, type CruiseStatsDto } from "../api/invoke";
 

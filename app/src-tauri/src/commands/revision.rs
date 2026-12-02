@@ -17,7 +17,8 @@
 //! 导出/发布可以按「点了那一刻的 rev」留快照清单，出问题能定位到具体一次写。
 
 use crate::error::AppError;
-use serde::{Deserialize, Serialize};use sha2::{Digest, Sha256};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// 一次写入的期望 sha（前端把它当「我读到的那份版本」传下来）
@@ -74,7 +75,10 @@ pub fn expect_for(rel: &str, list: &Option<Vec<PathSha>>) -> Option<String> {
 
 /// CAS 校验。`expect` 为空/未传 → 直接放行（向后兼容）。
 pub fn check(target: &Path, rel: &str, expect: Option<&str>) -> Result<(), AppError> {
-    let Some(exp) = expect.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) else {
+    let Some(exp) = expect
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+    else {
         return Ok(());
     };
     // 期望 "" 表示「写之前它不该存在」（新建文件）；用特殊值 `absent` 表达更直观
@@ -290,7 +294,10 @@ mod tests {
         let f = dir.join("a.txt");
         assert!(check(&f, "a.txt", Some("absent")).is_ok());
         std::fs::write(&f, "someone else").unwrap();
-        assert_eq!(check(&f, "a.txt", Some("absent")).unwrap_err().code, "STALE_WRITE");
+        assert_eq!(
+            check(&f, "a.txt", Some("absent")).unwrap_err().code,
+            "STALE_WRITE"
+        );
     }
 
     /// 期望值大小写/空白不敏感；键写成只留文件名也能匹配
@@ -313,8 +320,7 @@ mod tests {
         append_rev_log(&dir, "write_text", "a.txt", Some("sha1"), "sha2");
         assert_eq!(current_rev(&dir), 2);
         let raw = std::fs::read_to_string(rev_log_path(&dir)).unwrap();
-        let last: serde_json::Value =
-            serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        let last: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
         assert_eq!(last["rev"], 2);
         assert_eq!(last["before"], "sha1");
         assert_eq!(last["after"], "sha2");

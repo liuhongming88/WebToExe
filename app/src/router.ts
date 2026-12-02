@@ -1,17 +1,26 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 import MainLayout from "./components/layout/MainLayout.vue";
 import SettingsView from "./views/SettingsView.vue";
-import VideoView from "./views/VideoView.vue";
 import { pinia } from "./stores/pinia";
 import { useWebchatStore } from "./stores/webchat";
+import { useVideoPluginStore } from "./stores/videoPlugin";
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: "/", name: "workspace", component: MainLayout },
     { path: "/settings", name: "settings", component: SettingsView },
-    // 视频生成终端（独立板块）：外部客户端（文影工坊）推交接单后也跳这里
-    { path: "/video", name: "video", component: VideoView },
+    // 视频生成终端是 OpenMotion 可选插件：未显式接入时不加载界面，也不暴露可用路由。
+    {
+      path: "/video",
+      name: "video",
+      component: () => import("./views/VideoView.vue"),
+      beforeEnter: async () => {
+        const videoPlugin = useVideoPluginStore(pinia);
+        if (!videoPlugin.loaded) await videoPlugin.refresh();
+        return videoPlugin.enabled ? true : { path: "/" };
+      },
+    },
   ],
 });
 

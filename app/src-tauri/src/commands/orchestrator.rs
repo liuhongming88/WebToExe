@@ -18,7 +18,7 @@ use crate::security;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 /// 活跃主脑任务注册表：task_id → 取消标志（与 builds / installs 同构）。
@@ -179,10 +179,7 @@ pub fn orchestrator_start(
     // 登记任务（取消标志默认 false）
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        let mut tasks = state
-            .tasks
-            .lock()
-            .map_err(|_| AppError::internal())?;
+        let mut tasks = state.tasks.lock().map_err(|_| AppError::internal())?;
         tasks.insert(task_id.clone(), cancel.clone());
     }
 
@@ -347,10 +344,7 @@ pub fn orchestrator_cancel(
     state: tauri::State<'_, OrchestratorState>,
     task_id: String,
 ) -> Result<bool, AppError> {
-    let tasks = state
-        .tasks
-        .lock()
-        .map_err(|_| AppError::internal())?;
+    let tasks = state.tasks.lock().map_err(|_| AppError::internal())?;
     if let Some(cancel) = tasks.get(&task_id) {
         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(true)
@@ -463,11 +457,17 @@ mod tests {
     #[test]
     fn stage_artifact_copies_to_dist_with_product_name() {
         let base = std::env::temp_dir().join(format!("wte_stage_ok_{}", std::process::id()));
-        let task_root = base.join(".wte-tasks").join("01234567-89ab-cdef-0123-456789abcdef");
+        let task_root = base
+            .join(".wte-tasks")
+            .join("01234567-89ab-cdef-0123-456789abcdef");
         let dist = base.join("dist");
         std::fs::create_dir_all(task_root.join("out")).unwrap();
         // 主脑 gpp_build 产出的 exe 名已是中文需求名（数字看板.exe），stage 不再拼前缀
-        std::fs::write(task_root.join("out").join("数字看板.exe"), b"FAKE-EXE-BYTES").unwrap();
+        std::fs::write(
+            task_root.join("out").join("数字看板.exe"),
+            b"FAKE-EXE-BYTES",
+        )
+        .unwrap();
 
         let dst = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
 
@@ -483,11 +483,17 @@ mod tests {
     #[test]
     fn stage_artifact_repeat_overwrites_and_prunes_stale() {
         let base = std::env::temp_dir().join(format!("wte_stage_coll_{}", std::process::id()));
-        let task_root = base.join(".wte-tasks").join("01234567-89ab-cdef-0123-456789abcdef");
+        let task_root = base
+            .join(".wte-tasks")
+            .join("01234567-89ab-cdef-0123-456789abcdef");
         let dist = base.join("dist");
         std::fs::create_dir_all(task_root.join("out")).unwrap();
         std::fs::create_dir_all(&dist).unwrap();
-        std::fs::write(task_root.join("out").join("数字看板.exe"), b"FAKE-EXE-BYTES").unwrap();
+        std::fs::write(
+            task_root.join("out").join("数字看板.exe"),
+            b"FAKE-EXE-BYTES",
+        )
+        .unwrap();
         // 预置一份历史累积的 _2 副本（旧行为残留）
         std::fs::write(dist.join("数字看板_2.exe"), b"OLD-LEGACY").unwrap();
 
@@ -495,8 +501,14 @@ mod tests {
         assert_eq!(first.file_name().unwrap().to_str().unwrap(), "数字看板.exe");
         // 第二次同名构建 → 仍是主名（不产生 _2），且历史 _2 副本被清理
         let second = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
-        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "数字看板.exe");
-        assert!(!dist.join("数字看板_2.exe").exists(), "历史 _2 副本应被清理");
+        assert_eq!(
+            second.file_name().unwrap().to_str().unwrap(),
+            "数字看板.exe"
+        );
+        assert!(
+            !dist.join("数字看板_2.exe").exists(),
+            "历史 _2 副本应被清理"
+        );
         assert_eq!(std::fs::read(&second).unwrap(), b"FAKE-EXE-BYTES");
         let _ = std::fs::remove_dir_all(&base);
     }

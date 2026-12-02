@@ -125,11 +125,25 @@ pub fn verify_exe_with(exe: &Path, sig_path: &Path) -> Result<(), String> {
 ///
 /// 用与 [`verify_exe_with`] 完全相同的内嵌公钥与 prehashed 策略，拒绝 legacy。
 pub fn verify_index_sig(data: &[u8], sig_str: &str) -> Result<(), String> {
+    let pk = release_public_key()?;
+    verify_index_sig_with_key(data, sig_str, &pk)
+}
+
+/// 发布公钥统一入口：插件包与更新索引共用同一信任根。
+pub(crate) fn release_public_key() -> Result<minisign::PublicKey, String> {
+    minisign::PublicKey::from_base64(SELF_PUBKEY_B64)
+        .map_err(|e| format!("内嵌公钥解析失败: {e}"))
+}
+
+/// 用调用方指定的信任根校验数据；测试可注入临时密钥，生产只走内嵌发布公钥。
+pub(crate) fn verify_index_sig_with_key(
+    data: &[u8],
+    sig_str: &str,
+    pk: &minisign::PublicKey,
+) -> Result<(), String> {
     let sig = minisign::SignatureBox::from_string(sig_str)
         .map_err(|e| format!("解析签名失败: {e}"))?;
-    let pk = minisign::PublicKey::from_base64(SELF_PUBKEY_B64)
-        .map_err(|e| format!("内嵌公钥解析失败: {e}"))?;
-    minisign::verify(&pk, &sig, std::io::Cursor::new(data), true, false, false)
+    minisign::verify(pk, &sig, std::io::Cursor::new(data), true, false, false)
         .map_err(|e| format!("验签失败: {e}"))
 }
 

@@ -85,12 +85,10 @@ pub fn ccache_set_pref(pref: CcachePref) -> Result<crate::commands::profile::Sim
             AppError::internal().with_detail(format!("创建 ccache 偏好目录失败：{e}"))
         })?;
     }
-    let json = serde_json::to_string_pretty(&pref).map_err(|e| {
-        AppError::internal().with_detail(format!("序列化 ccache 偏好失败：{e}"))
-    })?;
-    fs::write(&path, json).map_err(|e| {
-        AppError::internal().with_detail(format!("写入 ccache 偏好失败：{e}"))
-    })?;
+    let json = serde_json::to_string_pretty(&pref)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 ccache 偏好失败：{e}")))?;
+    fs::write(&path, json)
+        .map_err(|e| AppError::internal().with_detail(format!("写入 ccache 偏好失败：{e}")))?;
     Ok(crate::commands::profile::SimpleOk { ok: true })
 }
 
@@ -102,12 +100,10 @@ pub fn ccache_set_pref_sync(pref: CcachePref) -> Result<(), AppError> {
             AppError::internal().with_detail(format!("创建 ccache 偏好目录失败：{e}"))
         })?;
     }
-    let json = serde_json::to_string_pretty(&pref).map_err(|e| {
-        AppError::internal().with_detail(format!("序列化 ccache 偏好失败：{e}"))
-    })?;
-    fs::write(&path, json).map_err(|e| {
-        AppError::internal().with_detail(format!("写入 ccache 偏好失败：{e}"))
-    })?;
+    let json = serde_json::to_string_pretty(&pref)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 ccache 偏好失败：{e}")))?;
+    fs::write(&path, json)
+        .map_err(|e| AppError::internal().with_detail(format!("写入 ccache 偏好失败：{e}")))?;
     Ok(())
 }
 
@@ -154,7 +150,11 @@ mod tests {
         let s = now_local_stamp();
         #[cfg(windows)]
         {
-            assert_eq!(s.len(), 16, "时间戳应为 YYYY-MM-DD HH:MM 共 16 字符，实际：{s}");
+            assert_eq!(
+                s.len(),
+                16,
+                "时间戳应为 YYYY-MM-DD HH:MM 共 16 字符，实际：{s}"
+            );
             assert!(s.starts_with("20"), "年份应形如 20xx，实际：{s}");
             assert!(s.contains('-') && s.contains(':'), "缺分隔符：{s}");
         }

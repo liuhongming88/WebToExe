@@ -91,9 +91,7 @@ pub async fn fetch_via_scrapling(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .build()
-        .map_err(|e| {
-            AppError::new("SCRAPLING_BUILD_FAIL", format!("构建 HTTP 客户端失败：{e}"))
-        })?;
+        .map_err(|e| AppError::new("SCRAPLING_BUILD_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;
 
     let body = serde_json::json!({ "url": trimmed, "mode": mode });
     // 连接失败（8888 未启动 / 拒绝连接）→ 特定错误码 SCRAPLING_OFFLINE
@@ -195,17 +193,17 @@ pub async fn scrapling_health() -> Result<ScraplingHealth, AppError> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
-        .map_err(|e| {
-            AppError::new("SCRAPLING_BUILD_FAIL", format!("构建 HTTP 客户端失败：{e}"))
-        })?;
+        .map_err(|e| AppError::new("SCRAPLING_BUILD_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;
     match client.get(format!("{SCRAPLING_HOST}/health")).send().await {
         Ok(resp) => {
             let raw = resp.text().await.unwrap_or_default();
-            let v: serde_json::Value =
-                serde_json::from_str(&raw).unwrap_or(serde_json::json!({}));
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::json!({}));
             Ok(ScraplingHealth {
                 reachable: true,
-                version: v.get("version").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                version: v
+                    .get("version")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
                 http_ready: v.get("http_ready").and_then(|x| x.as_bool()),
                 stealth_ready: v.get("stealth_ready").and_then(|x| x.as_bool()),
                 error: None,

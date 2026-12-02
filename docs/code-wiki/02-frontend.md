@@ -269,13 +269,13 @@ MCP 意图短路 → 研究型需求走 researchLane
 - 导入时把人设压缩到约 200-400 字，只保留「定位 + 擅长场景 + 工作方式」，避免撑爆网页首轮单条协议预算；名称含空格 / `·` / 括号时额外生成可被 `@` 解析的别名。
 - 团队页 L2 增加搜索框，可按名称 / 职责 / 垂类过滤 135 位专家（6 内置 + 129 导入）。
 
-### 5.13 `cruise.ts` + `CruiseConsole.vue` — V9.0 极客白嫖控制台
+### 5.13 `cruise.ts` + `CruiseConsole.vue` — 算力巡航
 
 - `useCruiseStore`：`startPolling()` 打开面板时每 5s 拉 `cruise_status`，卸载即 `stopPolling()`，不常驻。
-- 指标：`poolsFound` / `quotaYuan` / `switchovers` / `healthy/degraded` / `discovered`。
+- 指标：发现池、页面回传额度信息、切换次数、健康/降级节点；页面回传额度不代表网关可用余额。
 - 动作：`scanNow(force)`、`probeAll()`、`probeNode(id)`、`claim(url, tokenId)`。
-- `claim()` 调 `cruise_claim` 注入网页 AI Webview 的领取脚本；后端回传 `imported` 时表示已自动合成 API 配置。
-- `CruiseConsole.vue` 位于扩展中心「🚀 巡航引擎」Tab（`ExtensionHub.vue`），包含指标卡、自动领取条、事件流、冷却节点列表。
+- `claim()` 调 `cruise_claim` 注入网页 AI Webview 的领取脚本；只有后端回传 `imported` 时才表示已合成真实 API 配置。
+- `CruiseConsole.vue` 内嵌在扩展中心「算力调度」页（`ExtensionHub.vue`），包含指标、官方活动入口、事件流和冷却节点列表，不再是独立页签。
 - 详细设计见 [11 免费算力巡航引擎](11-free-compute-cruise-engine.md)。
 
 ## 6. IPC 封装

@@ -20,9 +20,7 @@ pub struct ValidateResult {
 
 /// pick_project_dir() -> { path: string | null }
 #[tauri::command]
-pub async fn pick_project_dir(
-    app: tauri::AppHandle,
-) -> Result<PickResult, AppError> {
+pub async fn pick_project_dir(app: tauri::AppHandle) -> Result<PickResult, AppError> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -65,10 +63,12 @@ fn write_project_meta(root: &Path, meta: &WteMeta) -> Result<(), AppError> {
     std::fs::create_dir_all(&wte).map_err(|e| {
         AppError::new("META_WRITE_FAILED", "创建 .wte/ 目录失败").with_detail(e.to_string())
     })?;
-    let body = serde_json::to_string_pretty(meta)
-        .map_err(|e| AppError::new("META_WRITE_FAILED", "序列化 meta.json 失败").with_detail(e.to_string()))?;
-    std::fs::write(wte.join("meta.json"), body)
-        .map_err(|e| AppError::new("META_WRITE_FAILED", "写入 meta.json 失败").with_detail(e.to_string()))
+    let body = serde_json::to_string_pretty(meta).map_err(|e| {
+        AppError::new("META_WRITE_FAILED", "序列化 meta.json 失败").with_detail(e.to_string())
+    })?;
+    std::fs::write(wte.join("meta.json"), body).map_err(|e| {
+        AppError::new("META_WRITE_FAILED", "写入 meta.json 失败").with_detail(e.to_string())
+    })
 }
 
 /// create_auto_project({ name, baseDir }) -> { root, name }
@@ -241,10 +241,7 @@ pub async fn create_rae_project(
                 .unwrap_or_else(|| std::path::Path::new(".").to_path_buf())
                 .join("WebToExeLhm_Projects");
             std::fs::create_dir_all(&d).map_err(|e| {
-                AppError::new(
-                    "RAE_BASE_CREATE_FAILED",
-                    format!("创建默认工作区失败：{e}"),
-                )
+                AppError::new("RAE_BASE_CREATE_FAILED", format!("创建默认工作区失败：{e}"))
             })?;
             dunce::simplified(&d).to_path_buf()
         }
@@ -277,7 +274,11 @@ pub async fn create_rae_project(
             "RAE_PATH_TRAVERSAL",
             "项目路径越界（禁止路径穿越），已拒绝创建",
         )
-        .with_detail(format!("{} 不在 {} 内", proj_norm.display(), base_norm.display())));
+        .with_detail(format!(
+            "{} 不在 {} 内",
+            proj_norm.display(),
+            base_norm.display()
+        )));
     }
 
     // --- 3. 标准骨架：src/ + .wte/ ---
@@ -309,7 +310,9 @@ pub async fn create_rae_project(
     // --- 5. .wte/meta.json（证据循环：创建时间/类型/版本 v0.1.0）---
     let project_id = uuid::Uuid::new_v4().to_string();
     let created_at = now_ms() as i64;
-    let root_abs = dunce::simplified(&project_path).to_string_lossy().to_string();
+    let root_abs = dunce::simplified(&project_path)
+        .to_string_lossy()
+        .to_string();
     let meta = WteMeta {
         project_id: project_id.clone(),
         name: title.clone(),
@@ -327,7 +330,9 @@ pub async fn create_rae_project(
             AppError::new("RAE_CREATE_FAILED", "序列化 meta.json 失败").with_detail(e.to_string())
         })?,
     )
-    .map_err(|e| AppError::new("RAE_CREATE_FAILED", "写入 meta.json 失败").with_detail(e.to_string()))?;
+    .map_err(|e| {
+        AppError::new("RAE_CREATE_FAILED", "写入 meta.json 失败").with_detail(e.to_string())
+    })?;
 
     // --- 6. .wte/history.json 置空（检查点起始）---
     std::fs::write(wte.join("history.json"), "[]").map_err(|e| {
@@ -553,8 +558,9 @@ pub async fn write_code(
     // 自举写入：目标就是平台自身源码目录时，不做任何特殊阻断（只回传标记给前端提示）
     let self_update = super::app::is_self_project(&root);
     let src = root.join("src");
-    std::fs::create_dir_all(&src)
-        .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string()))?;
+    std::fs::create_dir_all(&src).map_err(|e| {
+        AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string())
+    })?;
 
     // 入口文件名跟随需求：本轮需求点名了产物名（meta.product=snake）时，C++ 入口
     // 就落成 src/snake.cpp，而不是无条件的 src/main.cpp。物理文件名听需求的，
@@ -651,9 +657,9 @@ pub async fn write_code(
             .and_then(|e| e.to_str())
             .map(|e| format!("{e}.bak"))
             .unwrap_or_else(|| "bak".to_string());
-        let original = tokio::fs::read_to_string(&target)
-            .await
-            .map_err(|e| AppError::new("DIFF_FAILED", "读取原文件失败").with_detail(e.to_string()))?;
+        let original = tokio::fs::read_to_string(&target).await.map_err(|e| {
+            AppError::new("DIFF_FAILED", "读取原文件失败").with_detail(e.to_string())
+        })?;
         let patches = parse_search_replace(&code);
         if patches.is_empty() {
             return Err(AppError::new(
@@ -681,11 +687,14 @@ pub async fn write_code(
         let _ = tokio::fs::copy(&target, &bak).await;
         let backup = bak.is_file().then(|| bak.to_string_lossy().to_string());
         if guarded {
-            warn_guarded_overwrite(&rel, backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"));
+            warn_guarded_overwrite(
+                &rel,
+                backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"),
+            );
         }
-        tokio::fs::write(&target, &body)
-            .await
-            .map_err(|e| AppError::new("DIFF_FAILED", "写入补丁结果失败").with_detail(e.to_string()))?;
+        tokio::fs::write(&target, &body).await.map_err(|e| {
+            AppError::new("DIFF_FAILED", "写入补丁结果失败").with_detail(e.to_string())
+        })?;
         let bytes = body.len();
         crate::commands::revision::log_write(&root, "apply_patch", &rel, &sha_before, &target);
         return Ok(WriteCodeResult {
@@ -782,7 +791,8 @@ pub async fn write_code(
         // A 级守卫：覆盖入口页面必须先 read_file 过
         let guarded = guard_target("src/index.html", &target, &read_paths)?;
         // CAS：入口页面的读到版本已过期则拒绝写
-        let sha_before = crate::commands::revision::guard_write(&target, "src/index.html", &expect_shas)?;
+        let sha_before =
+            crate::commands::revision::guard_write(&target, "src/index.html", &expect_shas)?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("html.bak");
@@ -792,14 +802,22 @@ pub async fn write_code(
             }
         }
         if guarded {
-            warn_guarded_overwrite("src/index.html", backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"));
+            warn_guarded_overwrite(
+                "src/index.html",
+                backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"),
+            );
         }
-        tokio::fs::write(&target, &body)
-            .await
-            .map_err(|e| {
-                AppError::new("WRITE_CODE_FAILED", "写入 src/index.html 失败").with_detail(e.to_string())
-            })?;
-        crate::commands::revision::log_write(&root, "write_file", "src/index.html", &sha_before, &target);
+        tokio::fs::write(&target, &body).await.map_err(|e| {
+            AppError::new("WRITE_CODE_FAILED", "写入 src/index.html 失败")
+                .with_detail(e.to_string())
+        })?;
+        crate::commands::revision::log_write(
+            &root,
+            "write_file",
+            "src/index.html",
+            &sha_before,
+            &target,
+        );
         return Ok(WriteCodeResult {
             entry_path: target.to_string_lossy().to_string(),
             files: vec![WrittenFile {
@@ -827,7 +845,10 @@ pub async fn write_code(
         };
         let body = body.strip_prefix('\u{feff}').unwrap_or(&body).to_string();
         if body.trim().is_empty() {
-            return Err(AppError::new("WRITE_CODE_INVALID", "Python 代码为空，未写入"));
+            return Err(AppError::new(
+                "WRITE_CODE_INVALID",
+                "Python 代码为空，未写入",
+            ));
         }
 
         let target = src.join("main.py");
@@ -836,7 +857,8 @@ pub async fn write_code(
         // A 级守卫：覆盖 Python 入口必须先 read_file 过
         let guarded = guard_target("src/main.py", &target, &read_paths)?;
         // CAS：Python 入口的读到版本已过期则拒绝写
-        let sha_before = crate::commands::revision::guard_write(&target, "src/main.py", &expect_shas)?;
+        let sha_before =
+            crate::commands::revision::guard_write(&target, "src/main.py", &expect_shas)?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("py.bak");
@@ -846,12 +868,21 @@ pub async fn write_code(
             }
         }
         if guarded {
-            warn_guarded_overwrite("src/main.py", backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"));
+            warn_guarded_overwrite(
+                "src/main.py",
+                backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"),
+            );
         }
-        tokio::fs::write(&target, &body)
-            .await
-            .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入 src/main.py 失败").with_detail(e.to_string()))?;
-        crate::commands::revision::log_write(&root, "write_file", "src/main.py", &sha_before, &target);
+        tokio::fs::write(&target, &body).await.map_err(|e| {
+            AppError::new("WRITE_CODE_FAILED", "写入 src/main.py 失败").with_detail(e.to_string())
+        })?;
+        crate::commands::revision::log_write(
+            &root,
+            "write_file",
+            "src/main.py",
+            &sha_before,
+            &target,
+        );
         return Ok(WriteCodeResult {
             entry_path: target.to_string_lossy().to_string(),
             files: vec![WrittenFile {
@@ -963,11 +994,7 @@ pub async fn write_code(
     // --- 写入 + 备份旧入口文件 ---
     let mut backup: Option<String> = None;
     let mut written: Vec<WrittenFile> = Vec::new();
-    let mut entry_path = src.join(
-        cpp_default_rel
-            .strip_prefix("src/")
-            .unwrap_or("main.cpp"),
-    );
+    let mut entry_path = src.join(cpp_default_rel.strip_prefix("src/").unwrap_or("main.cpp"));
     let mut fixes = fixes; // 提前 mut，便于循环内 push 注入消息
 
     // 落盘前的「代码安检机」：
@@ -1080,9 +1107,9 @@ pub async fn write_code(
         let safe_inside = rel_path.strip_prefix("src/").unwrap_or(rel_path);
         let target = src.join(safe_inside);
         if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string())
+            })?;
         }
         // A 级守卫：命门文件（入口源码）覆盖前必须 read_file 过，否则整笔拒绝
         let guarded = guard_target(rel_path, &target, &read_paths)?;
@@ -1113,9 +1140,9 @@ pub async fn write_code(
             entry_path = target.clone();
         }
         let body = body.strip_prefix('\u{feff}').unwrap_or(body);
-        tokio::fs::write(&target, body)
-            .await
-            .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入文件失败").with_detail(e.to_string()))?;
+        tokio::fs::write(&target, body).await.map_err(|e| {
+            AppError::new("WRITE_CODE_FAILED", "写入文件失败").with_detail(e.to_string())
+        })?;
         crate::commands::revision::log_write(&root, "write_file", rel_path, &sha_before, &target);
         written.push(WrittenFile {
             path: target.to_string_lossy().to_string(),
@@ -1329,7 +1356,10 @@ pub async fn rollback_snapshot(root: String, round: u32) -> Result<Vec<String>, 
         restored.push(rel.clone());
     }
     // 删除该轮及更新轮的快照目录
-    for r in existing_rounds(&root_path).into_iter().filter(|r| *r >= round) {
+    for r in existing_rounds(&root_path)
+        .into_iter()
+        .filter(|r| *r >= round)
+    {
         let _ = std::fs::remove_dir_all(snapshots_root(&root_path).join(format!("round-{r}")));
     }
     Ok(restored)
@@ -1422,7 +1452,11 @@ pub async fn read_snapshot_file(
     path: String,
 ) -> Result<SnapshotFileContent, AppError> {
     let root_path = security::validate_project_root(&root)?;
-    let rel = path.trim().replace('\\', "/").trim_start_matches("./").to_string();
+    let rel = path
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string();
     if !safe_snapshot_rel(&rel) {
         return Err(AppError::new(
             "SNAPSHOT_INVALID",
@@ -1443,7 +1477,11 @@ pub async fn read_snapshot_file(
     } else {
         String::new()
     };
-    Ok(SnapshotFileContent { path: rel, present, code })
+    Ok(SnapshotFileContent {
+        path: rel,
+        present,
+        code,
+    })
 }
 
 /// 全局搜索命中行
@@ -1492,7 +1530,11 @@ pub async fn grep_project(
     let whole_word = whole_word.unwrap_or(false);
     // 正则模式：编译失败直接返回结构化错误，前端提示用户改表达式
     let re: Option<regex::Regex> = if regex.unwrap_or(false) {
-        let pattern = if whole_word { format!(r"\b(?:{})\b", raw) } else { raw.to_string() };
+        let pattern = if whole_word {
+            format!(r"\b(?:{})\b", raw)
+        } else {
+            raw.to_string()
+        };
         Some(
             regex::RegexBuilder::new(&pattern)
                 .case_insensitive(!case_sensitive)
@@ -1504,7 +1546,11 @@ pub async fn grep_project(
     } else {
         None
     };
-    let needle = if case_sensitive { raw.to_string() } else { raw.to_lowercase() };
+    let needle = if case_sensitive {
+        raw.to_string()
+    } else {
+        raw.to_lowercase()
+    };
     let matched = |line: &str| -> bool {
         if let Some(r) = &re {
             r.is_match(line)
@@ -1591,11 +1637,17 @@ fn contains_whole_word(line: &str, needle: &str, case_sensitive: bool) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let hay = if case_sensitive { line.to_string() } else { line.to_lowercase() };
+    let hay = if case_sensitive {
+        line.to_string()
+    } else {
+        line.to_lowercase()
+    };
     let bytes = hay.as_bytes();
     let mut start = 0usize;
     while start <= hay.len() {
-        let Some(pos) = hay[start..].find(needle) else { break };
+        let Some(pos) = hay[start..].find(needle) else {
+            break;
+        };
         let i = start + pos;
         let j = i + needle.len();
         let before_ok = i == 0 || !is_word_byte(bytes[i - 1]);
@@ -1787,10 +1839,7 @@ fn strip_wide_prefix(code: &str) -> (String, usize) {
                 out.push_str(&code[i..end]);
                 i = end;
             }
-            b'L'
-                if bytes.get(i + 1) == Some(&b'"')
-                    && (i == 0 || !is_ident(bytes[i - 1])) =>
-            {
+            b'L' if bytes.get(i + 1) == Some(&b'"') && (i == 0 || !is_ident(bytes[i - 1])) => {
                 count += 1;
                 i += 1; // 跳过 L，下一轮从引号开始被整段吃进
             }
@@ -1871,8 +1920,7 @@ fn diff_filename(code: &str) -> Option<String> {
     code.lines().take(10).find_map(|line| {
         let t = line.trim();
         let rest = t.strip_prefix("//")?.trim();
-        rest.strip_prefix("filename=")
-            .map(|s| s.trim().to_string())
+        rest.strip_prefix("filename=").map(|s| s.trim().to_string())
     })
 }
 
@@ -1890,7 +1938,9 @@ fn parse_search_replace(text: &str) -> Vec<(String, String)> {
         let search = &after[..sep_at];
         let body = &after[sep_at + SEP.len()..];
         let body = body.trim_start_matches(['\r', '\n']);
-        let Some(close_at) = body.find(CLOSE) else { break };
+        let Some(close_at) = body.find(CLOSE) else {
+            break;
+        };
         let replace = &body[..close_at];
         let search = search.trim_end_matches(|c| c == '\r' || c == '\n');
         let replace = replace.trim_end_matches(|c| c == '\r' || c == '\n');
@@ -1976,7 +2026,10 @@ fn reindent(replace: &str, indent: &str) -> String {
 }
 
 /// 依次应用补丁，返回 (新全文, REPLACE 非空行, 未命中的 SEARCH 首行)。
-fn apply_patches(original: &str, patches: &[(String, String)]) -> (String, Vec<String>, Vec<String>) {
+fn apply_patches(
+    original: &str,
+    patches: &[(String, String)],
+) -> (String, Vec<String>, Vec<String>) {
     let mut body = original.to_string();
     let mut added_lines: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
@@ -2128,9 +2181,9 @@ fn ensure_console_utf8(code: &str) -> String {
         return code.to_string();
     }
     // 没有中文就没有乱码风险，不往纯英文程序里塞东西
-    let has_cjk = code.chars().any(|c| {
-        matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-    });
+    let has_cjk = code
+        .chars()
+        .any(|c| matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF));
     if !has_cjk {
         return code.to_string();
     }
@@ -2211,7 +2264,11 @@ fn gui_missing_message_loop(code: &str) -> bool {
     }
     // MessageBox / DialogBox 自带模态消息循环，不要求手写 while (GetMessage)
     const LOOPS: [&str; 6] = [
-        "getmessage", "peekmessage", "dialogbox", "createdialog", "msgwaitformultipleobjects",
+        "getmessage",
+        "peekmessage",
+        "dialogbox",
+        "createdialog",
+        "msgwaitformultipleobjects",
         "messagebox",
     ];
     !LOOPS.iter().any(|k| lower.contains(k))
@@ -2314,9 +2371,14 @@ pub fn inject_gui_beautifiers(code: &str) -> (String, Vec<String>) {
     if !lower.contains("wm_erasebkgnd") && !lower.contains("wm_ctlcolorstatic") {
         let brush_ok = inject_bg_brush(&mut src);
         if brush_ok {
-            msgs.push("[FIX] 已物理注入浅色背景刷（WM_ERASEBKGND + WM_CTLCOLORSTATIC）".to_string());
+            msgs.push(
+                "[FIX] 已物理注入浅色背景刷（WM_ERASEBKGND + WM_CTLCOLORSTATIC）".to_string(),
+            );
         } else {
-            msgs.push("[WARN] 缺少 WM_ERASEBKGND/WM_CTLCOLORSTATIC 自定义背景刷，已强制放行编译".to_string());
+            msgs.push(
+                "[WARN] 缺少 WM_ERASEBKGND/WM_CTLCOLORSTATIC 自定义背景刷，已强制放行编译"
+                    .to_string(),
+            );
         }
     }
 
@@ -2658,10 +2720,7 @@ fn inject_erase_brush_cases(src: &mut String) -> bool {
     let Some(default_abs) = find_default_label(src, brace_open) else {
         return false;
     };
-    let default_line_start = src[..default_abs]
-        .rfind('\n')
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let default_line_start = src[..default_abs].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_indent = indent_of(src, default_line_start);
     let block_indent = format!("{line_indent}    ");
 
@@ -2723,7 +2782,16 @@ fn ensure_no_fast_exit(code: &str) -> Option<String> {
 /// 这些组合几乎只可能来自编码错乱（把 UTF-8 中文按 GBK 解码后再写回源码），
 /// 正常中文文案不会自然出现；命中即拒绝落盘，交给 AI 重新输出。
 const CPP_MOJIBAKE_FEATURES: [&str; 11] = [
-    "锟斤拷", "烫烫烫", "屯屯屯", "锘匡", "鎵", "绠€", "闅惧害", "鍒囨崲", "閫€鍑", "鈭?",
+    "锟斤拷",
+    "烫烫烫",
+    "屯屯屯",
+    "锘匡",
+    "鎵",
+    "绠€",
+    "闅惧害",
+    "鍒囨崲",
+    "閫€鍑",
+    "鈭?",
     "\u{FFFD}",
 ];
 
@@ -2831,7 +2899,10 @@ fn add_windows_include(code: &str) -> String {
         return code.to_string();
     }
     if let Some(p) = lower.find("#include <winsock2.h>") {
-        let end = code[p..].find('\n').map(|i| p + i + 1).unwrap_or(code.len());
+        let end = code[p..]
+            .find('\n')
+            .map(|i| p + i + 1)
+            .unwrap_or(code.len());
         return format!("{}#include <windows.h>\n{}", &code[..end], &code[end..]);
     }
     format!("#include <windows.h>\n{}", code)
@@ -2839,7 +2910,8 @@ fn add_windows_include(code: &str) -> String {
 
 /// 确保 H5 页面带 viewport（手机适配）：缺失时插到 <head> 之后，无 <head> 则插到最前。
 fn ensure_viewport_meta(html: &str) -> String {
-    const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, initial-scale=1.0">"#;
+    const VIEWPORT: &str =
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1.0">"#;
     if html.to_ascii_lowercase().contains("name=\"viewport\"") {
         return html.to_string();
     }
@@ -2969,7 +3041,9 @@ fn html_tag_unclosed(lower: &str, tag: &str) -> bool {
     let close_marker = format!("</{tag}>");
     let mut rest = lower;
     loop {
-        let Some(idx) = rest.find('<') else { return false };
+        let Some(idx) = rest.find('<') else {
+            return false;
+        };
         rest = &rest[idx..];
         if rest.starts_with(&open_marker) && tag_boundary(&rest[open_marker.len()..]) {
             // 真实开标签：raw text 直到第一个 </tag>（HTML 规范：第一个即结束）
@@ -3140,7 +3214,10 @@ fn find_charset_meta(html: &str) -> Option<CharsetMeta> {
 }
 
 fn find_byte(haystack: &[u8], target: u8, from: usize) -> Option<usize> {
-    haystack[from..].iter().position(|&b| b == target).map(|p| from + p)
+    haystack[from..]
+        .iter()
+        .position(|&b| b == target)
+        .map(|p| from + p)
 }
 
 /// 把已存在的 <meta charset="..."> 挪到 <head> 标签之后的最前面。
@@ -3183,7 +3260,12 @@ fn move_charset_to_head_front(html: &str) -> String {
 
     // 从原位置删掉，插到 <head> 之后
     let removed = format!("{}{}", &html[..start], &html[end..]);
-    format!("{}\n    {}{}", &html[..head_pos], meta_text, &removed[head_pos..])
+    format!(
+        "{}\n    {}{}",
+        &html[..head_pos],
+        meta_text,
+        &removed[head_pos..]
+    )
 }
 
 /// 清洗 AI 偶发混入的 HTTP 响应头：
@@ -3208,15 +3290,14 @@ fn strip_http_headers(text: &str) -> String {
             break;
         }
         // HTTP 状态行：HTTP/x.y 数字
-        if trimmed.len() >= 8
-            && trimmed[..5].eq_ignore_ascii_case("HTTP/")
-        {
+        if trimmed.len() >= 8 && trimmed[..5].eq_ignore_ascii_case("HTTP/") {
             // 简单验证：HTTP/1.1 200 OK
             let rest = &trimmed[5..];
             if let Some(space) = rest.find(' ') {
                 let version = &rest[..space];
                 let status_code = &rest[space + 1..];
-                let valid_version = version.contains('.') && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+                let valid_version = version.contains('.')
+                    && version.chars().all(|c| c.is_ascii_digit() || c == '.');
                 let valid_code = status_code.chars().take(3).all(|c| c.is_ascii_digit());
                 if valid_version && valid_code {
                     has_status_line = true;
@@ -3231,7 +3312,10 @@ fn strip_http_headers(text: &str) -> String {
             let key = &trimmed[..colon];
             let val = &trimmed[colon + 1..];
             let key_ok = !key.is_empty()
-                && key.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+                && key
+                    .chars()
+                    .next()
+                    .map_or(false, |c| c.is_ascii_alphabetic())
                 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
             let val_ok = !val.trim().is_empty();
             if key_ok && val_ok {
@@ -3308,7 +3392,10 @@ fn sniff_code_language(code: &str) -> Option<&'static str> {
             rest.strip_prefix(p)
                 .map(|name| {
                     let n = name.trim().to_ascii_lowercase();
-                    n.ends_with(".cpp") || n.ends_with(".cc") || n.ends_with(".cxx") || n.ends_with(".h")
+                    n.ends_with(".cpp")
+                        || n.ends_with(".cc")
+                        || n.ends_with(".cxx")
+                        || n.ends_with(".h")
                 })
                 .unwrap_or(false)
         })
@@ -3459,12 +3546,20 @@ fn filename_from_comment(line: &str) -> Option<String> {
         .trim_end_matches("*/")
         .trim();
     // key = value / key: value 形式
-    for key in ["filename", "file", "srcfile", "path", "filepath", "file name"] {
+    for key in [
+        "filename",
+        "file",
+        "srcfile",
+        "path",
+        "filepath",
+        "file name",
+    ] {
         let lower = body.to_ascii_lowercase();
         if !lower.starts_with(key) {
             continue;
         }
-        let rest = body[key.len()..].trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
+        let rest = body[key.len()..]
+            .trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
         let name = rest.trim_matches(|c| c == '`' || c == '"' || c == '\'');
         if is_cpp_file_name(name) {
             return Some(name.to_string());
@@ -3613,9 +3708,20 @@ pub struct RestoreResult {
 
 fn is_source_ext(path: &Path) -> bool {
     matches!(
-        path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(),
-        Some("cpp") | Some("cc") | Some("cxx") | Some("c++") | Some("h") | Some("hpp")
-            | Some("hh") | Some("hxx") | Some("py") | Some("pyw")
+        path.extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.to_ascii_lowercase())
+            .as_deref(),
+        Some("cpp")
+            | Some("cc")
+            | Some("cxx")
+            | Some("c++")
+            | Some("h")
+            | Some("hpp")
+            | Some("hh")
+            | Some("hxx")
+            | Some("py")
+            | Some("pyw")
     )
 }
 
@@ -3772,7 +3878,6 @@ fn read_project_files_smart(root: &Path) -> Vec<SourceFile> {
     }
 }
 
-
 fn history_path() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("history.json")
 }
@@ -3833,7 +3938,10 @@ pub async fn read_project_sources(root: String) -> Result<SourceBundle, AppError
             f.code = c;
             f.bytes = f.code.len();
             truncated = true;
-            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", f.path));
+            warnings.push(format!(
+                "文件 {} 超过 2MB，已截断（防前端内存溢出）",
+                f.path
+            ));
             log::warn!("read_project_sources 单文件超 2MB 截断: {}", f.path);
         }
         // 2) 跨文件累计预算（Prompt 膨胀防线）
@@ -3895,16 +4003,51 @@ pub struct RootProbe {
 /// 体检用的全量源码扩展名：不止 C++/Python，凡能被人读、能进 Prompt 的语言都算。
 fn is_probe_source_ext(path: &Path) -> bool {
     matches!(
-        path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(),
-        Some("c") | Some("cpp") | Some("cc") | Some("cxx") | Some("c++") | Some("h") | Some("hpp")
-            | Some("hh") | Some("hxx") | Some("py") | Some("pyw")
-            | Some("js") | Some("jsx") | Some("ts") | Some("tsx") | Some("mjs") | Some("cjs")
-            | Some("vue") | Some("svelte")
-            | Some("html") | Some("htm") | Some("css") | Some("scss") | Some("less")
-            | Some("json") | Some("md") | Some("mdx")
-            | Some("rs") | Some("go") | Some("java") | Some("kt") | Some("swift")
-            | Some("cs") | Some("rb") | Some("php") | Some("sh") | Some("ps1")
-            | Some("yml") | Some("yaml") | Some("toml") | Some("ini")
+        path.extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.to_ascii_lowercase())
+            .as_deref(),
+        Some("c")
+            | Some("cpp")
+            | Some("cc")
+            | Some("cxx")
+            | Some("c++")
+            | Some("h")
+            | Some("hpp")
+            | Some("hh")
+            | Some("hxx")
+            | Some("py")
+            | Some("pyw")
+            | Some("js")
+            | Some("jsx")
+            | Some("ts")
+            | Some("tsx")
+            | Some("mjs")
+            | Some("cjs")
+            | Some("vue")
+            | Some("svelte")
+            | Some("html")
+            | Some("htm")
+            | Some("css")
+            | Some("scss")
+            | Some("less")
+            | Some("json")
+            | Some("md")
+            | Some("mdx")
+            | Some("rs")
+            | Some("go")
+            | Some("java")
+            | Some("kt")
+            | Some("swift")
+            | Some("cs")
+            | Some("rb")
+            | Some("php")
+            | Some("sh")
+            | Some("ps1")
+            | Some("yml")
+            | Some("yaml")
+            | Some("toml")
+            | Some("ini")
     )
 }
 
@@ -4012,9 +4155,30 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
 fn is_noise_dir(name: &str) -> bool {
     matches!(
         name,
-        "node_modules" | ".git" | ".svn" | ".hg" | "target" | "dist" | "build" | "out"
-            | "__pycache__" | ".venv" | "venv" | "env" | ".idea" | ".vscode" | ".next" | ".nuxt"
-            | ".gradle" | ".cargo" | "Pods" | "vendor" | "obj" | "bin" | ".cache" | ".turbo"
+        "node_modules"
+            | ".git"
+            | ".svn"
+            | ".hg"
+            | "target"
+            | "dist"
+            | "build"
+            | "out"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | "env"
+            | ".idea"
+            | ".vscode"
+            | ".next"
+            | ".nuxt"
+            | ".gradle"
+            | ".cargo"
+            | "Pods"
+            | "vendor"
+            | "obj"
+            | "bin"
+            | ".cache"
+            | ".turbo"
             | ".wte-backup"
     )
 }
@@ -4092,7 +4256,10 @@ pub async fn read_project_sources_all(root: String) -> Result<SourceBundle, AppE
             sf.code = c;
             sf.bytes = sf.code.len();
             truncated = true;
-            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", sf.path));
+            warnings.push(format!(
+                "文件 {} 超过 2MB，已截断（防前端内存溢出）",
+                sf.path
+            ));
         }
         // 2) 跨文件累计预算（Prompt 膨胀防线）
         let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
@@ -4164,7 +4331,7 @@ fn collect_top_dirs(files: &[SourceFile]) -> Vec<String> {
 /// 轻量全量清单：只取 (相对路径, 字节数)，不读文件内容。
 /// 供 analyze_project / list_dir / grep 拿到**真实的全量文件集合**（1748 个而非 32 个），
 /// 内容由 read_file / read_project_files 按需直读，不再从「32 文件上下文预算」里筛。
-fn scan_project_file_list(root: &Path) -> Vec<(String, usize)> {
+pub(crate) fn scan_project_file_list(root: &Path) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     let walker = walkdir::WalkDir::new(root)
         .follow_links(false)
@@ -4220,7 +4387,7 @@ fn collect_top_dirs_from_list(entries: &[(String, usize)]) -> Vec<String> {
 }
 
 /// 从单份源码里提取核心签名：class/struct 声明 + 函数定义行（不含控制流语句）。
-fn extract_signatures(code: &str) -> Vec<String> {
+pub(crate) fn extract_signatures(code: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in code.lines() {
         let t = line.trim();
@@ -4298,7 +4465,13 @@ pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
             bytes,
         })
         .collect();
-    Ok(AnalyzeResult { files, total_bytes, root: scan_root, source_files, top_dirs })
+    Ok(AnalyzeResult {
+        files,
+        total_bytes,
+        root: scan_root,
+        source_files,
+        top_dirs,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -4326,7 +4499,8 @@ pub struct AuditStats {
 pub async fn audit_project_stats(root: String) -> Result<AuditStats, AppError> {
     let root = security::validate_project_root(&root)?;
     let all = scan_all_source_files(&root);
-    let mut map: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
+    let mut map: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
     let mut lines = 0usize;
     let mut bytes = 0usize;
     for f in &all {
@@ -4360,11 +4534,19 @@ pub async fn audit_project_stats(root: String) -> Result<AuditStats, AppError> {
 /// Project RAG 第二步：只读取主脑点名要修改的文件，避免全量塞入 Prompt。
 /// 大文件防爆：单文件 >2MB 强制截断（warnings 记录），跨文件仍受 512KB 累计预算。
 #[tauri::command]
-pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<SourceBundle, AppError> {
+pub async fn read_project_files(
+    root: String,
+    paths: Vec<String>,
+) -> Result<SourceBundle, AppError> {
     let root = security::validate_project_root(&root)?;
     let wanted: Vec<String> = paths
         .into_iter()
-        .map(|p| p.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .map(|p| {
+            p.trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        })
         .filter(|p| {
             !p.is_empty()
                 && !p.contains("..")
@@ -4408,7 +4590,12 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
             warnings.push(format!("文件 {} 超过上下文预算，已截断", rel));
         }
         total += code.len();
-        files.push(SourceFile { path: rel, bytes: code.len(), code, sha });
+        files.push(SourceFile {
+            path: rel,
+            bytes: code.len(),
+            code,
+            sha,
+        });
     }
     Ok(SourceBundle {
         files,
@@ -4436,11 +4623,21 @@ pub async fn save_code_history(root: String, label: String) -> Result<HistoryMet
         id: uuid::Uuid::new_v4().simple().to_string(),
         label: {
             let l = label.trim();
-            if l.is_empty() { "未命名".to_string() } else { l.to_string() }
+            if l.is_empty() {
+                "未命名".to_string()
+            } else {
+                l.to_string()
+            }
         },
         ts: now_ms(),
         root: dunce::simplified(&root_path).to_string_lossy().to_string(),
-        files: files.into_iter().map(|f| HistoryFile { path: f.path, code: f.code }).collect(),
+        files: files
+            .into_iter()
+            .map(|f| HistoryFile {
+                path: f.path,
+                code: f.code,
+            })
+            .collect(),
         total_bytes,
     };
     let mut all = load_history();
@@ -4497,12 +4694,17 @@ pub async fn restore_code_history(root: String, id: String) -> Result<RestoreRes
         ));
     }
     let src = root_path.join("src");
-    std::fs::create_dir_all(&src)
-        .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string()))?;
+    std::fs::create_dir_all(&src).map_err(|e| {
+        AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string())
+    })?;
 
     for f in &entry.files {
         let p = Path::new(&f.path);
-        if !f.path.starts_with("src/") || p.is_absolute() || f.path.contains("..") || f.path.contains('\\') {
+        if !f.path.starts_with("src/")
+            || p.is_absolute()
+            || f.path.contains("..")
+            || f.path.contains('\\')
+        {
             return Err(AppError::new(
                 "HISTORY_INVALID",
                 format!("历史版本文件路径不安全：{}", f.path),
@@ -4521,11 +4723,13 @@ pub async fn restore_code_history(root: String, id: String) -> Result<RestoreRes
     for f in &entry.files {
         let target = root_path.join(&f.path);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string())
+            })?;
         }
-        std::fs::write(&target, &f.code)
-            .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入回滚文件失败").with_detail(e.to_string()))?;
+        std::fs::write(&target, &f.code).map_err(|e| {
+            AppError::new("WRITE_CODE_FAILED", "写入回滚文件失败").with_detail(e.to_string())
+        })?;
         written.push(WrittenFile {
             path: target.to_string_lossy().to_string(),
             bytes: f.code.len(),
@@ -4650,12 +4854,19 @@ mod tests {
         let app_src = base.join("app").join("src");
         std::fs::create_dir_all(&app_src).unwrap();
         for i in 0..40 {
-            std::fs::write(app_src.join(format!("m{i}.ts")), format!("export const v{i} = {i};\n"))
-                .unwrap();
+            std::fs::write(
+                app_src.join(format!("m{i}.ts")),
+                format!("export const v{i} = {i};\n"),
+            )
+            .unwrap();
         }
         std::fs::write(base.join("README.md"), "# r\n").unwrap();
         let scanned = scan_all_source_files(&base);
-        assert!(scanned.len() > 32, "统计不能被 32 预算截断，实际 {}", scanned.len());
+        assert!(
+            scanned.len() > 32,
+            "统计不能被 32 预算截断，实际 {}",
+            scanned.len()
+        );
         assert!(
             scanned.iter().any(|f| f.path.starts_with("app/src/")),
             "必须扫到 app/src 下的 ts"
@@ -4690,17 +4901,35 @@ mod tests {
             "a.css", "a.json", "a.md", "a.rs", "a.go", "a.java", "a.kt", "a.cs", "a.rb", "a.php",
             "a.yml", "a.toml", "a.sh", "a.ps1", "a.svelte", "a.mjs",
         ] {
-            assert!(is_probe_source_ext(std::path::Path::new(c)), "应识别 {c} 为源码");
+            assert!(
+                is_probe_source_ext(std::path::Path::new(c)),
+                "应识别 {c} 为源码"
+            );
         }
     }
 
     #[test]
     fn probe_ext_rejects_binary_and_unknown() {
         for c in [
-            "a.exe", "a.dll", "a.ico", "a.png", "a.asar", "a.zip", "a.bin", "a.o", "a.obj", "a.dat",
-            "a.woff2", "a.log", "a.txt", "a.gitignore",
+            "a.exe",
+            "a.dll",
+            "a.ico",
+            "a.png",
+            "a.asar",
+            "a.zip",
+            "a.bin",
+            "a.o",
+            "a.obj",
+            "a.dat",
+            "a.woff2",
+            "a.log",
+            "a.txt",
+            "a.gitignore",
         ] {
-            assert!(!is_probe_source_ext(std::path::Path::new(c)), "不应识别 {c} 为源码");
+            assert!(
+                !is_probe_source_ext(std::path::Path::new(c)),
+                "不应识别 {c} 为源码"
+            );
         }
     }
 
@@ -4714,12 +4943,13 @@ mod tests {
     #[test]
     fn install_dir_reason_hits_programs_and_appdata() {
         assert!(install_dir_reason(std::path::Path::new(r"C:\Program Files\Trae CN")).is_some());
+        assert!(install_dir_reason(std::path::Path::new(
+            r"C:\Users\me\AppData\Local\Programs\Trae CN"
+        ))
+        .is_some());
         assert!(
-            install_dir_reason(std::path::Path::new(r"C:\Users\me\AppData\Local\Programs\Trae CN"))
+            install_dir_reason(std::path::Path::new(r"C:\Users\me\AppData\Roaming\SomeApp"))
                 .is_some()
-        );
-        assert!(
-            install_dir_reason(std::path::Path::new(r"C:\Users\me\AppData\Roaming\SomeApp")).is_some()
         );
     }
 
@@ -4745,19 +4975,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("app").join("src")).unwrap();
         std::fs::create_dir_all(base.join("app").join("src-tauri").join("src")).unwrap();
-        assert!(looks_like_full_project(&base), "app/src + src-tauri 应判为多目录工程");
+        assert!(
+            looks_like_full_project(&base),
+            "app/src + src-tauri 应判为多目录工程"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn install_dir_reason_none_for_normal_projects() {
         assert!(install_dir_reason(std::path::Path::new(r"D:\projects\my_game")).is_none());
-        assert!(
-            install_dir_reason(std::path::Path::new(
-                r"C:\Users\me\Documents\WebToExeLhm_Projects\贪吃蛇_20261113"
-            ))
-            .is_none()
-        );
+        assert!(install_dir_reason(std::path::Path::new(
+            r"C:\Users\me\Documents\WebToExeLhm_Projects\贪吃蛇_20261113"
+        ))
+        .is_none());
     }
 
     // ---- 大文件防爆：truncate_code / read_project_files 单文件 2MB 硬上限 ----
@@ -4881,7 +5112,10 @@ int main() {
 }
 "#;
         let sigs = super::extract_signatures(code);
-        assert!(sigs.iter().any(|s| s.starts_with("class SnakeGame")), "{sigs:?}");
+        assert!(
+            sigs.iter().any(|s| s.starts_with("class SnakeGame")),
+            "{sigs:?}"
+        );
         assert!(sigs.iter().any(|s| s.contains("drawBoard")), "{sigs:?}");
         assert!(sigs.iter().any(|s| s.contains("main")), "{sigs:?}");
         // 控制流行不能被当成函数签名
@@ -4910,7 +5144,8 @@ int main() {
     /// Diff：解析 SEARCH/REPLACE 并在原文上精确替换。
     #[test]
     fn diff_parse_and_apply() {
-        let original = "#include <iostream>\nint main() {\n    std::cout << \"hi\";\n    return 0;\n}\n";
+        let original =
+            "#include <iostream>\nint main() {\n    std::cout << \"hi\";\n    return 0;\n}\n";
         let diff = "<<<<<<< SEARCH\n    std::cout << \"hi\";\n=======\n    std::cout << \"hello\" << std::endl;\n>>>>>>> REPLACE\n";
         let patches = super::parse_search_replace(diff);
         assert_eq!(patches.len(), 1);
@@ -5044,7 +5279,13 @@ int add(int a, int b) { return a + b; }
             }
             std::env::join_paths(p).unwrap_or_default()
         });
-        cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
+        cmd.args([
+            "-std=c++17",
+            "-O2",
+            "-static",
+            "-static-libgcc",
+            "-static-libstdc++",
+        ]);
         cmd.args(["-finput-charset=UTF-8", "-fexec-charset=GBK"]);
         for inc in crate::security::collect_include_dirs(&dir) {
             cmd.arg("-I").arg(inc);
@@ -5091,13 +5332,12 @@ int add(int a, int b) { return a + b; }
         )
         .await
         .unwrap();
-        let written: Vec<String> = r
-            .files
-            .iter()
-            .map(|f| f.path.replace('\\', "/"))
-            .collect();
+        let written: Vec<String> = r.files.iter().map(|f| f.path.replace('\\', "/")).collect();
         eprintln!("--- 落盘文件 ---\n{}\n---", written.join("\n"));
-        assert!(written.iter().any(|p| p.ends_with("main.cpp")), "缺 main.cpp");
+        assert!(
+            written.iter().any(|p| p.ends_with("main.cpp")),
+            "缺 main.cpp"
+        );
         assert!(
             written.iter().any(|p| p.ends_with("math_utils.h")),
             "缺 math_utils.h"
@@ -5129,7 +5369,13 @@ int add(int a, int b) { return a + b; }
             }
             std::env::join_paths(p).unwrap_or_default()
         });
-        cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
+        cmd.args([
+            "-std=c++17",
+            "-O2",
+            "-static",
+            "-static-libgcc",
+            "-static-libstdc++",
+        ]);
         cmd.args(["-finput-charset=UTF-8", "-fexec-charset=GBK"]);
         for inc in crate::security::collect_include_dirs(&dir) {
             cmd.arg("-I").arg(inc);
@@ -5145,10 +5391,7 @@ int add(int a, int b) { return a + b; }
         assert!(out.is_file(), "未产出 exe");
         // 跑一下产物，确认输出正确
         let run = std::process::Command::new(&out).output().expect("运行失败");
-        eprintln!(
-            "--- 运行输出 ---\n{}",
-            String::from_utf8_lossy(&run.stdout)
-        );
+        eprintln!("--- 运行输出 ---\n{}", String::from_utf8_lossy(&run.stdout));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5285,7 +5528,10 @@ int main() { return 0; }
         )
         .await
         .unwrap();
-        assert!(dir.join("src/main.cpp").is_file(), "含 #include 必须按 C++ 落盘");
+        assert!(
+            dir.join("src/main.cpp").is_file(),
+            "含 #include 必须按 C++ 落盘"
+        );
         assert!(!dir.join("src/index.html").is_file(), "不得把 C++ 写成网页");
         assert!(r.entry_path.ends_with("main.cpp"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5311,7 +5557,10 @@ int main() { return 0; }
         .await
         .unwrap_err();
         assert_eq!(err.code, "DIFF_FALLBACK_FULL");
-        assert_eq!(std::fs::read_to_string(dir.join("src/main.py")).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/main.py")).unwrap(),
+            original
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5411,7 +5660,10 @@ Server: nginx
         let code = "#include <iostream>\nint main() {\n    std::cout << \"打地鼠\" << std::endl;\n    return 0;\n}\n";
         let out = super::ensure_console_utf8(code);
         assert!(out.contains("#include <windows.h>"));
-        assert!(out.contains("#include <cstdlib>"), "system() 需要 <cstdlib>");
+        assert!(
+            out.contains("#include <cstdlib>"),
+            "system() 需要 <cstdlib>"
+        );
         let main = out.find("int main").unwrap();
         let cp = out.find("SetConsoleOutputCP(CP_UTF8)").unwrap();
         assert!(cp > main, "注入点必须在 main 之后");
@@ -5445,16 +5697,21 @@ Server: nginx
     fn ensure_console_utf8_skips_gui_programs() {
         let gui = "#include <windows.h>\nint WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { return 0; }\n";
         assert_eq!(super::ensure_console_utf8(gui), gui);
-        let gui2 = "int main() { CreateWindow(L\"w\", L\"w\", 0, 0, 0, 100, 100, 0, 0, 0, 0); return 0; }";
+        let gui2 =
+            "int main() { CreateWindow(L\"w\", L\"w\", 0, 0, 0, 100, 100, 0, 0, 0, 0); return 0; }";
         let out = super::ensure_console_utf8(gui2);
-        assert!(!out.contains("SetConsoleOutputCP"), "含 CreateWindow 的 GUI 程序不注入");
+        assert!(
+            !out.contains("SetConsoleOutputCP"),
+            "含 CreateWindow 的 GUI 程序不注入"
+        );
     }
 
     // ---------- 控制台防秒退 / GUI 消息循环兜底 ----------
 
     #[test]
     fn ensure_no_fast_exit_injects_pause_before_return() {
-        let code = "#include <iostream>\nint main() {\n    std::cout << \"hi\";\n    return 0;\n}\n";
+        let code =
+            "#include <iostream>\nint main() {\n    std::cout << \"hi\";\n    return 0;\n}\n";
         let out = super::ensure_no_fast_exit(code).expect("应注入 pause");
         assert!(out.contains("#include <cstdlib>"), "必须补 system 的声明头");
         let pause = out.find("system(\"pause\")").unwrap();
@@ -5465,14 +5722,29 @@ Server: nginx
     #[test]
     fn ensure_no_fast_exit_is_idempotent_and_skips_blocking() {
         let held = "int main() {\n    system(\"pause\");\n    return 0;\n}\n";
-        assert!(super::ensure_no_fast_exit(held).is_none(), "已有 pause 不再注入");
+        assert!(
+            super::ensure_no_fast_exit(held).is_none(),
+            "已有 pause 不再注入"
+        );
         let cin_get = "int main() { std::cout << \"x\"; std::cin.get(); return 0; }";
-        assert!(super::ensure_no_fast_exit(cin_get).is_none(), "cin.get 已是阻塞代码");
+        assert!(
+            super::ensure_no_fast_exit(cin_get).is_none(),
+            "cin.get 已是阻塞代码"
+        );
         let input = "int main() { int x; std::cin >> x; return 0; }";
-        assert!(super::ensure_no_fast_exit(input).is_none(), "cin >> 已是阻塞代码");
+        assert!(
+            super::ensure_no_fast_exit(input).is_none(),
+            "cin >> 已是阻塞代码"
+        );
         let gui = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { return 0; }";
-        assert!(super::ensure_no_fast_exit(gui).is_none(), "GUI 不注入 pause");
-        assert!(super::ensure_no_fast_exit("int add(int a,int b){return a+b;}").is_none(), "无 main 不注入");
+        assert!(
+            super::ensure_no_fast_exit(gui).is_none(),
+            "GUI 不注入 pause"
+        );
+        assert!(
+            super::ensure_no_fast_exit("int add(int a,int b){return a+b;}").is_none(),
+            "无 main 不注入"
+        );
     }
 
     #[test]
@@ -5490,9 +5762,15 @@ Server: nginx
         assert!(super::gui_missing_message_loop(bad), "缺消息循环必须打回");
         let good = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { MSG m; while (GetMessage(&m, 0, 0, 0)) { TranslateMessage(&m); DispatchMessage(&m); } return 0; }";
         assert!(!super::gui_missing_message_loop(good), "标准消息循环通过");
-        assert!(!super::gui_missing_message_loop("int main(){return 0;}"), "控制台程序不检查");
+        assert!(
+            !super::gui_missing_message_loop("int main(){return 0;}"),
+            "控制台程序不检查"
+        );
         let dlg = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { DialogBox(h, 0, 0, 0); return 0; }";
-        assert!(!super::gui_missing_message_loop(dlg), "DialogBox 自带模态循环");
+        assert!(
+            !super::gui_missing_message_loop(dlg),
+            "DialogBox 自带模态循环"
+        );
     }
 
     /// M3 视觉质量铁律门禁：裸窗口必须打回，合规窗口通过，控制台/非窗口跳过
@@ -5504,10 +5782,26 @@ Server: nginx
             HWND w=CreateWindowExW(0,L\"w\",L\"w\",0,0,0,0,0,0,0,0,0,0); \
             MSG m; while(GetMessage(&m,0,0,0)){TranslateMessage(&m);DispatchMessage(&m);} return 0; }";
         let gaps = super::gui_ui_quality_gaps(bare);
-        assert!(gaps.iter().any(|g| g.contains("图标")), "裸窗口必须报图标缺失，got {:?}", gaps);
-        assert!(gaps.iter().any(|g| g.contains("背景")), "裸窗口必须报背景缺失，got {:?}", gaps);
-        assert!(gaps.iter().any(|g| g.contains("圆角")), "裸窗口必须报圆角缺失，got {:?}", gaps);
-        assert!(gaps.iter().any(|g| g.contains("字体")), "裸窗口必须报字体缺失，got {:?}", gaps);
+        assert!(
+            gaps.iter().any(|g| g.contains("图标")),
+            "裸窗口必须报图标缺失，got {:?}",
+            gaps
+        );
+        assert!(
+            gaps.iter().any(|g| g.contains("背景")),
+            "裸窗口必须报背景缺失，got {:?}",
+            gaps
+        );
+        assert!(
+            gaps.iter().any(|g| g.contains("圆角")),
+            "裸窗口必须报圆角缺失，got {:?}",
+            gaps
+        );
+        assert!(
+            gaps.iter().any(|g| g.contains("字体")),
+            "裸窗口必须报字体缺失，got {:?}",
+            gaps
+        );
 
         // 合规窗口：图标+背景+圆角+字体全齐 → 通过
         let compliant = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { \
@@ -5524,7 +5818,10 @@ Server: nginx
         assert!(good.is_empty(), "合规窗口不应有缺口，got {:?}", good);
 
         // 控制台程序：不检查
-        assert!(super::gui_ui_quality_gaps("int main(){return 0;}").is_empty(), "控制台跳过");
+        assert!(
+            super::gui_ui_quality_gaps("int main(){return 0;}").is_empty(),
+            "控制台跳过"
+        );
         // 对话框程序：没有 CreateWindow，跳过窗口门禁
         let dlg = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { DialogBox(h,0,0,0); return 0; }";
         assert!(super::gui_ui_quality_gaps(dlg).is_empty(), "对话框跳过");
@@ -5570,7 +5867,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     #[test]
     fn inject_icon_uses_extracted_names_and_statement_end() {
         let mut code = GUI_FIXTURE.to_string();
-        assert!(super::inject_hicon(&mut code), "wc.hInstance 锚点存在，应注入成功");
+        assert!(
+            super::inject_hicon(&mut code),
+            "wc.hInstance 锚点存在，应注入成功"
+        );
         assert!(
             super::inject_wm_seticon(&mut code),
             "多行 CreateWindowEx 应能定位语句结尾"
@@ -5586,7 +5886,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         let semi = code.find("NULL, NULL, hInst, NULL);").expect("调用结尾");
         let icon = code.find("SendMessage(hWnd, WM_SETICON, ICON_BIG").unwrap();
         assert!(icon > semi, "WM_SETICON 不能插进参数表中间，got:\n{code}");
-        assert!(icon < code.find("ShowWindow").unwrap(), "图标必须在使用前设置");
+        assert!(
+            icon < code.find("ShowWindow").unwrap(),
+            "图标必须在使用前设置"
+        );
         assert!(!super::braces_unbalanced(&code), "注入后花括号必须仍配平");
     }
 
@@ -5659,7 +5962,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     fn inject_brush_cases_require_default_label() {
         let original = GUI_FIXTURE.replace("default:", "// otherwise");
         let mut code = original.clone();
-        assert!(!super::inject_bg_brush(&mut code), "无 default 必须返回 false");
+        assert!(
+            !super::inject_bg_brush(&mut code),
+            "无 default 必须返回 false"
+        );
         assert_eq!(code, original);
     }
 
@@ -5676,7 +5982,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
 }
 "#;
         let mut code = original.to_string();
-        assert!(!super::inject_wm_seticon(&mut code), "无赋值左侧变量必须放弃");
+        assert!(
+            !super::inject_wm_seticon(&mut code),
+            "无赋值左侧变量必须放弃"
+        );
         assert!(!super::inject_round_rgn(&mut code), "同上");
         assert_eq!(code, original);
     }
@@ -5862,13 +6171,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         let html = "<!DOCTYPE html><html><body><script>var a=1;</script></body></html>";
         let once = super::inject_error_overlay(html);
         assert!(once.contains("__wte_err_overlay"));
-        assert!(once.contains("addEventListener('error'") || once.contains("addEventListener('unhandledrejection'"));
+        assert!(
+            once.contains("addEventListener('error'")
+                || once.contains("addEventListener('unhandledrejection'")
+        );
         let pos_overlay = once.find("__wte_err_overlay").unwrap();
         let pos_body_end = once.rfind("</body>").unwrap();
         assert!(pos_overlay < pos_body_end, "浮层必须在 </body> 之前");
         // 二次处理不再重复注入
         let twice = super::inject_error_overlay(&once);
-        assert_eq!(twice.matches("__wte_err_overlay").count(), once.matches("__wte_err_overlay").count());
+        assert_eq!(
+            twice.matches("__wte_err_overlay").count(),
+            once.matches("__wte_err_overlay").count()
+        );
     }
 
     // ---------- 乱码运算符修复 ----------
@@ -5957,7 +6272,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     /// 不含宽字符前缀的代码必须原样返回，计数为 0。
     #[test]
     fn sanitize_mingw_wide_untouched_clean_code() {
-        let code = "#include <iostream>\nint main() {\n    std::cout << \"hello\";\n    return 0;\n}\n";
+        let code =
+            "#include <iostream>\nint main() {\n    std::cout << \"hello\";\n    return 0;\n}\n";
         let (out, n) = super::sanitize_mingw_wide(code);
         assert_eq!(n, 0);
         assert_eq!(out, code);
@@ -5996,7 +6312,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         assert!(!out.contains("wcout"), "{out}");
         assert!(!out.contains("L\""), "{out}");
         assert!(out.contains("std::cout << \"欢迎来到猜数字游戏\""), "{out}");
-        assert!(out.contains("#include <windows.h>"), "头文件不能被误删：{out}");
+        assert!(
+            out.contains("#include <windows.h>"),
+            "头文件不能被误删：{out}"
+        );
     }
 
     /// 混用 Win32 宽字符 API 的文件必须原样保留（删 L 会直接编译失败）。
@@ -6056,7 +6375,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         .unwrap_err();
         assert_eq!(err.code, "STALE_WRITE", "{}", err.message);
         // 盘上仍是别人的 v2，绝没被覆盖
-        assert_eq!(std::fs::read_to_string(dir.join("src/main.cpp")).unwrap(), v2);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/main.cpp")).unwrap(),
+            v2
+        );
 
         // 重读拿到最新 sha 后再写 → 放行，并留台账
         let fresh = crate::commands::revision::sha_of_file(&dir.join("src/main.cpp")).unwrap();
@@ -6098,7 +6420,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         // 第一轮重写：旧内容进 round-1 快照
         let r1 = super::write_code(
             dir.to_string_lossy().to_string(),
-            "// round-1\n#include <iostream>\nint main() { std::cout << 1; return 0; }\n".to_string(),
+            "// round-1\n#include <iostream>\nint main() { std::cout << 1; return 0; }\n"
+                .to_string(),
             None,
             None,
             None,
@@ -6107,7 +6430,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         .await
         .unwrap();
         assert!(r1.entry_path.ends_with("main.cpp"));
-        assert!(std::fs::read_to_string(dir.join("src/main.cpp")).unwrap().contains("round-1"));
+        assert!(std::fs::read_to_string(dir.join("src/main.cpp"))
+            .unwrap()
+            .contains("round-1"));
 
         let snaps = super::list_snapshots(dir.to_string_lossy().to_string())
             .await
@@ -6125,7 +6450,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         // 第二轮重写：round-1 的内容进 round-2 快照
         super::write_code(
             dir.to_string_lossy().to_string(),
-            "// round-2\n#include <iostream>\nint main() { std::cout << 2; return 0; }\n".to_string(),
+            "// round-2\n#include <iostream>\nint main() { std::cout << 2; return 0; }\n"
+                .to_string(),
             None,
             None,
             None,
@@ -6133,14 +6459,23 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         )
         .await
         .unwrap();
-        assert_eq!(super::list_snapshots(dir.to_string_lossy().to_string()).await.unwrap().len(), 2);
+        assert_eq!(
+            super::list_snapshots(dir.to_string_lossy().to_string())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
 
         // 回滚到第 1 轮：文件还原为快照前的原内容
         let restored = super::rollback_snapshot(dir.to_string_lossy().to_string(), 1)
             .await
             .unwrap();
         assert_eq!(restored, vec!["src/main.cpp".to_string()]);
-        assert_eq!(std::fs::read_to_string(dir.join("src/main.cpp")).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/main.cpp")).unwrap(),
+            original
+        );
         // 回滚后该轮及更新轮（round-1 / round-2）全部删除
         assert!(!dir.join(".wte-snapshots/round-1").exists());
         assert!(!dir.join(".wte-snapshots/round-2").exists());
@@ -6153,7 +6488,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         std::fs::write(dir.join("src/main.cpp"), original).unwrap();
         super::write_code(
             dir.to_string_lossy().to_string(),
-            "// round-3\n#include <iostream>\nint main() { std::cout << 3; return 0; }\n".to_string(),
+            "// round-3\n#include <iostream>\nint main() { std::cout << 3; return 0; }\n"
+                .to_string(),
             None,
             None,
             None,
@@ -6161,9 +6497,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         )
         .await
         .unwrap();
-        assert!(super::clear_snapshots(dir.to_string_lossy().to_string()).await.unwrap());
+        assert!(super::clear_snapshots(dir.to_string_lossy().to_string())
+            .await
+            .unwrap());
         assert!(!dir.join(".wte-snapshots").exists());
-        assert!(!super::clear_snapshots(dir.to_string_lossy().to_string()).await.unwrap());
+        assert!(!super::clear_snapshots(dir.to_string_lossy().to_string())
+            .await
+            .unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6249,10 +6589,20 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     fn collect_sources_skips_snapshot_dir() {
         let dir = std::env::temp_dir().join(format!("wte_snap_scan_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src").join(".wte-snapshots").join("round-1").join("src")).unwrap();
+        std::fs::create_dir_all(
+            dir.join("src")
+                .join(".wte-snapshots")
+                .join("round-1")
+                .join("src"),
+        )
+        .unwrap();
         std::fs::write(dir.join("src").join("main.cpp"), "int main() { return 0; }").unwrap();
         std::fs::write(
-            dir.join("src").join(".wte-snapshots").join("round-1").join("src").join("main.cpp"),
+            dir.join("src")
+                .join(".wte-snapshots")
+                .join("round-1")
+                .join("src")
+                .join("main.cpp"),
             "int main() { return 1; }",
         )
         .unwrap();
@@ -6320,7 +6670,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         let (entry, code) = super::placeholder_for_rae("cpp");
         assert_eq!(entry, "src/main.cpp");
         assert!(code.contains("int main"), "C++ 占位必须含 main");
-        assert!(code.contains("#include <iostream>"), "C++ 占位必须含 iostream");
+        assert!(
+            code.contains("#include <iostream>"),
+            "C++ 占位必须含 iostream"
+        );
 
         let (entry, code) = super::placeholder_for_rae("python");
         assert_eq!(entry, "src/main.py");
@@ -6349,7 +6702,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         assert_eq!(meta.entry_file, "src/main.cpp");
         assert!(meta.compile_ready, "cpp 模板必须写好占位");
         assert!(meta.initial_code.contains("int main"));
-        assert!(meta.root.starts_with(&dir.to_string_lossy().to_string()), "root 应在基目录内");
+        assert!(
+            meta.root.starts_with(&dir.to_string_lossy().to_string()),
+            "root 应在基目录内"
+        );
 
         // 骨架存在
         let project = std::path::PathBuf::from(&meta.root);
@@ -6363,7 +6719,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         assert_eq!(m["projectId"], meta.project_id);
         assert_eq!(m["name"], "贪吃蛇");
         assert_eq!(m["title"], "贪吃蛇");
-        assert!(m["dir"].as_str().unwrap().starts_with("proj_"), "物理目录名必须纯英文前缀");
+        assert!(
+            m["dir"].as_str().unwrap().starts_with("proj_"),
+            "物理目录名必须纯英文前缀"
+        );
         assert_eq!(m["template"], "cpp");
         assert_eq!(m["version"], "v0.1.0");
         assert_eq!(m["entryFile"], "src/main.cpp");
@@ -6404,7 +6763,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         assert_eq!(meta.entry_file, "");
         assert!(!meta.compile_ready);
         assert!(meta.initial_code.is_empty());
-        assert!(!std::path::PathBuf::from(&meta.root).join("src/main.cpp").exists());
+        assert!(!std::path::PathBuf::from(&meta.root)
+            .join("src/main.cpp")
+            .exists());
 
         // 路径穿越：../evil 净化后必须落在基目录内（绝不越界）
         let evil = super::create_rae_project(

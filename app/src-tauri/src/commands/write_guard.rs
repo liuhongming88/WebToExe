@@ -1,5 +1,5 @@
 //! 命门文件写入守卫（A 级保护）：
- //!
+//!
 //! L6 真机测试事故：开发者模式的智能体直接把项目入口 `src/main.cpp` 整份覆盖，
 //! 只留一个 `main.cpp.bak`，用户完全无感知。这里在落盘层加一道硬校验：
 //!
@@ -9,13 +9,13 @@
 //!    （`read_file` 成功后由前端记账并随写入参数传下来）；
 //! 3. 没读过 → 直接拒绝落盘，返回结构化错误 `GUARDED_NEEDS_READ`，让模型先 read_file；
 //! 4. 读过 → 允许写入，但必须先落一份 `<文件名>.bak`（同日备份，用户可回退）。
- //!
+//!
 //! 这一层不依赖前端自律：前端漏传 readPaths 时一律按「没读过」拦下，宁可误拦也不静默覆盖。
 
 use std::collections::HashSet;
 
 /// 是否为命门文件（相对项目根的路径，统一用 `/` 分隔、不带 `./` 前缀）
- pub fn is_guard_file(rel: &str) -> bool {
+pub fn is_guard_file(rel: &str) -> bool {
     let rel = normalize_rel(rel);
     // 入口源码：src/main.cpp / src/main.c / src/main.py / src/main.ts …
     if let Some(rest) = rel.strip_prefix("src/main.") {
@@ -37,7 +37,7 @@ use std::collections::HashSet;
 }
 
 /// 归一化：去 `./`、反斜杠转 `/`、去首尾空白
- fn normalize_rel(rel: &str) -> String {
+fn normalize_rel(rel: &str) -> String {
     rel.trim()
         .replace('\\', "/")
         .trim_start_matches("./")
@@ -46,14 +46,14 @@ use std::collections::HashSet;
 }
 
 /// 本轮已读文件集合（前端传来的 readPaths）
- pub fn read_set(paths: Option<&Vec<String>>) -> HashSet<String> {
+pub fn read_set(paths: Option<&Vec<String>>) -> HashSet<String> {
     paths
         .map(|v| v.iter().map(|p| normalize_rel(p)).collect())
         .unwrap_or_default()
 }
 
 /// 覆盖前的守卫判定结果
- pub enum GuardVerdict {
+pub enum GuardVerdict {
     /// 非命门文件，或目标尚不存在（首次生成）：放行
     Pass,
     /// 命门文件被覆盖且本轮已读：放行，但调用方必须先备份，并打一条醒目警告
@@ -74,18 +74,16 @@ pub fn judge(rel: &str, existed: bool, reads: &HashSet<String>) -> GuardVerdict 
 }
 
 /// 被拦截时的统一错误文案（模型可直接读懂该怎么做）
- pub fn needs_read_message(rel: &str) -> String {
+pub fn needs_read_message(rel: &str) -> String {
     format!(
         "[GUARD] 拒绝写入：{rel} 是命门文件（项目入口/清单），覆盖前必须先 read_file 确认现状。\
          请先 read_file 读取 {rel} 再重试写入；本次未落盘，磁盘内容保持原样。"
     )
 }
- 
+
 /// 放行但已覆盖时打的警告（走 stderr，前端另有一行红字进终端）
- pub fn overwritten_warning(rel: &str, backup: &str) -> String {
-    format!(
-        "[GUARD] 覆盖命门文件 {rel} 已放行（本轮已 read_file 确认），原文件已备份：{backup}"
-    )
+pub fn overwritten_warning(rel: &str, backup: &str) -> String {
+    format!("[GUARD] 覆盖命门文件 {rel} 已放行（本轮已 read_file 确认），原文件已备份：{backup}")
 }
 
 #[cfg(test)]
@@ -126,7 +124,10 @@ mod tests {
     #[test]
     fn first_time_write_passes_but_overwrite_needs_read() {
         let none = set(&[]);
-        assert!(matches!(judge("src/main.cpp", false, &none), GuardVerdict::Pass));
+        assert!(matches!(
+            judge("src/main.cpp", false, &none),
+            GuardVerdict::Pass
+        ));
         assert!(matches!(
             judge("src/main.cpp", true, &none),
             GuardVerdict::NeedsRead
@@ -136,7 +137,10 @@ mod tests {
             GuardVerdict::AllowedWithBackup
         ));
         // 非命门文件覆盖不拦
-        assert!(matches!(judge("src/utils.cpp", true, &none), GuardVerdict::Pass));
+        assert!(matches!(
+            judge("src/utils.cpp", true, &none),
+            GuardVerdict::Pass
+        ));
     }
 
     #[test]

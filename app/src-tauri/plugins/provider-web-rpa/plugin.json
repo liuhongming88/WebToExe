@@ -9,5 +9,6 @@
   "runtime": "builtin",
   "enabled": true,
   "methods": ["listModels", "chatStream"],
+  "permissions": { "network": true },
   "hostMinVersion": "6.0.0"
 }

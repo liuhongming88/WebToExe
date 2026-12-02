@@ -9,6 +9,7 @@ import TraceTimeline from "../trace/TraceTimeline.vue";
 import CodePreview from "../code/CodePreview.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
 import ProjectFilesPanel from "../code/ProjectFilesPanel.vue";
+import TerminalPanel from "../code/TerminalPanel.vue";
 import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
@@ -61,6 +62,7 @@ import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 import { useSessionModeStore } from "../../stores/sessionMode";
 import { useVoiceStore } from "../../stores/voice";
+import { useVideoPluginStore } from "../../stores/videoPlugin";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
@@ -94,6 +96,7 @@ const security = useSecurityStore();
 const employee = useEmployeeStore();
 const agent = useAgentStore();
 const router = useRouter();
+const videoPlugin = useVideoPluginStore();
 
 // ===== 3D 助手情绪系统（统一状态源：stores/assistantPhase）=====
 // 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
@@ -1447,11 +1450,21 @@ function stopVideoHandoffWatch() {
   }
 }
 
+// 默认不轮询、不监听视频交接；显式接入 OpenMotion 后才启动，状态失效时立即停掉。
+watch(
+  () => videoPlugin.enabled,
+  (enabled) => {
+    if (enabled) startVideoHandoffWatch();
+    else stopVideoHandoffWatch();
+  },
+);
+
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
-  // 外部（文影工坊）点「生成视频」→ 交接单落盘 → 这里轮询到就跳视频板块（不消费，留给板块页取）
-  startVideoHandoffWatch();
+  // 从设置页返回时 store 可能已启用；这里先恢复，再刷新一次真实接入状态。
+  if (videoPlugin.enabled) startVideoHandoffWatch();
+  void videoPlugin.refresh();
   // 3D 助手情绪状态轮询（语音收音/播报状态镜像）
   assistant.startPolling();
   // 👋 启动问候语：文本浮在助手旁 + TTS 播报（受「回复播报」开关控制，右键助手可关）
@@ -1479,7 +1492,7 @@ onMounted(() => {
   if (layout.consumeOpenPrompts()) {
     void openPromptsHub();
   }
-  // 🖥 托盘右键「极客白嫖控制台 / 圆桌日志」：main.ts 已把路由拉回工作台并置位
+  // 🖥 托盘右键「算力巡航 / 圆桌日志」：main.ts 已把路由拉回工作台并置位
   {
     const tab = layout.consumeOpenHubTab();
     if (tab) void openHubFromDev(tab as HubTab);
@@ -1626,6 +1639,17 @@ onBeforeUnmount(() => {
               :class="{ err: problems.errorCount > 0 }"
               :title="`${problems.errorCount} 个错误 · ${problems.warningCount} 个警告`"
             >{{ problems.items.length }}</span>
+          </button>
+          <button
+            class="rail-btn"
+            :class="{ active: layout.showTerminal }"
+            :title="layout.showTerminal ? '关闭项目系统终端（Ctrl+`）' : '在项目根目录打开系统终端（Ctrl+`）'"
+            @click="layout.toggleTerminal()"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m4 17 6-5-6-5M12 19h8" />
+            </svg>
+            <span class="txt">系统终端</span>
           </button>
           <!-- 主题切换已移入中栏控制坞「更多」菜单，左下角不再占位 -->
           <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点。
@@ -1862,6 +1886,9 @@ onBeforeUnmount(() => {
               </Transition>
             </div>
 
+            <!-- P0 内嵌系统终端：真实 OS shell，与上方 AI 开发者终端分离 -->
+            <TerminalPanel v-if="layout.showTerminal && !kid.enabled" />
+
             <!-- 编程 = 开发者终端：专业工具栏并进终端底部，平时收成半透明气泡，悬停渐显全量
                  （话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不再单开一条专业坞 -->
             <!-- 编程 = 开发者终端：坞里已无按钮（👦 儿童模式搬到标题栏），整条坞归零隐藏，
@@ -1963,7 +1990,7 @@ onBeforeUnmount(() => {
     <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
-    <!-- 🤖 助手悬浮球（右下角，直径 3cm，科技蓝机器人五态表情）：
+    <!-- 🤖 助手悬浮球（右下角，直径 20mm，科技蓝机器人五态表情）：
          单击 = 直接语音对话；右键 = 设置 / 播报开关 -->
     <div class="assistant-float" @contextmenu="openAssistantMenu">
       <button
@@ -2693,18 +2720,18 @@ onBeforeUnmount(() => {
   z-index: 900; /* 高于内容与坞，但低于弹窗/Toast（ExtensionHub/Modal z-index 更高） */
   width: auto;
 }
-/* 悬浮球：直径 3cm（按界面缩放折算，保证物理尺寸稳定） */
+/* 悬浮球：直径 20mm（按界面缩放折算，保证物理尺寸稳定），圆底用主题深色 */
 .assistant-mini {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: calc(3cm / var(--ui-scale, 1));
-  height: calc(3cm / var(--ui-scale, 1));
+  width: calc(2cm / var(--ui-scale, 1));
+  height: calc(2cm / var(--ui-scale, 1));
   margin-left: auto;
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: transparent;
+  background: var(--surface-2);
   line-height: 1;
   cursor: pointer;
   filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5));

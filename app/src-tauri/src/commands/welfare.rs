@@ -1,8 +1,8 @@
-//! Token 福利聚合与卡牌养成（V8.0 用户增长模块）—— 后端三件事：
+//! Token 福利活动聚合：官方活动缓存、真实 HTTP 核实与雷达扫描。
 //!
 //! 1. **本地落盘**：`%APPDATA%/WebToExeLhm/welfare/state.json`，
-//!    存「活动列表缓存 + 领取状态 + 连续天数 + 上次同步时间」。原子写（tmp + rename），
-//!    损坏时当作空库（福利数据缺失绝不能阻断启动）。
+//!    只存活动缓存和扫描时间，不记录领取行为、不推导用户余额。
+//!    原子写（tmp + rename），损坏时当作空库，福利数据缺失不阻断启动。
 //! 2. **福利源抓取**：并发 GET 各平台活动页，抽取标题 / 截止日期 / 关键词判定，
 //!    把「活动是否还活着」这件事变成结构化数据落盘缓存。
 //! 3. **自动核实**：单条重新探测（`welfare_verify`），给前端「✅在线 / ⛔已结束 / ❓待确认 / 🔌不可达」。
@@ -17,7 +17,6 @@
 use crate::error::AppError;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,7 +70,7 @@ const LIVE_WORDS: &[&str] = &[
 // 数据结构
 // ---------------------------------------------------------------------------
 
-/// 一条福利活动（前端一张卡牌）
+/// 一条福利活动。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WelfareCampaign {
@@ -112,12 +111,6 @@ impl WelfareCampaign {
 #[serde(rename_all = "camelCase")]
 pub struct WelfareStore {
     pub schema: u32,
-    /// id -> 领取日期（YYYY-MM-DD，本地时区）
-    pub claimed: BTreeMap<String, String>,
-    /// 连续领取天数
-    pub streak: u32,
-    /// 最后一次领取日期（YYYY-MM-DD）
-    pub last_claim_date: String,
     /// 上次同步时间（毫秒时间戳）
     pub last_sync: i64,
     /// 上次 Token 雷达扫描时间（毫秒时间戳；0=从未）
@@ -131,9 +124,6 @@ impl Default for WelfareStore {
     fn default() -> Self {
         Self {
             schema: SCHEMA,
-            claimed: BTreeMap::new(),
-            streak: 0,
-            last_claim_date: String::new(),
             last_sync: 0,
             last_radar_at: 0,
             campaigns: Vec::new(),
@@ -146,9 +136,6 @@ impl Default for WelfareStore {
 #[serde(rename_all = "camelCase")]
 pub struct WelfareLoad {
     pub campaigns: Vec<WelfareCampaign>,
-    pub claimed: BTreeMap<String, String>,
-    pub streak: u32,
-    pub last_claim_date: String,
     pub last_sync: i64,
     /// 上次 Token 雷达扫描时间（毫秒时间戳；0=从未）
     pub last_radar: i64,
@@ -156,18 +143,6 @@ pub struct WelfareLoad {
     pub store_path: String,
     /// 首次运行（文件不存在）时为 true
     pub fresh: bool,
-}
-
-/// welfare_save() 入参：只回写「状态」，活动缓存由后端维护，前端不需要回传
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WelfareStateIn {
-    #[serde(default)]
-    pub claimed: BTreeMap<String, String>,
-    #[serde(default)]
-    pub streak: u32,
-    #[serde(default)]
-    pub last_claim_date: String,
 }
 
 /// 单条核实结果
@@ -207,11 +182,11 @@ pub struct WelfareSyncResult {
 // Token 雷达（V8.1 隐藏彩蛋）——本地 LLM 从厂商官方页结构化提取免费额度
 //
 // 定位：不接入任何第三方 AIHOT 内部接口，纯粹「抓厂商官方公开活动页 → 本地免 Key
-// 网关（8787）用免费池模型按严格 JSON Prompt 提取 → 落盘 free_tokens.json → 卡牌渲染」。
+// 网关（8787）用免费池模型按严格 JSON Prompt 提取 → 落盘 free_tokens.json → 活动列表渲染」。
 // 安全红线（写死，不接受外部 URL 参数）：
 //   ① 只抓白名单里的厂商官方页（RADAR_SOURCES），绝对不抓 AIHOT 或任何内部接口；
 //   ② 节流 RADAR_MIN_INTERVAL_SECS=300s，脚本连续点击只会吃到 rate_limited；
-//   ③ LLM 输出必须为严格 JSON 数组，解析失败不臆造、只记 error，绝不用假数据污染卡面。
+//   ③ LLM 输出必须为严格 JSON 数组，解析失败不臆造、只记 error，绝不用假数据污染活动数据。
 // ---------------------------------------------------------------------------
 
 /// 雷达源白名单（硬编码，命令签名不收 URL 参数 → 无法注入非白名单目标）。
@@ -221,7 +196,10 @@ pub struct WelfareSyncResult {
 /// - SPA 页面（Tier2 正文少 → 自动降级 Tier3 Scrapling 渲染 + 免费池 LLM 结构化提取）：
 ///   智谱、百度千帆、MiniMax
 const RADAR_SOURCES: &[(&str, &str)] = &[
-    ("deepseek", "https://api-docs.deepseek.com/zh-cn/quick_start/pricing"),
+    (
+        "deepseek",
+        "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
+    ),
     ("siliconflow", "https://siliconflow.cn/pricing"),
     ("bigmodel", "https://open.bigmodel.cn/pricing"),
     ("qianfan", "https://qianfan.cloud.baidu.com/"),
@@ -246,7 +224,7 @@ const RADAR_LLM_TIMEOUT_SECS: u64 = 40;
 /// 否则 finish_reason=length 正文为空——实测免费池多为思考模型）
 const RADAR_MAX_TOKENS: u32 = 4096;
 
-/// 雷达提取的单条福利（LLM 结构化输出 → 落盘 → 卡牌覆盖）。
+/// 雷达提取的单条福利（LLM 结构化输出 → 落盘 → 活动列表覆盖）。
 ///
 /// 字段名对外统一 camelCase（freeQuota / activityLink），解析时用 alias 兼容
 /// 免费模型可能输出的 snake_case / 中文键名——绝不因键名漂移就丢数据。
@@ -304,7 +282,7 @@ pub struct RadarResult {
     pub timeout: bool,
     pub items: Vec<RadarItem>,
     pub sources: Vec<RadarSourceResult>,
-    /// 合并雷达数据后的完整活动列表（前端直接渲染卡牌）
+    /// 合并雷达数据后的完整活动列表。
     pub campaigns: Vec<WelfareCampaign>,
     pub last_radar: i64,
     pub elapsed_ms: u64,
@@ -343,7 +321,7 @@ const DEFAULT_TOKENS_JSON: &str = include_str!("../../resources/default_tokens.j
 /// 8 家主流平台的免费额度活动（Tier1 静态数据源）。
 ///
 /// 优先读 `default_tokens.json`（人工维护的长期稳定福利，断网也可用）；
-/// JSON 损坏时回退内置硬编码清单，绝不返回空（卡牌页永远有基础卡）。
+/// JSON 损坏时回退内置硬编码清单，绝不返回空（活动列表页永远有基础活动）。
 pub fn builtin_campaigns() -> Vec<WelfareCampaign> {
     match serde_json::from_str::<Vec<WelfareCampaign>>(DEFAULT_TOKENS_JSON) {
         Ok(list) if !list.is_empty() => list,
@@ -560,7 +538,7 @@ fn radar_path() -> PathBuf {
     welfare_dir().join("free_tokens.json")
 }
 
-/// 读雷达库：不存在 / 损坏 → 空库（雷达数据缺失不阻断卡牌渲染，回退内置文案）。
+/// 读雷达库：不存在 / 损坏 → 空库（雷达数据缺失不阻断活动列表渲染，回退内置文案）。
 fn read_radar_store() -> RadarStore {
     let path = radar_path();
     let Ok(raw) = std::fs::read_to_string(&path) else {
@@ -594,7 +572,10 @@ fn write_radar_store(store: &RadarStore) -> Result<(), AppError> {
 /// 内置为基底、缓存按 id 覆盖易变字段（quota / deadline / desc）。
 ///
 /// 这样新版本新增 `guide` 等字段时，老缓存不会把新字段吃掉。
-fn merge_campaigns(builtin: Vec<WelfareCampaign>, cached: &[WelfareCampaign]) -> Vec<WelfareCampaign> {
+fn merge_campaigns(
+    builtin: Vec<WelfareCampaign>,
+    cached: &[WelfareCampaign],
+) -> Vec<WelfareCampaign> {
     builtin
         .into_iter()
         .map(|mut b| {
@@ -762,10 +743,10 @@ async fn probe_one(client: &reqwest::Client, c: &WelfareCampaign) -> ProbeResult
 // Token 雷达核心（自包含，不碰 brain.rs——brain 属并行会话）
 // ---------------------------------------------------------------------------
 
-/// 把雷达提取的条目合并进活动列表（卡牌数据源）。
+/// 把雷达提取的条目合并进活动列表。
 ///
 /// 匹配规则：`item.source_url` 与某活动 `probe_url`（或 `claim_url`）相同 → 覆盖
-/// quota/desc/deadline/claim_url；找不到且 platform 与活动链接有效 → 追加一张新卡
+/// quota/desc/deadline/claim_url；找不到且 platform 与活动链接有效 → 追加一张新活动
 /// （id=`radar-<slug>`，emoji=📡，tags=["Token 雷达"])。返回新列表。
 fn apply_radar_to_campaigns(
     mut campaigns: Vec<WelfareCampaign>,
@@ -790,7 +771,7 @@ fn apply_radar_to_campaigns(
                 c.quota = item.free_quota.trim().to_string();
             }
             if !item.condition.trim().is_empty() {
-                // 领取条件 → 卡面描述（比内置文案更「今天真实」）
+                // 领取条件 → 活动数据描述（比内置文案更「今天真实」）
                 c.desc = item.condition.trim().to_string();
             }
             if !item.deadline.trim().is_empty() {
@@ -807,7 +788,7 @@ fn apply_radar_to_campaigns(
         // 2) 未匹配 → 追加一张全新的雷达卡（「无限扩列」核心）
         //    判重口径：同链接已存在，或「同平台 + 同额度文案」已存在。
         //    注意：不再用「已有雷达卡」做全局阻断——否则同一平台出了第二期活动
-        //    就永远进不来，雷达会退化成只会显示首批卡牌。
+        //    就永远进不来，雷达会退化成只会显示首批活动列表。
         if !link.starts_with("http") {
             continue;
         }
@@ -828,7 +809,7 @@ fn apply_radar_to_campaigns(
             .collect::<String>()
             .to_lowercase();
         // id 用「平台词 + 链接哈希」保证稳定且唯一：同一活动重复扫描不会重复追加，
-        // 新活动（链接不同）会拿到不同 id → 前端可以识别为新卡。
+        // 新活动（链接不同）会拿到不同 id → 前端可以识别为新活动。
         let link_hash = link
             .bytes()
             .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32))
@@ -863,7 +844,11 @@ fn apply_radar_to_campaigns(
                 "查看页面上标注的免费额度与领取条件".into(),
                 "按页面指引完成注册/实名后领取，回控制台确认到账".into(),
             ],
-            probe_url: if src.is_empty() { link.to_string() } else { src.to_string() },
+            probe_url: if src.is_empty() {
+                link.to_string()
+            } else {
+                src.to_string()
+            },
             probe_keywords: Vec::new(),
         };
         campaigns.push(new_c);
@@ -935,7 +920,7 @@ fn html_to_text(html: &str) -> String {
 }
 
 /// LLM 提取：喂本地免 Key 网关（8787 免费池 model=auto）按严格 JSON Prompt 提取。
-/// 返回 (items, filtered)；解析失败不臆造，只回 error（绝不污染卡面）。
+/// 返回 (items, filtered)；解析失败不臆造，只回 error（绝不污染活动数据）。
 /// filtered = LLM 输出但校验被丢弃的条数（platform 空等）。
 async fn llm_extract_items(page_text: &str) -> Result<(Vec<RadarItem>, usize), String> {
     let port = crate::gateway::active_port();
@@ -994,7 +979,10 @@ async fn llm_extract_items_on(
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("本地网关 HTTP {code}：{}", text.chars().take(160).collect::<String>()));
+        return Err(format!(
+            "本地网关 HTTP {code}：{}",
+            text.chars().take(160).collect::<String>()
+        ));
     }
 
     let json: serde_json::Value = resp
@@ -1087,7 +1075,17 @@ fn radar_item_from_value(v: &serde_json::Value) -> Option<RadarItem> {
         platform,
         free_quota: pick_str(v, &["freeQuota", "free_quota", "免费额度", "quota", "额度"]),
         condition: pick_str(v, &["condition", "领取条件", "desc", "description", "说明"]),
-        activity_link: pick_str(v, &["activityLink", "activity_link", "活动链接", "link", "url", "claimUrl"]),
+        activity_link: pick_str(
+            v,
+            &[
+                "activityLink",
+                "activity_link",
+                "活动链接",
+                "link",
+                "url",
+                "claimUrl",
+            ],
+        ),
         deadline: pick_str(v, &["deadline", "截止日期", "expire", "endDate"]),
         source_url: pick_str(v, &["sourceUrl", "source_url", "source"]),
     })
@@ -1206,9 +1204,19 @@ fn regex_quota(text: &str, id: &str) -> String {
     let free_ctx = Regex::new(r"[^\n。]{0,32}免费[^\n。]{0,32}").unwrap();
     if let Some(m) = free_ctx.find(text) {
         let snippet = m.as_str().trim();
-        let has_quota_word = ["额度", "Token", "token", "tokens", "试用", "体验", "赠送", "领取", "资源包"]
-            .iter()
-            .any(|k| snippet.contains(k));
+        let has_quota_word = [
+            "额度",
+            "Token",
+            "token",
+            "tokens",
+            "试用",
+            "体验",
+            "赠送",
+            "领取",
+            "资源包",
+        ]
+        .iter()
+        .any(|k| snippet.contains(k));
         let negated = ["没有", "暂无", "不含", "不支持", "无免费", "非免费"]
             .iter()
             .any(|k| snippet.contains(k));
@@ -1239,7 +1247,7 @@ fn regex_deadline(text: &str) -> String {
 ///   `stage="regex"`，不依赖 LLM，最快闭环）。
 /// - **Tier3**：未命中 → Scrapling 渲染（等页面内 `document.body.innerText`）→
 ///   本地免费池 LLM 提取 → Serde 严格校验（解析失败丢弃）→ `stage="llm"`。
-/// - **全失败**：`stage="skipped"`，不报错、不污染卡面（静默放弃）。
+/// - **全失败**：`stage="skipped"`，不报错、不污染活动数据（静默放弃）。
 ///
 /// 返回 (源结果, 条目列表)。任何一步失败都不中断整个雷达。**超时 ≤5s**（Tier2 路径）。
 async fn scan_one_source(id: &str, url: &str) -> (RadarSourceResult, Vec<RadarItem>) {
@@ -1345,7 +1353,7 @@ async fn scan_one_source(id: &str, url: &str) -> (RadarSourceResult, Vec<RadarIt
             out.latency_ms = started.elapsed().as_millis() as u64;
             (out, items)
         }
-        // LLM 请求失败 / 输出解析失败 → 静默放弃，绝不污染卡面
+        // LLM 请求失败 / 输出解析失败 → 静默放弃，绝不污染活动数据
         Err(_) => {
             out.latency_ms = started.elapsed().as_millis() as u64;
             (out, Vec::new())
@@ -1357,7 +1365,7 @@ async fn scan_one_source(id: &str, url: &str) -> (RadarSourceResult, Vec<RadarIt
 // Tauri 命令
 // ---------------------------------------------------------------------------
 
-/// welfare_load() -> 活动列表 + 领取状态 + 落盘路径
+/// welfare_load() -> 活动列表 + 扫描时间 + 落盘路径
 #[tauri::command]
 pub fn welfare_load() -> Result<WelfareLoad, AppError> {
     let (store, fresh) = read_store();
@@ -1366,144 +1374,11 @@ pub fn welfare_load() -> Result<WelfareLoad, AppError> {
     let campaigns = apply_radar_to_campaigns(base, &read_radar_store().items);
     Ok(WelfareLoad {
         campaigns,
-        claimed: store.claimed,
-        streak: store.streak,
-        last_claim_date: store.last_claim_date,
         last_sync: store.last_sync,
         last_radar: store.last_radar_at,
         store_path: store_path().to_string_lossy().to_string(),
         fresh,
     })
-}
-
-/// welfare_save({ state }) -> { path }
-///
-/// 前端每次领取后 fire-and-forget 调用；失败不抛给用户（有 localStorage 兜底）。
-#[tauri::command]
-pub fn welfare_save(state: WelfareStateIn) -> Result<serde_json::Value, AppError> {
-    let (mut store, _fresh) = read_store();
-    store.schema = SCHEMA;
-    store.claimed = state.claimed;
-    store.streak = state.streak;
-    store.last_claim_date = state.last_claim_date;
-    if store.campaigns.is_empty() {
-        store.campaigns = builtin_campaigns();
-    }
-    write_store(&store)?;
-    Ok(serde_json::json!({
-        "ok": true,
-        "path": store_path().to_string_lossy().to_string(),
-    }))
-}
-
-/// welfare_claim(id) -> { ok, already, streak, lastClaimDate }
-///
-/// 原子领取：后端独占读写 store，避免前端 localStorage + welfare_save 双写时序竞争。
-/// 自动推进连续天数（与前端 store.claim 规则一致），并把领取事件落到 claims.json。
-#[tauri::command]
-pub fn welfare_claim(id: String) -> Result<serde_json::Value, AppError> {
-    let (mut store, _fresh) = read_store();
-    let today = today_str();
-    let yest = date_back_str(1);
-    // 今天已经领过这张卡 → 重复点击（同一天内重复点不推进连续天数，但仍写一次 claims.json）
-    let already_card_today = store.claimed.get(&id).map_or(false, |d| d == &today);
-    let already_today = store.last_claim_date == today;
-
-    if !already_today {
-        if store.last_claim_date == yest {
-            store.streak = store.streak.saturating_add(1).max(1);
-        } else {
-            store.streak = 1;
-        }
-        store.last_claim_date = today.clone();
-    }
-
-    store.claimed.insert(id.clone(), today.clone());
-    store.schema = SCHEMA;
-    if store.campaigns.is_empty() {
-        store.campaigns = builtin_campaigns();
-    }
-    write_store(&store)?;
-
-    // 追加领取事件到 claims.json（联邦自进化聚合用，脱敏）
-    append_claim_event(&id, &today, store.streak);
-
-    Ok(serde_json::json!({
-        "ok": true,
-        "already": already_card_today,
-        "streak": store.streak,
-        "lastClaimDate": store.last_claim_date,
-    }))
-}
-
-/// 本地日期 YYYY-MM-DD（手动格式化，避免 chrono 依赖）。
-/// 用 UTC 近似本地时区（误差 ≤1 天，够用；正式版加 chrono 更准）。
-fn today_str() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    format_yyyymmdd(secs)
-}
-
-fn date_back_str(days: u32) -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    format_yyyymmdd(secs - (days as i64) * 86_400)
-}
-
-/// Zeller 公历 → YYYY-MM-DD（算法参考维基 Zeller's congruence）
-fn format_yyyymmdd(utc_secs: i64) -> String {
-    let days_since_epoch = utc_secs / 86_400;
-    // 1970-01-01 是 Thursday (days_since_epoch=0 → 1970-01-01)
-    let mut y: i64 = 1970;
-    let mut remaining = days_since_epoch;
-    // 逐年减天数（考虑闰年）
-    loop {
-        let leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) as i64;
-        let year_days = 365 + leap;
-        if remaining < year_days {
-            break;
-        }
-        remaining -= year_days;
-        y += 1;
-        if y > 9999 {
-            return "9999-12-31".to_string();
-        }
-    }
-    let leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) as i64;
-    let month_days = [31, 28 + leap, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut m = 0usize;
-    while m < 12 && remaining >= month_days[m] {
-        remaining -= month_days[m];
-        m += 1;
-    }
-    let month = m as i64 + 1;
-    let day = remaining + 1;
-    format!("{:04}-{:02}-{:02}", y, month, day)
-}
-
-/// 追加领取事件到 claims.json（联邦自进化聚合用，脱敏无 PII）
-fn append_claim_event(campaign_id: &str, date: &str, streak: u32) {
-    let path = welfare_dir().join("claims.json");
-    let mut events: Vec<serde_json::Value> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    events.push(serde_json::json!({
-        "id": campaign_id,
-        "date": date,
-        "streak": streak,
-        "at": now_ms(),
-    }));
-    // 只保留最近 200 条（避免无限膨胀）
-    if events.len() > 200 {
-        events = events.split_off(events.len() - 200);
-    }
-    let _ = std::fs::create_dir_all(welfare_dir());
-    let _ = std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap_or_default());
 }
 
 /// welfare_sync() -> 并发抓取全部福利源 + 刷新缓存
@@ -1661,7 +1536,7 @@ pub async fn welfare_radar() -> Result<RadarResult, AppError> {
 
     if appended > 0 {
         eprintln!(
-            "[welfare] 雷达追加 {appended} 张新卡（历史 {prev_len} → {}）",
+            "[welfare] 雷达追加 {appended} 条新活动（历史 {prev_len} → {}）",
             merged_items.len()
         );
     }
@@ -1695,7 +1570,10 @@ mod tests {
 
     #[test]
     fn title_extracted_and_trimmed() {
-        assert_eq!(extract_title("<html><title>\n 硅基流动 - 免费额度 \n</title>"), "硅基流动 - 免费额度");
+        assert_eq!(
+            extract_title("<html><title>\n 硅基流动 - 免费额度 \n</title>"),
+            "硅基流动 - 免费额度"
+        );
         assert_eq!(extract_title("<html><body>no title</body>"), "");
     }
 
@@ -1741,7 +1619,10 @@ mod tests {
 
     #[test]
     fn deadline_normalized() {
-        assert_eq!(extract_deadline("活动时间：2026年12月31日 23:59"), Some("2026-12-31".into()));
+        assert_eq!(
+            extract_deadline("活动时间：2026年12月31日 23:59"),
+            Some("2026-12-31".into())
+        );
         assert_eq!(extract_deadline("截止 2026/1/5"), Some("2026-01-05".into()));
         assert_eq!(extract_deadline("截止日期见公告"), None);
         // 越界月份不接受
@@ -1785,7 +1666,11 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), list.len(), "活动 id 必须唯一");
         for c in &list {
-            assert!(c.claim_url.starts_with("https://"), "{} 链接必须 https", c.id);
+            assert!(
+                c.claim_url.starts_with("https://"),
+                "{} 链接必须 https",
+                c.id
+            );
             assert!(!c.guide.is_empty(), "{} 缺代领指引", c.id);
         }
     }
@@ -1896,7 +1781,10 @@ mod tests {
         assert!(sf.tags.iter().any(|t| t == "雷达核实"));
         // 其余平台不受影响
         let ds = merged.iter().find(|c| c.id == "deepseek").unwrap();
-        assert_eq!(ds.quota, builtin.iter().find(|c| c.id == "deepseek").unwrap().quota);
+        assert_eq!(
+            ds.quota,
+            builtin.iter().find(|c| c.id == "deepseek").unwrap().quota
+        );
     }
 
     #[test]
@@ -1913,7 +1801,7 @@ mod tests {
             source_url: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing".into(),
         };
         let merged = apply_radar_to_campaigns(builtin, &[item]);
-        // 不追加新卡（雷达条目回匹配了内置 deepseek）
+        // 不追加新活动（雷达条目回匹配了内置 deepseek）
         assert_eq!(merged.len(), before);
         let ds = merged.iter().find(|c| c.id == "deepseek").unwrap();
         assert!(ds.quota.contains("赠送余额"));
@@ -1941,7 +1829,7 @@ mod tests {
 
     #[test]
     fn radar_appends_multiple_cards_for_same_platform() {
-        // 「无限扩列」：同一平台出了第二期活动（链接不同）→ 必须再追加一张新卡，
+        // 「无限扩列」：同一平台出了第二期活动（链接不同）→ 必须再追加一张新活动，
         // 不能被「已有 radar- 卡」或「同平台」一刀切挡掉。
         let builtin = builtin_campaigns();
         let before = builtin.len();
@@ -1957,7 +1845,10 @@ mod tests {
             builtin,
             &[
                 mk("https://open.bigmodel.cn/activity/a", "GLM-Flash 长期免费"),
-                mk("https://open.bigmodel.cn/activity/b", "新用户送 200 万 Token"),
+                mk(
+                    "https://open.bigmodel.cn/activity/b",
+                    "新用户送 200 万 Token",
+                ),
             ],
         );
         assert_eq!(merged.len(), before + 2);
@@ -1992,7 +1883,6 @@ mod tests {
         assert!(regex_quota("本页暂无免费额度信息", "x").is_empty());
         assert!(regex_quota("该产品不含免费 Token 赠送", "x").is_empty());
     }
-
 
     #[test]
     fn tier2_deepseek_hits_gift_balance() {
@@ -2051,7 +1941,10 @@ mod tests {
     async fn radar_live_scan_all() {
         use crate::gateway::{gateway_token, start_server_with_limits};
         let port = 18901u16;
-        if start_server_with_limits(port, port, Some((50, 200_000))).await.is_err() {
+        if start_server_with_limits(port, port, Some((50, 200_000)))
+            .await
+            .is_err()
+        {
             eprintln!("端口 {port} 被占用，跳过雷达端到端");
             return;
         }

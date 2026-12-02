@@ -19,8 +19,8 @@ use serde::Serialize;
 use windows_sys::Win32::Foundation::{BOOL, HWND, RECT};
 #[cfg(windows)]
 use windows_sys::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    DIB_RGB_COLORS, GetDIBits, GetWindowDC, HBITMAP, HDC, ReleaseDC, SelectObject,
+    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Storage::Xps::PrintWindow;
@@ -340,7 +340,11 @@ mod tests {
         assert!(p.found);
         assert!(!p.pure_white);
         assert!(!p.pure_black);
-        assert!(!p.is_blank, "stddev={} unique={}", p.stddev, p.unique_colors);
+        assert!(
+            !p.is_blank,
+            "stddev={} unique={}",
+            p.stddev, p.unique_colors
+        );
     }
 
     #[test]
@@ -348,7 +352,11 @@ mod tests {
         // 只有两种颜色 → unique_colors ≤ 2 → 视为空白
         let mut v = Vec::new();
         for i in 0..(100 * 100) {
-            let c = if i % 2 == 0 { [255, 255, 255] } else { [0, 0, 0] };
+            let c = if i % 2 == 0 {
+                [255, 255, 255]
+            } else {
+                [0, 0, 0]
+            };
             v.extend_from_slice(&[c[2], c[1], c[0], 255]);
         }
         let p = analyze_pixels(&v, 100, 100);

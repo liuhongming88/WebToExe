@@ -4,7 +4,8 @@
 //! `assets/www/index.html` 替换为 AI 生成的页面，产出 dist/app.apk。
 //! 壳模板随安装包内嵌（`resources/apk-template.apk`，12.5 KB），首次使用时释放到
 //! %APPDATA%/WebToExeLhm/toolchains/android/apk-template.apk，用户侧不需要 Android SDK。
-//! 改写 zip 会破坏模板原签名，因此打包后用内置调试密钥做 v1（JAR）重签（见 apk_sign）。
+//! 改写 zip 会破坏模板原签名，因此打包后用内置调试密钥重签：有 SDK/Java 时
+//! 通过 apksigner 完成并验证 v1+v2，无 SDK 时保留 v1（JAR）回退（见 apk_sign）。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -64,11 +65,13 @@ pub fn ensure_template() -> Result<PathBuf, AppError> {
         return Ok(path);
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| AppError::new("COMPILE_FAILED", "创建安卓工具链目录失败").with_detail(e.to_string()))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            AppError::new("COMPILE_FAILED", "创建安卓工具链目录失败").with_detail(e.to_string())
+        })?;
     }
-    std::fs::write(&path, TEMPLATE_BYTES)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "释放内置安卓壳模板失败").with_detail(e.to_string()))?;
+    std::fs::write(&path, TEMPLATE_BYTES).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "释放内置安卓壳模板失败").with_detail(e.to_string())
+    })?;
     Ok(path)
 }
 
@@ -126,10 +129,15 @@ impl ApkBuilder {
             return Err(AppError::new("BUILD_CANCELED", "构建已取消"));
         }
 
-        stage(app, build_id, "compiling", "替换壳内 index.html（zip 骨架打包）");
-        let html = tokio::fs::read(&index_html)
-            .await
-            .map_err(|e| AppError::new("COMPILE_FAILED", "读取 src/index.html 失败").with_detail(e.to_string()))?;
+        stage(
+            app,
+            build_id,
+            "compiling",
+            "替换壳内 index.html（zip 骨架打包）",
+        );
+        let html = tokio::fs::read(&index_html).await.map_err(|e| {
+            AppError::new("COMPILE_FAILED", "读取 src/index.html 失败").with_detail(e.to_string())
+        })?;
         if html.is_empty() {
             return Err(AppError::new("COMPILE_FAILED", "src/index.html 内容为空"));
         }
@@ -140,26 +148,57 @@ impl ApkBuilder {
         // zip 替换是 CPU/IO 密集小段操作，丢进 blocking 线程池，不占用 async 运行时
         let template_c = template.clone();
         let out_apk_c = out_apk.clone();
-        let entry_count = tokio::task::spawn_blocking(move || replace_index_html(&template_c, &out_apk_c, &html))
-            .await
-            .map_err(|e| AppError::new("COMPILE_FAILED", "打包线程异常").with_detail(e.to_string()))??;
+        let entry_count =
+            tokio::task::spawn_blocking(move || replace_index_html(&template_c, &out_apk_c, &html))
+                .await
+                .map_err(|e| {
+                    AppError::new("COMPILE_FAILED", "打包线程异常").with_detail(e.to_string())
+                })??;
 
         log_line(
             app,
             build_id,
             "stdout",
-            format!("APK 骨架打包完成：{}（替换 {} 个壳内条目中的页面）", out_apk.display(), entry_count),
+            format!(
+                "APK 骨架打包完成：{}（替换 {} 个壳内条目中的页面）",
+                out_apk.display(),
+                entry_count
+            ),
         );
 
-        // 改写 zip 会破坏模板原有签名，必须用内置调试密钥重新签名，否则手机装不上
-        stage(app, build_id, "signing", "重新签名 APK（v1 / JAR 签名）");
+        // 改写 zip 会破坏模板原有签名，必须用内置调试密钥重新签名，否则手机装不上。
+        stage(
+            app,
+            build_id,
+            "signing",
+            "调试签名 APK（优先 v1+v2，无 SDK 时回退 v1）",
+        );
         let out_apk_s = out_apk.clone();
-        tokio::task::spawn_blocking(move || crate::builder::apk_sign::sign_apk(&out_apk_s))
-            .await
-            .map_err(|e| AppError::new("COMPILE_FAILED", "签名线程异常").with_detail(e.to_string()))??;
-        log_line(app, build_id, "stdout", "APK 签名完成：可直接安装到安卓手机");
+        let scheme =
+            tokio::task::spawn_blocking(move || crate::builder::apk_sign::sign_apk(&out_apk_s))
+                .await
+                .map_err(|e| {
+                    AppError::new("COMPILE_FAILED", "签名线程异常").with_detail(e.to_string())
+                })??;
+        log_line(
+            app,
+            build_id,
+            "stdout",
+            format!("APK 调试签名完成（{scheme}）：可用于安卓侧载测试"),
+        );
+        log_line(
+            app,
+            build_id,
+            "stderr",
+            "分发边界：内置调试证书与 targetSdk 29 仅用于测试；正式上架需使用自己的正式证书并升级 targetSdk",
+        );
 
-        stage(app, build_id, "done", "APK 已生成（已签名，可安装）");
+        stage(
+            app,
+            build_id,
+            "done",
+            "APK 已生成（调试签名，仅限侧载测试）",
+        );
 
         Ok(BuildDone {
             build_id: build_id.to_string(),
@@ -179,20 +218,23 @@ impl ApkBuilder {
 /// 复制模板 APK 的全部条目，仅把 assets/www/index.html 换成生成的页面。
 /// 返回复制的壳内条目数（用于日志）。
 fn replace_index_html(template: &Path, out_apk: &Path, html: &[u8]) -> Result<usize, AppError> {
-    let src = std::fs::File::open(template)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "打开壳模板失败").with_detail(e.to_string()))?;
-    let mut zin = zip::ZipArchive::new(src)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "壳模板不是有效的 zip/APK 文件").with_detail(e.to_string()))?;
-    let dst = std::fs::File::create(out_apk)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "创建 app.apk 失败").with_detail(e.to_string()))?;
+    let src = std::fs::File::open(template).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "打开壳模板失败").with_detail(e.to_string())
+    })?;
+    let mut zin = zip::ZipArchive::new(src).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "壳模板不是有效的 zip/APK 文件").with_detail(e.to_string())
+    })?;
+    let dst = std::fs::File::create(out_apk).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "创建 app.apk 失败").with_detail(e.to_string())
+    })?;
     let mut zout = zip::ZipWriter::new(dst);
 
     let mut count = 0usize;
     let mut replaced = false;
     for i in 0..zin.len() {
-        let mut entry = zin
-            .by_index(i)
-            .map_err(|e| AppError::new("COMPILE_FAILED", "读取壳模板条目失败").with_detail(e.to_string()))?;
+        let mut entry = zin.by_index(i).map_err(|e| {
+            AppError::new("COMPILE_FAILED", "读取壳模板条目失败").with_detail(e.to_string())
+        })?;
         let name = entry.name().to_string();
         if name == ASSET_INDEX {
             replaced = true;
@@ -200,17 +242,20 @@ fn replace_index_html(template: &Path, out_apk: &Path, html: &[u8]) -> Result<us
         }
         // 原样复制（保持压缩方式与元数据），避免重压缩破坏签名对齐之外的结构
         if entry.is_dir() {
-            zout.add_directory(
-                name,
-                zip::write::SimpleFileOptions::default(),
-            )
-            .map_err(|e| AppError::new("COMPILE_FAILED", "写入 APK 目录条目失败").with_detail(e.to_string()))?;
+            zout.add_directory(name, zip::write::SimpleFileOptions::default())
+                .map_err(|e| {
+                    AppError::new("COMPILE_FAILED", "写入 APK 目录条目失败")
+                        .with_detail(e.to_string())
+                })?;
         } else {
-            let opts = zip::write::SimpleFileOptions::default().compression_method(entry.compression());
-            zout.start_file(name, opts)
-                .map_err(|e| AppError::new("COMPILE_FAILED", "写入 APK 条目失败").with_detail(e.to_string()))?;
-            std::io::copy(&mut entry, &mut zout)
-                .map_err(|e| AppError::new("COMPILE_FAILED", "复制 APK 条目失败").with_detail(e.to_string()))?;
+            let opts =
+                zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+            zout.start_file(name, opts).map_err(|e| {
+                AppError::new("COMPILE_FAILED", "写入 APK 条目失败").with_detail(e.to_string())
+            })?;
+            std::io::copy(&mut entry, &mut zout).map_err(|e| {
+                AppError::new("COMPILE_FAILED", "复制 APK 条目失败").with_detail(e.to_string())
+            })?;
         }
         count += 1;
     }
@@ -218,25 +263,35 @@ fn replace_index_html(template: &Path, out_apk: &Path, html: &[u8]) -> Result<us
     if !replaced {
         return Err(AppError::new(
             "COMPILE_FAILED",
-            format!("壳模板中未找到 {}：请确认这是平台约定的 WebView 壳", ASSET_INDEX),
+            format!(
+                "壳模板中未找到 {}：请确认这是平台约定的 WebView 壳",
+                ASSET_INDEX
+            ),
         ));
     }
 
     zout.start_file(
         ASSET_INDEX,
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated),
     )
-    .map_err(|e| AppError::new("COMPILE_FAILED", "写入新 index.html 失败").with_detail(e.to_string()))?;
-    zout.write_all(html)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "写入新 index.html 失败").with_detail(e.to_string()))?;
-    zout.finish()
-        .map_err(|e| AppError::new("COMPILE_FAILED", "完成 APK 写入失败").with_detail(e.to_string()))?;
+    .map_err(|e| {
+        AppError::new("COMPILE_FAILED", "写入新 index.html 失败").with_detail(e.to_string())
+    })?;
+    zout.write_all(html).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "写入新 index.html 失败").with_detail(e.to_string())
+    })?;
+    zout.finish().map_err(|e| {
+        AppError::new("COMPILE_FAILED", "完成 APK 写入失败").with_detail(e.to_string())
+    })?;
 
     // 读回校验：确保新页面确实进包
-    let check = std::fs::File::open(out_apk)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "回读 app.apk 失败").with_detail(e.to_string()))?;
-    let mut zcheck = zip::ZipArchive::new(check)
-        .map_err(|e| AppError::new("COMPILE_FAILED", "回读 app.apk 失败").with_detail(e.to_string()))?;
+    let check = std::fs::File::open(out_apk).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "回读 app.apk 失败").with_detail(e.to_string())
+    })?;
+    let mut zcheck = zip::ZipArchive::new(check).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "回读 app.apk 失败").with_detail(e.to_string())
+    })?;
     let mut f = zcheck
         .by_name(ASSET_INDEX)
         .map_err(|_| AppError::new("COMPILE_FAILED", "打包校验失败：app.apk 内缺少 index.html"))?;
@@ -244,7 +299,10 @@ fn replace_index_html(template: &Path, out_apk: &Path, html: &[u8]) -> Result<us
     f.read_to_end(&mut buf)
         .map_err(|e| AppError::new("COMPILE_FAILED", "打包校验失败").with_detail(e.to_string()))?;
     if buf != html {
-        return Err(AppError::new("COMPILE_FAILED", "打包校验失败：index.html 内容不一致"));
+        return Err(AppError::new(
+            "COMPILE_FAILED",
+            "打包校验失败：index.html 内容不一致",
+        ));
     }
     Ok(count)
 }
@@ -259,9 +317,11 @@ mod tests {
         let f = std::fs::File::create(&tpl).expect("create template");
         let mut zw = zip::ZipWriter::new(f);
         let opts = zip::write::SimpleFileOptions::default();
-        zw.start_file("assets/www/index.html", opts).expect("start index");
+        zw.start_file("assets/www/index.html", opts)
+            .expect("start index");
         zw.write_all(b"<html>old</html>").expect("write index");
-        zw.start_file("AndroidManifest.xml", opts).expect("start manifest");
+        zw.start_file("AndroidManifest.xml", opts)
+            .expect("start manifest");
         zw.write_all(b"manifest-bytes").expect("write manifest");
         zw.finish().expect("finish template");
         tpl
@@ -304,14 +364,21 @@ mod tests {
         let tpl = dir.join("bad.apk");
         let f = std::fs::File::create(&tpl).expect("create bad");
         let mut zw = zip::ZipWriter::new(f);
-        zw.start_file("AndroidManifest.xml", zip::write::SimpleFileOptions::default())
-            .expect("start");
+        zw.start_file(
+            "AndroidManifest.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .expect("start");
         zw.write_all(b"x").expect("write");
         zw.finish().expect("finish");
 
         let out = dir.join("out.apk");
         let err = replace_index_html(&tpl, &out, b"<html/>").expect_err("must fail");
-        assert!(err.message.contains("assets/www/index.html"), "{}", err.message);
+        assert!(
+            err.message.contains("assets/www/index.html"),
+            "{}",
+            err.message
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -333,7 +400,11 @@ mod tests {
 
         let f = std::fs::File::open(&out).expect("open signed");
         let mut z = zip::ZipArchive::new(f).expect("zip signed");
-        for name in ["META-INF/MANIFEST.MF", "META-INF/CERT.SF", "META-INF/CERT.RSA"] {
+        for name in [
+            "META-INF/MANIFEST.MF",
+            "META-INF/CERT.SF",
+            "META-INF/CERT.RSA",
+        ] {
             assert!(z.by_name(name).is_ok(), "缺少签名条目 {}", name);
         }
         // 产物保留在临时目录，方便外部用 apksigner verify 复核

@@ -76,7 +76,13 @@ async fn ensure_image(image_path: Option<&str>) -> Result<String, String> {
 }
 
 fn guess_mime(p: &Path) -> &'static str {
-    match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+    match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
@@ -113,10 +119,21 @@ pub(crate) async fn ocr_text(data: &[u8]) -> Result<String, String> {
         )
     };
     let stream = InMemoryRandomAccessStream::new().map_err(|e| format!("创建内存流失败：{e}"))?;
-    let writer = DataWriter::CreateDataWriter(&stream).map_err(|e| format!("创建写入器失败：{e}"))?;
-    writer.WriteBytes(data).map_err(|e| format!("写入截图失败：{e}"))?;
-    writer.StoreAsync().map_err(|e| format!("提交截图失败：{e}"))?.await.map_err(|e| format!("提交截图失败：{e}"))?;
-    writer.FlushAsync().map_err(|e| format!("刷新截图流失败：{e}"))?.await.map_err(|e| format!("刷新截图流失败：{e}"))?;
+    let writer =
+        DataWriter::CreateDataWriter(&stream).map_err(|e| format!("创建写入器失败：{e}"))?;
+    writer
+        .WriteBytes(data)
+        .map_err(|e| format!("写入截图失败：{e}"))?;
+    writer
+        .StoreAsync()
+        .map_err(|e| format!("提交截图失败：{e}"))?
+        .await
+        .map_err(|e| format!("提交截图失败：{e}"))?;
+    writer
+        .FlushAsync()
+        .map_err(|e| format!("刷新截图流失败：{e}"))?
+        .await
+        .map_err(|e| format!("刷新截图流失败：{e}"))?;
     stream.Seek(0).map_err(|e| format!("重置截图流失败：{e}"))?;
 
     let decoder = BitmapDecoder::CreateAsync(&stream)
@@ -135,7 +152,9 @@ pub(crate) async fn ocr_text(data: &[u8]) -> Result<String, String> {
         .map_err(|e| format!("OCR 识别失败：{e}"))?
         .await
         .map_err(|e| format!("OCR 识别失败：{e}"))?;
-    let text = result.Text().map_err(|e| format!("读取 OCR 结果失败：{e}"))?;
+    let text = result
+        .Text()
+        .map_err(|e| format!("读取 OCR 结果失败：{e}"))?;
     Ok(text.to_string())
 }
 
@@ -158,7 +177,12 @@ async fn ocr_look(image_path: String, data: &[u8], reason: &str) -> DesktopLook 
             if texts.is_empty() {
                 return fallback(image_path, &format!("{reason}；系统 OCR 未识别到文字"));
             }
-            let summary = texts.iter().take(3).cloned().collect::<Vec<_>>().join(" / ");
+            let summary = texts
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" / ");
             DesktopLook {
                 ok: true,
                 image_path,
@@ -185,7 +209,12 @@ pub fn parse_look_json(content: &str) -> Option<(String, Vec<String>, Vec<LookCo
         return None;
     }
     let v: Value = serde_json::from_str(&text[start..=end]).ok()?;
-    let summary = v.get("summary").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let summary = v
+        .get("summary")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let texts = v
         .get("texts")
         .and_then(|x| x.as_array())
@@ -297,7 +326,11 @@ pub async fn desktop_look(
     let prompt = format!("{LOOK_PROMPT}\n\n用户问题：{user_question}");
 
     let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
-    let model = if cfg.model.trim().is_empty() { "auto".to_string() } else { cfg.model.clone() };
+    let model = if cfg.model.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        cfg.model.clone()
+    };
     let body = serde_json::json!({
         "model": model,
         "messages": [
@@ -313,8 +346,9 @@ pub async fn desktop_look(
     });
 
     let local = base.contains("127.0.0.1") || base.contains("localhost");
-    let mut builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(cfg.timeout_ms.clamp(10_000, 120_000)));
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_millis(
+        cfg.timeout_ms.clamp(10_000, 120_000),
+    ));
     if local {
         builder = builder.no_proxy();
     }
@@ -322,7 +356,9 @@ pub async fn desktop_look(
         Ok(c) => c,
         Err(e) => return Ok(fallback(path, &format!("HTTP 客户端初始化失败：{e}"))),
     };
-    let mut req = client.post(&endpoint).header("Content-Type", "application/json");
+    let mut req = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json");
     if !cfg.api_key.trim().is_empty() {
         req = req.header("Authorization", format!("Bearer {}", cfg.api_key.trim()));
     }
@@ -338,12 +374,19 @@ pub async fn desktop_look(
         Ok(t) => t,
         Err(e) => return Ok(fallback(path, &format!("读取模型响应失败：{e}"))),
     };
-    diag(&format!("POST {endpoint} -> HTTP {} ({} B)", status.as_u16(), raw.len()));
+    diag(&format!(
+        "POST {endpoint} -> HTTP {} ({} B)",
+        status.as_u16(),
+        raw.len()
+    ));
     if !status.is_success() {
         return Ok(ocr_look(
             path,
             &data,
-            &format!("模型返回 HTTP {}（当前模型可能不支持识图 vision）", status.as_u16()),
+            &format!(
+                "模型返回 HTTP {}（当前模型可能不支持识图 vision）",
+                status.as_u16()
+            ),
         )
         .await);
     }

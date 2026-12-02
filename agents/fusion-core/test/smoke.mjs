@@ -235,6 +235,62 @@ await test('子代理：spawn 跑完并返回结果', async () => {
   assert.ok(k.agents.list().length >= 3, '内置类型不应少于 3 种');
 });
 
+await test('子代理：只读批量任务有界并行、失败隔离且按输入顺序返回', async () => {
+  const k = await makeKernel();
+  const pending = new Map();
+  const started = [];
+  let active = 0;
+  let maxActive = 0;
+  k.agents.setSpawner((spec, task) => new Promise((resolve, reject) => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    started.push(task);
+    pending.set(task, {
+      resolve: (value) => { active--; resolve(value); },
+      reject: (error) => { active--; reject(error); },
+    });
+  }));
+
+  const batch = k.agents.spawnMany([
+    { name: 'explorer', task: '第一项' },
+    { name: 'reviewer', task: '第二项' },
+    { name: 'explorer', task: '第三项' },
+  ], { concurrency: 2 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['第一项', '第二项'], '并发上限为 2 时不应启动第三项');
+
+  // 第二项先失败：只隔离这一项，并立刻给第三项让出并发槽。
+  pending.get('第二项').reject(new Error('第二项失败'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['第一项', '第二项', '第三项'], '兄弟任务失败后仍应继续调度');
+  pending.get('第三项').resolve({ text: '第三项结果' });
+  pending.get('第一项').resolve({ text: '第一项结果' });
+
+  const results = await batch;
+  assert.equal(maxActive, 2, `实际峰值并发 ${maxActive}，超过上限 2`);
+  assert.equal(results.length, 3);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].result.text, '第一项结果', '结果必须保持输入顺序而非完成顺序');
+  assert.equal(results[1].ok, false);
+  assert.match(results[1].error, /第二项失败/);
+  assert.equal(results[2].ok, true);
+  assert.equal(results[2].result.text, '第三项结果');
+});
+
+await test('子代理：批量入口在任何任务启动前拒绝写代理', async () => {
+  const k = await makeKernel();
+  let spawnerCalls = 0;
+  k.agents.setSpawner(async () => { spawnerCalls++; return { text: '不应执行' }; });
+  await assert.rejects(
+    () => k.agents.spawnMany([
+      { name: 'explorer', task: '只读任务' },
+      { name: 'writer', task: '并发改文件' },
+    ]),
+    /只读|写/,
+  );
+  assert.equal(spawnerCalls, 0, '发现写代理时不得先启动前面的只读任务');
+});
+
 // 11. 状态与持久 KV
 await test('记忆：StateStore + DiskStore 落盘可回读', async () => {
   const st = new StateStore();
@@ -273,7 +329,7 @@ await test('事件轨迹：回合事件齐全', async () => {
 await test('services()：契约方法齐全', async () => {
   const k = await makeKernel();
   const svc = k.services();
-  for (const name of ['session.start', 'turn.run', 'prompt.compose', 'model.complete', 'model.classify', 'tool.check', 'tool.call', 'tool.list', 'agent.spawn', 'agent.list', 'state.set']) {
+  for (const name of ['session.start', 'turn.run', 'prompt.compose', 'model.complete', 'model.classify', 'tool.check', 'tool.call', 'tool.list', 'agent.spawn', 'agent.spawnMany', 'agent.list', 'state.set']) {
     assert.equal(typeof svc[name], 'function', `缺服务: ${name}`);
   }
   const s = await svc['session.start']({ meta: { platform: 'svc-test' } });

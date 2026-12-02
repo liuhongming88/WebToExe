@@ -9,5 +9,6 @@
   "runtime": "node",
   "enabled": true,
   "methods": ["get_system_prompt", "openTool"],
+  "permissions": { "network": true, "spawn": true },
   "hostMinVersion": "6.3.0"
 }

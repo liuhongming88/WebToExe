@@ -92,9 +92,7 @@ const PATTERNS: Array<{ key: string; label: string; re: RegExp }> = [
   },
 ];
 
-/** 官方作者白名单（插件清单 author 命中即视为官方签名过） */
-const OFFICIAL_AUTHORS = ["webtoexe", "web-to-exe", "web_to_exe", "official", "官方", "wte"];
-/** 主程序内置插件：天然可信，不做来源校验 */
+/** 主程序内置插件：仅兼容没有安装回执的旧数据；新数据必须看 signatureStatus。 */
 const BUILTIN_PLUGIN_IDS = new Set([
   "provider-web-rpa",
   "dsh-free",
@@ -161,30 +159,28 @@ export const useSecurityStore = defineStore("security", {
       return hits;
     },
     /**
-     * 插件风险判定（前端启发式）：不依赖后端新字段，先按「作者白名单 + 运行时能力」给结论。
-     * ok = 官方/内置；warn = 无作者信息（未签名）；danger = 非官方来源。
+     * 来源只认宿主写入的验签回执。manifest.author 是插件可随意伪造的展示文本，
+     * 永不参与可信判定；旧版内置插件仅在回执字段不存在时按已知 ID 兼容。
      */
     pluginRisk(p: PluginInfo): RiskVerdict {
       if (!p) return { level: "ok", reasons: [] };
-      if (BUILTIN_PLUGIN_IDS.has(p.id)) return { level: "ok", reasons: [] };
-      const author = (p.author ?? "").trim();
-      const lower = author.toLowerCase();
-      const official = OFFICIAL_AUTHORS.some((a) => lower.includes(a));
+      const status = p.signatureStatus;
+      if (status === "builtin" || (!status && BUILTIN_PLUGIN_IDS.has(p.id))) {
+        return { level: "ok", reasons: [] };
+      }
       const canRunExe = p.methods?.includes("runExe") || p.runtime === "exe";
       const exeNote = canRunExe ? "含 runExe：可拉起本机进程，具备系统级权限" : "";
-      if (!author) {
+      if (status === "verified") return { level: "ok", reasons: [] };
+      if (status === "local") {
         return {
           level: "warn",
-          reasons: ["未签名：插件清单没有作者信息，来源无法核验", exeNote].filter(Boolean),
+          reasons: ["本地生成/导入：未经发布签名，能力范围以权限声明为准", exeNote].filter(Boolean),
         };
       }
-      if (!official) {
-        return {
-          level: "danger",
-          reasons: [`非官方来源：作者「${author}」不在官方白名单`, exeNote].filter(Boolean),
-        };
-      }
-      return { level: "ok", reasons: [] };
+      return {
+        level: "danger",
+        reasons: ["未签名：来源无法核验；作者字段只是展示文本，不能证明官方身份", exeNote].filter(Boolean),
+      };
     },
   },
 });

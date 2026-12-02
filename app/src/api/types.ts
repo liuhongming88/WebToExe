@@ -266,7 +266,7 @@ export interface FetchUrlResult {
 // 🎁 Token 福利聚合（V8.0 用户增长）—— 后端 commands/welfare.rs 为唯一数据源
 // ---------------------------------------------------------------------------
 
-/** 一条福利活动（前端一张卡牌） */
+/** 一条福利活动。 */
 export interface WelfareCampaignDto {
   id: string;
   platform: string;
@@ -298,12 +298,9 @@ export interface WelfareProbeDto {
   error?: string | null;
 }
 
-/** welfare_load 返回：活动列表 + 领取状态 + 落盘路径 */
+/** welfare_load 返回：活动列表 + 扫描时间 + 落盘路径 */
 export interface WelfareLoadDto {
   campaigns: WelfareCampaignDto[];
-  claimed: Record<string, string>;
-  streak: number;
-  lastClaimDate: string;
   lastSync: number;
   /** 上次 Token 雷达扫描时间（毫秒；0=从未） */
   lastRadar: number;
@@ -351,7 +348,7 @@ export interface RadarSourceResultDto {
   error?: string | null;
 }
 
-/** welfare_radar 返回：Token 雷达扫描（抓厂商官方页 → 本地 LLM 提取 JSON → 渲染卡牌） */
+/** welfare_radar 返回：抓厂商官方页 → 本地 LLM 提取 JSON → 更新活动列表。 */
 export interface WelfareRadarDto {
   ok: boolean;
   rateLimited: boolean;
@@ -551,6 +548,26 @@ export interface SourceBundle {
   files: SourceFileInfo[];
   totalBytes: number;
   /** 源码总量超过 512 KB，已按文件顺序截断 */
+  truncated: boolean;
+}
+
+/** 本地语义代码索引的最佳命中块（每个文件保留得分最高的一块） */
+export interface CodeIndexHit {
+  path: string;
+  line: number;
+  endLine: number;
+  score: number;
+  excerpt: string;
+  symbols: string[];
+}
+
+export interface CodeIndexSearch {
+  files: string[];
+  hits: CodeIndexHit[];
+  indexedFiles: number;
+  indexedChunks: number;
+  reusedFiles: number;
+  cacheHit: boolean;
   truncated: boolean;
 }
 
@@ -1327,9 +1344,19 @@ export type PluginStatus =
   | "disabled";
 
 /** 入口运行时（契约 §2.1） */
-export type PluginRuntime = "node" | "deno" | "bun" | "exe" | "none";
+export type PluginRuntime = "node" | "deno" | "bun" | "exe" | "none" | "builtin";
+export type PluginSignatureStatus = "builtin" | "verified" | "local" | "unsigned";
 
-/** 插件清单项（契约 §3.3 + manifest.author 供 UI 展示） */
+export interface PluginPermissions {
+  network?: boolean;
+  data?: { read?: boolean; write?: boolean };
+  fs?: { read?: boolean; write?: boolean };
+  spawn?: boolean;
+  events?: string[];
+  listen?: { host?: string; port?: number | [number, number] };
+}
+
+/** 插件清单项（契约 §3.3 + manifest.author 仅供展示，不代表签名） */
 export interface PluginInfo {
   id: string;
   name: string;
@@ -1342,8 +1369,12 @@ export interface PluginInfo {
   /** 毫秒时间戳 */
   installedAt: number;
   description: string;
-  /** 插件作者（来自 manifest.author，UI 展示用） */
+  /** 插件作者（来自 manifest.author，仅 UI 展示，不是信任凭据） */
   author: string;
+  /** 宿主安装回执中的验签状态；旧前端数据可能缺省 */
+  signatureStatus?: PluginSignatureStatus;
+  /** 实际接入运行时门的能力声明 */
+  permissions?: PluginPermissions;
   /** V6.5 GUI 插件：交互类型 "cli"（默认，命令行/stdout）| "gui"（图形界面，无 stdout） */
   interactionType?: string;
   /** V6.5 GUI 插件：启动参数模板（如 `--input {input} --output {output}`），主脑用 vars 替换 */
@@ -1542,12 +1573,6 @@ export interface QuotaInventoryDto {
   nowTs: number;
   device: QuotaWindowDto | null;
   providers: QuotaWindowDto[];
-  welfare: {
-    claimedCount: number;
-    quotas: string[];
-    streak: number;
-    note: string;
-  };
 }
 
 /** 一键测试连接结果（后端 `gateway_probe_provider`，用户显式点击，允许私有渠道） */

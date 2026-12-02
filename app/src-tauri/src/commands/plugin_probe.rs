@@ -69,9 +69,9 @@ fn which_in_path(bin: &str) -> Option<PathBuf> {
 /// 运行时是否可用：Some(true/false)；None 表示该 runtime 不需要外部可执行文件。
 fn runtime_available(runtime: &str) -> Option<bool> {
     match runtime {
-        "node" => Some(
-            crate::toolchain::preferred_node().is_some() || which_in_path("node").is_some(),
-        ),
+        "node" => {
+            Some(crate::toolchain::preferred_node().is_some() || which_in_path("node").is_some())
+        }
         "deno" => Some(which_in_path("deno").is_some()),
         "bun" => Some(which_in_path("bun").is_some()),
         "exe" => Some(true), // exe 的实际可执行性由 entry 检查覆盖
@@ -92,7 +92,11 @@ pub fn probe_plugin_dir(dir: &Path) -> PluginProbe {
             return PluginProbe {
                 id: fallback_id,
                 state: "needs_fix".to_string(),
-                checks: vec![check("manifest", false, format!("plugin.json 读取失败：{e}"))],
+                checks: vec![check(
+                    "manifest",
+                    false,
+                    format!("plugin.json 读取失败：{e}"),
+                )],
                 reason: "插件清单缺失，无法加载".to_string(),
             };
         }
@@ -103,7 +107,11 @@ pub fn probe_plugin_dir(dir: &Path) -> PluginProbe {
             return PluginProbe {
                 id: fallback_id,
                 state: "needs_fix".to_string(),
-                checks: vec![check("manifest", false, format!("plugin.json 解析失败：{e}"))],
+                checks: vec![check(
+                    "manifest",
+                    false,
+                    format!("plugin.json 解析失败：{e}"),
+                )],
                 reason: "插件清单解析失败，无法加载".to_string(),
             };
         }
@@ -112,15 +120,17 @@ pub fn probe_plugin_dir(dir: &Path) -> PluginProbe {
     let mut checks = vec![check("manifest", true, "plugin.json 可解析")];
     let runtime = info.runtime.trim().to_string();
     let entry = info.entry.trim().to_string();
-    let needs_entry = !runtime.is_empty()
-        && runtime != "builtin"
-        && runtime != "none"
-        && runtime != "api";
+    let needs_entry =
+        !runtime.is_empty() && runtime != "builtin" && runtime != "none" && runtime != "api";
 
     // ① 入口：需要可执行入口的运行时必须声明且真实存在。
     if needs_entry {
         if entry.is_empty() {
-            checks.push(check("entry", false, "runtime 需要入口文件，但 manifest 未声明 entry"));
+            checks.push(check(
+                "entry",
+                false,
+                "runtime 需要入口文件，但 manifest 未声明 entry",
+            ));
         } else if let Err(e) = crate::plugin_runtime::validate_entry_rel(&entry) {
             checks.push(check("entry", false, format!("entry 非法：{}", e.message)));
         } else {
@@ -166,7 +176,11 @@ pub fn probe_plugin_dir(dir: &Path) -> PluginProbe {
         checks.push(check(
             "methods",
             false,
-            format!("声明了 {} 个方法，但 runtime={} 不可执行", info.methods.len(), if runtime.is_empty() { "none" } else { &runtime }),
+            format!(
+                "声明了 {} 个方法，但 runtime={} 不可执行",
+                info.methods.len(),
+                if runtime.is_empty() { "none" } else { &runtime }
+            ),
         ));
     } else {
         checks.push(check(
@@ -203,9 +217,8 @@ pub fn probe_plugin_dir(dir: &Path) -> PluginProbe {
 #[tauri::command]
 pub fn probe_plugin(id: String) -> Result<PluginProbe, AppError> {
     let base = crate::commands::plugins::plugins_dir();
-    let dir = crate::commands::plugins::find_plugin_dir(&base, &id).ok_or_else(|| {
-        AppError::new("PLUGIN_NOT_FOUND", format!("未找到插件：{id}"))
-    })?;
+    let dir = crate::commands::plugins::find_plugin_dir(&base, &id)
+        .ok_or_else(|| AppError::new("PLUGIN_NOT_FOUND", format!("未找到插件：{id}")))?;
     Ok(probe_plugin_dir(&dir))
 }
 
@@ -223,7 +236,10 @@ pub fn probe_all_plugins() -> Result<Vec<PluginProbe>, AppError> {
         if !p.is_dir() {
             continue;
         }
-        let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
         if name.starts_with('.') || !p.join("plugin.json").is_file() {
             continue;
         }

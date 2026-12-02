@@ -77,7 +77,11 @@ pub async fn analyze_ui_style(image_path: Option<String>, url: Option<String>) -
         }
         return extract_from_url(u).await;
     }
-    if let Some(p) = image_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(p) = image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return extract_from_image(p).await;
     }
     err("请提供截图（imagePath）或网址（url）之一")
@@ -162,7 +166,10 @@ fn extract_from_html(html: &str, source_label: &str) -> (UiStyleTokens, String) 
     let vars = collect_css_vars(html);
     let get = |keys: &[&str]| -> Option<String> {
         for k in keys {
-            if let Some(v) = vars.get(*k).map(|s| s.trim().trim_end_matches(';').to_string()) {
+            if let Some(v) = vars
+                .get(*k)
+                .map(|s| s.trim().trim_end_matches(';').to_string())
+            {
                 if !v.is_empty() {
                     return Some(v);
                 }
@@ -172,17 +179,39 @@ fn extract_from_html(html: &str, source_label: &str) -> (UiStyleTokens, String) 
     };
 
     let primary = get(&[
-        "--primary-color", "--color-primary", "--accent", "--accent-color", "--primary",
-        "--brand", "--main-color", "--theme-color",
+        "--primary-color",
+        "--color-primary",
+        "--accent",
+        "--accent-color",
+        "--primary",
+        "--brand",
+        "--main-color",
+        "--theme-color",
     ]);
     let bg = get(&[
-        "--bg", "--background", "--bg-color", "--background-color", "--bg-main", "--surface",
-        "--panel", "--app-bg",
+        "--bg",
+        "--background",
+        "--bg-color",
+        "--background-color",
+        "--bg-main",
+        "--surface",
+        "--panel",
+        "--app-bg",
     ]);
     let text = get(&[
-        "--text", "--text-color", "--color-text", "--foreground", "--fg", "--font-color",
+        "--text",
+        "--text-color",
+        "--color-text",
+        "--foreground",
+        "--fg",
+        "--font-color",
     ]);
-    let radius = get(&["--border-radius", "--radius", "--corner-radius", "--rounded"]);
+    let radius = get(&[
+        "--border-radius",
+        "--radius",
+        "--corner-radius",
+        "--rounded",
+    ]);
     let font_family = get(&["--font-family", "--font", "--font-main"]);
     let font_size = get(&["--font-size", "--text-size", "--body-size"]);
     let spacing = get(&["--spacing", "--gap", "--space", "--padding"]);
@@ -215,7 +244,19 @@ fn extract_from_html(html: &str, source_label: &str) -> (UiStyleTokens, String) 
         font_size,
     );
 
-    let tokens_block = build_tokens_block(&primary, &bg, &text, &gradient, &radius, &font_family, &font_size, dark, &spacing, &layout_hint, source_label);
+    let tokens_block = build_tokens_block(
+        &primary,
+        &bg,
+        &text,
+        &gradient,
+        &radius,
+        &font_family,
+        &font_size,
+        dark,
+        &spacing,
+        &layout_hint,
+        source_label,
+    );
 
     let raw = format!(
         "URL: {source_label}\nvars: {:?}\nprimary={primary} bg={bg} text={text} gradient={gradient} radius={radius} font={font_family} size={font_size} dark={dark}",
@@ -264,13 +305,20 @@ fn regex_lite_var() -> impl Fn(&str) -> Vec<(String, String)> {
             if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
                 let start = i;
                 let mut j = i + 2;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_') {
+                while j < bytes.len()
+                    && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
+                {
                     j += 1;
                 }
                 let name = &s[start..j];
                 // 跳过空白到冒号
                 let mut k = j;
-                while k < bytes.len() && (bytes[k] == b' ' || bytes[k] == b'\t' || bytes[k] == b'\n' || bytes[k] == b'\r') {
+                while k < bytes.len()
+                    && (bytes[k] == b' '
+                        || bytes[k] == b'\t'
+                        || bytes[k] == b'\n'
+                        || bytes[k] == b'\r')
+                {
                     k += 1;
                 }
                 if k < bytes.len() && bytes[k] == b':' {
@@ -279,7 +327,12 @@ fn regex_lite_var() -> impl Fn(&str) -> Vec<(String, String)> {
                         k += 1;
                     }
                     let vstart = k;
-                    while k < bytes.len() && bytes[k] != b';' && bytes[k] != b'\n' && bytes[k] != b'\r' && bytes[k] != b'}' {
+                    while k < bytes.len()
+                        && bytes[k] != b';'
+                        && bytes[k] != b'\n'
+                        && bytes[k] != b'\r'
+                        && bytes[k] != b'}'
+                    {
                         k += 1;
                     }
                     let val = s[vstart..k].trim().to_string();
@@ -305,7 +358,10 @@ fn extract_style_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     while let Some(pos) = lower[i..].find("<style") {
         let start = i + pos;
-        let gt = html[start..].find('>').map(|p| start + p + 1).unwrap_or(start);
+        let gt = html[start..]
+            .find('>')
+            .map(|p| start + p + 1)
+            .unwrap_or(start);
         if let Some(end_rel) = html[gt..].find("</style") {
             let end = gt + end_rel;
             out.push_str(&html[gt..end]);
@@ -444,7 +500,10 @@ fn first_gradient(css: &str) -> Option<String> {
     let rest = &css[idx..];
     let paren = rest.find('(')?;
     let close = rest[paren..].find(')')?;
-    Some(format!("linear-gradient({}", &rest[paren + 1..paren + close]))
+    Some(format!(
+        "linear-gradient({}",
+        &rest[paren + 1..paren + close]
+    ))
 }
 
 fn first_gradient_inline(html: &str) -> Option<String> {
@@ -547,7 +606,11 @@ async fn extract_from_image(path: &str) -> UiStyleOutcome {
         return err("主脑未配置模型网关，无法识别截图；请先接入视觉模型，或改用「网址」方式");
     }
     let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
-    let model = if cfg.model.trim().is_empty() { "auto".to_string() } else { cfg.model.clone() };
+    let model = if cfg.model.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        cfg.model.clone()
+    };
 
     let body = serde_json::json!({
         "model": model,
@@ -565,7 +628,9 @@ async fn extract_from_image(path: &str) -> UiStyleOutcome {
 
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_millis(cfg.timeout_ms.clamp(10_000, 120_000)));
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_millis(
+        cfg.timeout_ms.clamp(10_000, 120_000),
+    ));
     if direct {
         builder = builder.no_proxy();
     }
@@ -591,9 +656,16 @@ async fn extract_from_image(path: &str) -> UiStyleOutcome {
         Ok(t) => t,
         Err(e) => return err(&format!("读取模型响应失败：{e}")),
     };
-    diag(&format!("vision POST {endpoint} -> HTTP {} ({} B)", status.as_u16(), raw.len()));
+    diag(&format!(
+        "vision POST {endpoint} -> HTTP {} ({} B)",
+        status.as_u16(),
+        raw.len()
+    ));
     if !status.is_success() {
-        return err(&format!("模型返回 HTTP {}：当前模型可能不支持识图（vision），请接入视觉模型或改用网址", status.as_u16()));
+        return err(&format!(
+            "模型返回 HTTP {}：当前模型可能不支持识图（vision），请接入视觉模型或改用网址",
+            status.as_u16()
+        ));
     }
 
     let content = extract_message_content(&raw);
@@ -607,7 +679,11 @@ async fn extract_from_image(path: &str) -> UiStyleOutcome {
 }
 
 fn guess_image_mime(p: &Path) -> &'static str {
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -634,9 +710,16 @@ fn is_direct_host(host: &str) -> bool {
         return true;
     }
     host.ends_with(".cn")
-        || ["bigmodel.cn", "deepseek.com", "siliconflow.cn", "zhipuai.cn", "moonshot.cn", "volcengine.com"]
-            .iter()
-            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+        || [
+            "bigmodel.cn",
+            "deepseek.com",
+            "siliconflow.cn",
+            "zhipuai.cn",
+            "moonshot.cn",
+            "volcengine.com",
+        ]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 /// 从 OpenAI 兼容响应提取 choices[0].message.content（兼容字符串或数组）。
@@ -668,19 +751,45 @@ fn parse_vision_json(content: &str) -> Option<(UiStyleTokens, String)> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    let primary = get("primaryColor").or_else(|| get("primary")).unwrap_or_else(|| UNKNOWN.to_string());
-    let bg = get("bgColor").or_else(|| get("background")).unwrap_or_else(|| "#16161E".to_string());
-    let text = get("textColor").or_else(|| get("text")).unwrap_or_else(|| "#E8E8E8".to_string());
+    let primary = get("primaryColor")
+        .or_else(|| get("primary"))
+        .unwrap_or_else(|| UNKNOWN.to_string());
+    let bg = get("bgColor")
+        .or_else(|| get("background"))
+        .unwrap_or_else(|| "#16161E".to_string());
+    let text = get("textColor")
+        .or_else(|| get("text"))
+        .unwrap_or_else(|| "#E8E8E8".to_string());
     let gradient = get("accentGradient").unwrap_or_default();
-    let radius = get("borderRadius").or_else(|| get("radius")).unwrap_or_else(|| DEFAULT_RADIUS.to_string());
+    let radius = get("borderRadius")
+        .or_else(|| get("radius"))
+        .unwrap_or_else(|| DEFAULT_RADIUS.to_string());
     let font = get("fontFamily").unwrap_or_else(|| DEFAULT_FONT.to_string());
     let size = get("fontSize").unwrap_or_else(|| DEFAULT_FONT_SIZE.to_string());
-    let dark = v.get("darkMode").and_then(|x| x.as_bool()).unwrap_or_else(|| is_dark_bg(&bg));
+    let dark = v
+        .get("darkMode")
+        .and_then(|x| x.as_bool())
+        .unwrap_or_else(|| is_dark_bg(&bg));
     let spacing = get("spacing").unwrap_or_else(|| DEFAULT_SPACING.to_string());
     let layout = get("layoutHint").unwrap_or_else(|| DEFAULT_LAYOUT.to_string());
 
-    let summary = format!("主色 {primary} · 背景 {bg} · {} · 圆角 {radius} · 字体 {font} {size}", if dark { "深色" } else { "浅色" });
-    let tokens_block = build_tokens_block(&primary, &bg, &text, &gradient, &radius, &font, &size, dark, &spacing, &layout, "截图（视觉模型）");
+    let summary = format!(
+        "主色 {primary} · 背景 {bg} · {} · 圆角 {radius} · 字体 {font} {size}",
+        if dark { "深色" } else { "浅色" }
+    );
+    let tokens_block = build_tokens_block(
+        &primary,
+        &bg,
+        &text,
+        &gradient,
+        &radius,
+        &font,
+        &size,
+        dark,
+        &spacing,
+        &layout,
+        "截图（视觉模型）",
+    );
     let pretty = serde_json::to_string_pretty(&v).unwrap_or_else(|_| content.to_string());
 
     Some((
@@ -739,7 +848,8 @@ mod tests {
 
     #[test]
     fn hex_fallback_when_no_vars() {
-        let html = r#"<style>.btn{background:#7C3AED;color:white}.card{border-radius:16px}</style>"#;
+        let html =
+            r#"<style>.btn{background:#7C3AED;color:white}.card{border-radius:16px}</style>"#;
         let (t, _) = extract_from_html(html, "test");
         assert_eq!(t.primary_color, "#7C3AED");
         assert!(!t.bg_color.is_empty());
@@ -768,7 +878,19 @@ mod tests {
 
     #[test]
     fn tokens_block_contains_constraints() {
-        let b = build_tokens_block("#F59E0B", "#111", "#EEE", "", "10px", "Segoe UI", "14px", true, "12px", "卡片网格", "http://x");
+        let b = build_tokens_block(
+            "#F59E0B",
+            "#111",
+            "#EEE",
+            "",
+            "10px",
+            "Segoe UI",
+            "14px",
+            true,
+            "12px",
+            "卡片网格",
+            "http://x",
+        );
         assert!(b.contains("#F59E0B"));
         assert!(b.contains("强制"));
         assert!(b.contains("禁止"));
