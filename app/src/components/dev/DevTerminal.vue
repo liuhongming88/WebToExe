@@ -523,8 +523,8 @@ function humanizeToolError(text: string): string {
     .replace(/漏传了?\s*[A-Za-z_][\w]*\s*参数\s*[（(]?\s*空参数\s*[）)]?/g, friendly);
 }
 
-const centerLines = computed(() =>
-  dev.lines
+const centerLines = computed(() => {
+  const rows = dev.lines
     .filter(
       (l) => CENTER_KINDS.has(l.kind) && !SYSTEM_LINE_PREFIX.test((l.text ?? "").trimStart()),
     )
@@ -532,8 +532,26 @@ const centerLines = computed(() =>
       l.kind === "stream" || l.kind === "reason"
         ? { ...l, text: humanizeToolError(l.text ?? "") }
         : l,
-    ),
-);
+    );
+  // 连续两条流式正文完全相同 → 只留第一条。通道重试/降级偶尔会整段重发，
+  // store 侧已在写兜底正文前 flush 去重，这里再兜一层渲染保险。
+  const out: typeof rows = [];
+  for (const row of rows) {
+    const prev = out[out.length - 1];
+    const cur = (row.text ?? "").trim();
+    if (
+      row.kind === "stream" &&
+      prev &&
+      prev.kind === "stream" &&
+      cur.length > 0 &&
+      cur === (prev.text ?? "").trim()
+    ) {
+      continue;
+    }
+    out.push(row);
+  }
+  return out;
+});
 const hiddenCount = computed(() => Math.max(0, centerLines.value.length - TAIL_LIMIT));
 const tailLines = computed(() =>
   hiddenCount.value > 0 ? centerLines.value.slice(hiddenCount.value) : centerLines.value,

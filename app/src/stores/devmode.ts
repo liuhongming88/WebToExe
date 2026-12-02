@@ -1018,6 +1018,15 @@ export const useDevmodeStore = defineStore("devmode", {
       const shown = code.length > total ? `${code.slice(0, total)}\n…（输出过长，终端只显示前 20000 字符）` : code;
       this.log("stream", shown);
     },
+    /**
+     * 兜底写正文前的防重复判定：SSE 增量先堆在 100ms 缓冲里，此刻 streamCount
+     * 可能还是 0，如果直接 streamCode，缓冲稍后落地就会再冒出一条一模一样的回复
+     * （用户看到「同一句话两遍」）。先强制把 pending 合并进 lines 再判断。
+     */
+    hasStreamedBody(): boolean {
+      flushStreamPending(this);
+      return this.streamCount > 0;
+    },
 
     /**
      * CHAT_ONLY · 大段纯文本只对话：
@@ -1081,7 +1090,7 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         const reply =
           (r.text ?? "").trim() || (r.code ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
-        if (this.streamCount === 0) await this.streamCode(reply);
+        if (!this.hasStreamedBody()) await this.streamCode(reply);
         this.rememberTurn(req, reply);
         this.log("ok", "[CHAT] 已回复，本轮未生成代码，也未触发编译");
       } catch (e) {
@@ -1175,7 +1184,7 @@ export const useDevmodeStore = defineStore("devmode", {
           return false;
         }
         const text = (loop.content ?? "").trim();
-        if (text && this.streamCount === 0) await this.streamCode(text);
+        if (text && !this.hasStreamedBody()) await this.streamCode(text);
         this.rememberTurn(req, text || "已完成桌面操作");
         const doneSteps = loop.steps.filter((s) => s.result.ok).length;
         this.log("ok", `[OS] 已完成 ${doneSteps} 步桌面操作`);
@@ -1311,7 +1320,7 @@ export const useDevmodeStore = defineStore("devmode", {
           return false;
         }
         const text = (loop.content ?? "").trim();
-        if (text && this.streamCount === 0) await this.streamCode(text);
+        if (text && !this.hasStreamedBody()) await this.streamCode(text);
         this.rememberTurn(req, text || "已完成书籍 → 技能转换");
         const wrote = loop.steps.filter(
           (s) => s.result.ok && (s.call.name === "write_file" || s.call.name === "apply_patch"),
@@ -1705,7 +1714,7 @@ export const useDevmodeStore = defineStore("devmode", {
           }
           return false;
         }
-        if (this.streamCount === 0) await this.streamCode(text);
+        if (!this.hasStreamedBody()) await this.streamCode(text);
         this.rememberTurn(req, text);
         const compactEvidence = successfulToolEvidence(evidence);
         if (structured) {
@@ -1848,7 +1857,7 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         const text = (loop.content ?? "").trim();
         const summary = compactTaskText(text || `已真实写入：${artifacts.join("、")}`);
-        if (text && this.streamCount === 0) await this.streamCode(text);
+        if (text && !this.hasStreamedBody()) await this.streamCode(text);
         this.log("ok", `[TASK ${context.step.id}] 真实产物已写入：${artifacts.join("、")}；等待独立读回验收`);
         return finish({
           ok: true,
@@ -2418,7 +2427,7 @@ export const useDevmodeStore = defineStore("devmode", {
                 s.call.name,
               ),
           ).length;
-          if (text && this.streamCount === 0) await this.streamCode(text);
+          if (text && !this.hasStreamedBody()) await this.streamCode(text);
           if (toolDone > 0) {
             this.log("ok", `[TOOL] 本轮完成 ${toolDone} 步工具操作，无源码写入，已跳过编译`);
             this.rememberTurn(req, text || `已完成 ${toolDone} 步工具操作`);
@@ -3019,7 +3028,7 @@ export const useDevmodeStore = defineStore("devmode", {
               (r.text ?? "").trim() ||
               (r.code ?? "").trim() ||
               "（模型没有返回内容，请换个说法再试）";
-            if (this.streamCount === 0) await this.streamCode(reply);
+            if (!this.hasStreamedBody()) await this.streamCode(reply);
             this.rememberTurn(req, reply);
             this.log("ok", "[CTX] 分析已完成，未生成新代码（纯文本结果已展示在终端）");
             return;
@@ -3100,7 +3109,7 @@ export const useDevmodeStore = defineStore("devmode", {
             }
             const reply = (r.text ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
             // 网关没走 SSE（一次性返回 JSON）时做视觉打字，保持终端有反馈
-            if (this.streamCount === 0) await this.streamCode(reply);
+            if (!this.hasStreamedBody()) await this.streamCode(reply);
             this.rememberTurn(req, reply);
             this.log("sys", "[TEXT] 本轮未检测到代码块，仅返回文字说明（不建目录 / 不编译）");
             return;
@@ -3118,7 +3127,7 @@ export const useDevmodeStore = defineStore("devmode", {
           this.log("sys", `[API] ${r.model || "gateway"} 已返回 ${code.length} 字节代码`);
           // 网关支持 SSE 时，增量已经在 dev-stream 事件里实时写入终端；
           // 只有网关没走流式（一次性返回 JSON）时才做视觉打字。
-          if (this.streamCount === 0) await this.streamCode(code);
+          if (!this.hasStreamedBody()) await this.streamCode(code);
 
           // 2) 目录：确认是写代码需求后才建目录（纯文本说明不会触发 ensureAuto）
           if (!project.root) {

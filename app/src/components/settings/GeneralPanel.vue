@@ -272,7 +272,7 @@ function toggleIdleEnabled() {
       <div class="font-row theme-color-row">
         <div class="font-label">
           网页跟随平台深色
-          <small>默认开启：中间网页随平台深浅色一起换肤，可关掉让它用自己配色</small>
+          <small>默认关闭：中间网页保持站点自己的配色；需要时再打开跟平台一起换肤</small>
         </div>
         <button
           class="clip-watch-btn"

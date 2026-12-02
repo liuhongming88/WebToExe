@@ -2197,12 +2197,15 @@ onBeforeUnmount(() => {
 .dev-dock-merge {
   flex-shrink: 0; width: 100%; min-width: 0;
   display: flex; justify-content: center;
-  padding: 0 12px 8px;
+  /* 上留白把气泡坞和上方输入框拉开，避免图标行贴着输入框底边显得重叠 */
+  padding: 10px 12px 10px;
   /* 开机视频层 z-index:3000：工具坞同样浮到最顶层，不被视频盖住 */
   position: relative; z-index: 3002;
 }
-/* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏 */
-.dev-dock-merge :deep(.dock-root) {
+/* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏。
+   选择器写成 .dock-root.dock-root 提高优先级，压过 FloatingDock 自带 scoped 样式，
+   否则打包后 CSS 顺序一旦反转就会退回「整条通栏 + 上边框」的样子。 */
+.dev-dock-merge :deep(.dock-root.dock-root) {
   width: auto; max-width: 100%;
   height: 42px;
   padding: 0 10px;
@@ -2211,8 +2214,13 @@ onBeforeUnmount(() => {
   background: rgba(17, 17, 17, 0.9);
   backdrop-filter: blur(10px);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  opacity: 0.9;
 }
-:global(:root[data-theme="light"]) .dev-dock-merge :deep(.dock-root) {
+.dev-dock-merge :deep(.dock-root.dock-root:hover),
+.dev-dock-merge :deep(.dock-root.dock-root.menu-open) {
+  opacity: 1;
+}
+:global(:root[data-theme="light"]) .dev-dock-merge :deep(.dock-root.dock-root) {
   background: rgba(250, 251, 253, 0.94);
 }
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
@@ -2690,40 +2698,22 @@ onBeforeUnmount(() => {
   width: 72px;
   height: 72px;
   margin-left: auto;
-  border: 1px solid rgba(120, 170, 255, 0.28);
-  border-radius: 18px; /* 圆角矩形悬浮样式，不是圆形 */
-  background: rgba(14, 20, 32, 0.82);
-  font-size: 36px; /* 放大 emoji */
-  cursor: pointer;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
-  transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
-}
-.assistant-mini:hover {
-  transform: scale(1.08) translateY(-2px);
-  background: rgba(30, 42, 62, 0.9);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.4);
-}
-.assistant-close {
-  position: absolute;
-  top: -8px;
-  right: -8px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 1px solid rgba(120, 170, 255, 0.3);
-  border-radius: 50%;
-  background: rgba(14, 20, 32, 0.92);
-  color: #cfe6ff;
-  font-size: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 40px; /* emoji 本体就是按钮，不再套底色/边框 */
   line-height: 1;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+  transition: transform 0.2s ease, filter 0.2s ease;
 }
-.assistant-close:hover {
-  background: rgba(60, 80, 110, 0.95);
+.assistant-mini:hover {
+  transform: scale(1.12) translateY(-2px);
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
+}
+.assistant-mini:active {
+  transform: scale(0.96);
 }
 /* 挂件内短暂提示（聆听中/已派发/出错） */
 .assistant-hint {
