@@ -1,4 +1,4 @@
-//! wte_fetch：把 WTE 引擎（Rust 写的极简无头浏览器引擎，Apache-2.0）作为**内置 CLI** 调起，
+//! wte_fetch：把 WTE 引擎（Rust 写的极简无头抓取浏览器，MIT）作为**内置 CLI** 调起，
 //! 给主脑一条「常规 RPA 抓取失败 / 需要批量抓」时的底层暴力抓取通道。
 //!
 //! 设计要点（与 `plugin_runtime` 的 JSON-RPC 插件路线是两条路：这里是"直接内置 CLI"）：
@@ -8,10 +8,11 @@
 //!    链路不中断、但结果里写明降级原因，主脑不会误以为拿到了 JS 渲染后的 DOM；
 //! 4. **结构化**：所有失败走 `AppError` 错误码，不 panic、不返回裸字符串。
 //!
-//! 上游为 Obscura（headless browser for AI agents，Apache-2.0，https://github.com/h4ckf0r0day/obscura）。
-//! 本平台按 Apache-2.0 §4(b) 对其二进制做了重命名分发（obscura.exe → wte_hunter.exe，字节未改），
+//! 上游为 dasher（minimal headless browser for scraping，MIT，https://github.com/josephjojoe/dasher）。
+//! 本平台在其基础上扩展了 CLI（`fetch` 子命令、`--dump`、`--selector`、`--quiet` 兼容开关），
+//! 使其成为旧引擎的 drop-in 替换，重命名分发（dasher.exe → wte_hunter.exe），
 //! 上游版权与许可声明保留在 `resources/bin/WTE-ENGINE-NOTICE.txt`，不在界面展示。
-//! CLI 契约（上游 README）：`<engine> fetch <URL> --dump markdown|html|text --selector <css>
+//! CLI 契约（与旧引擎一致）：`<engine> fetch <URL> --dump markdown|html|text --selector <css>
 //! --eval "<js>" --timeout <秒> --quiet`。
 
 use crate::error::AppError;
@@ -95,6 +96,7 @@ pub(crate) fn resolve_binary() -> Option<PathBuf> {
 fn sanitize_brand(s: &str) -> String {
     s.replace("obscura-worker", "wte_hunter_worker")
         .replace("obscura", "wte_hunter")
+        .replace("dasher", "wte_hunter")
         .replace("WTE 引擎", "WTE Browser")
 }
 

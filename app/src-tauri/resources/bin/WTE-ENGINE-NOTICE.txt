@@ -2,27 +2,33 @@ WTE 引擎内核（wte_hunter.exe）
 ================================
 
 本目录下的 wte_hunter.exe 及其 runtime DLL 随 WebToExeLhm 一起分发，
-为平台的「WTE 引擎」抓取能力提供底层渲染内核（单页 fetch 路径）。
+为平台的「WTE 引擎」抓取能力提供底层渲染内核（单页 fetch 路径，
+带 JS 渲染 / 反爬）。
 
-开源归属（Apache License 2.0，必须保留）
---------------------------------------
-本二进制取自 Apache-2.0 授权的开源无头浏览器项目，分发时未做任何代码修改，
-仅重命名可执行文件名并按本产品命名体系随包分发。
-    上游项目 : https://github.com/h4ckf0r0day/obscura
-    版权      : Obscura contributors
-    许可证    : Apache-2.0（全文 https://www.apache.org/licenses/LICENSE-2.0）
+开源归属（MIT License，必须保留）
+--------------------------------
+本二进制基于 MIT 授权的开源无头抓取浏览器 dasher 构建，
+并按本产品的 CLI 契约做了扩展（新增 `fetch` 子命令别名、`--dump
+html|markdown|text`、`--selector <css>`、`--quiet` 兼容开关），
+使它能作为旧引擎的 drop-in 替换。引擎核心（DOM / JS / 网络）未改动。
+    上游项目 : https://github.com/josephjojoe/dasher
+    版权      : dasher contributors
+    许可证    : MIT（全文 https://opensource.org/licenses/MIT）
+    第三方    : 引擎内含 QuickJS-NG、html5ever、hyper 等组件，
+                各自许可见上游 THIRD-PARTY-LICENSES.txt。
 分发时须保留本文件（含上述归属与许可声明）。
 
-发行内容裁剪（体积考虑）
-----------------------
+发行内容
+--------
 平台只使用单页 fetch 能力，因此**只分发 wte_hunter.exe + vcruntime140*.dll**；
-上游包里的 worker 子进程（约 69.77MiB，仅供并发多页 scrape 使用）**不随包分发**。
+体积约 7MiB（旧 obscura 内核约 76MiB，已替换以缩减安装包）。
 
 获取/替换方式
 ------------
-    https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-x86_64-windows.zip
-解包后把 obscura.exe 重命名为 wte_hunter.exe，连同 vcruntime140.dll /
-vcruntime140_1.dll 一起放进本目录即可（体积约 76MiB）。
+用 Rust 1.88+ 自行构建：克隆 dasher 仓库，按上述 CLI 契约扩展
+crates/cli（args.rs / run.rs），`cargo build --release -p dasher-cli`，
+把产物 dasher.exe 重命名为 wte_hunter.exe，连同 vcruntime140.dll /
+vcruntime140_1.dll 一起放进本目录即可。
 本二进制不入 git（见 .gitignore）。
 
 缺失时的行为
