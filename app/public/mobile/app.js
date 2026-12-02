@@ -26,10 +26,10 @@
     { cmd: "task:start", label: "发起任务", argHint: "任务描述（可带 @员工 前缀）" },
     { cmd: "task:status", label: "任务状态", argHint: "任务 id（可选，空=最近任务）" },
     { cmd: "artifact:list", label: "产物列表", argHint: "" },
-    { cmd: "artifact:get", label: "取产物", argHint: "产物相对路径" },
+    { cmd: "artifact:get", label: "取产物", argHint: "产物 id（列表里给的）或完整路径" },
     { cmd: "screen:capture", label: "截图", argHint: "" },
     { cmd: "file:push", label: "推送文件", argHint: "文件名（内容在下方输入）" },
-    { cmd: "file:pull", label: "拉取文件", argHint: "文件相对路径" }
+    { cmd: "file:pull", label: "拉取文件", argHint: "纯文件名（不支持子目录，如 hello.exe）" }
   ];
 
   // ---------- DOM ----------
@@ -87,9 +87,10 @@
   var ws = null;
   var state = "disconnected"; // disconnected|connecting|authing|connected|reconnecting
   var connCfg = null;
+  var sessionId = null;        // 服务端下发的会话 id：断线重连时带上它续接（§4.3），
+                               // 避免重用已消费的一次性 pair token 而必然 bad_token
   var heartbeatTimer = null;
   var heartbeatTimeoutTimer = null;
-  var lastPongAt = 0;
   var lastServerActivity = 0;  // 最近一次收到服务端任意帧的时间戳（§8 判定断连）
   var reconnectTimer = null;
   var connectTimer = null;
@@ -430,8 +431,9 @@
     // 协议 §8：任意服务端帧都算「活动」，刷新断连计时
     lastServerActivity = Date.now();
 
-    // 服务端 ping（S→C）→ 客户端回 pong（C→S）
-    if (f.type === "pong") { lastPongAt = Date.now(); return; }
+    // 服务端 ping（S→C）→ 客户端回 pong（C→S）。
+    // 注意：断连判定用的是 lastServerActivity（任意帧都刷新），不是 pong——服务端
+    // 不下发 pong，客户端 heartbeat 帧服务端也静默忽略；保活靠「服务端 ping + 任意帧刷新活动」。
     if (f.type === "ping") { sendRaw(frame("pong")); return; }
 
     switch (f.type) {
@@ -455,7 +457,9 @@
           state = "authing";
           setConnUI("正在配对…", "dot-connecting");
           addSys("版本协商完成（服务端 minV=" + p.minV + " maxV=" + p.maxV + "），发送配对码…");
-          sendRaw(frame("auth", { token: connCfg.pair || "" }));
+          // 断线重连：有 sessionId 时带上它走服务端 resume_session 续接（不烧一次性 token）；
+          // 首连 sessionId 为空 → 回退到 pair token。undefined 在 JSON 序列化时被丢弃。
+          sendRaw(frame("auth", { token: connCfg.pair || "", sessionId: sessionId || undefined }));
         }
         break;
 
@@ -483,7 +487,9 @@
         if (state === "connecting") {
           state = "authing";
           setConnUI("正在配对…", "dot-connecting");
-          sendRaw(frame("auth", { token: connCfg.pair || "" }));
+          // 断线重连：有 sessionId 时带上它走服务端 resume_session 续接（不烧一次性 token）；
+          // 首连 sessionId 为空 → 回退到 pair token。undefined 在 JSON 序列化时被丢弃。
+          sendRaw(frame("auth", { token: connCfg.pair || "", sessionId: sessionId || undefined }));
         }
         break;
 
@@ -509,11 +515,21 @@
     state = "connected";
     reconnectAttempt = 0;
     clearConnectTimer();
+    // 存下服务端会话 id：掉线重连时 auth 帧带它续接，不重烧一次性 pair token
+    if (payload && payload.sessionId) sessionId = payload.sessionId;
     setConnUI("已连接 · 已配对", "dot-on");
     addSys("✅ 配对成功，会话已建立。可以下发指令。");
     startHeartbeat();
     saveConn(connCfg);
     showConnectHint("", "");
+    // 配对成功后从地址栏清掉一次性 pair token：刷新/返回/历史重开时不再自动重用
+    // 已消费的 token（必然 bad_token 配对失败）。会话续接改走 sessionId。
+    try {
+      if (location.search && /[?&]pair=/.test(location.search)) {
+        var cleaned = location.search.replace(/([?&])pair=[^&]*&?/, "$1").replace(/[?&]$/, "");
+        history.replaceState(null, "", location.pathname + cleaned + location.hash);
+      }
+    } catch (e) {}
     // 展示会话信息
     if (payload && (payload.session || payload.device || payload.sessionId)) {
       addSys("会话：" + JSON.stringify(payload));
@@ -523,6 +539,8 @@
   function onAuthFail(payload) {
     state = "disconnected";
     setConnUI("配对失败", "dot-off");
+    // 配对彻底失败：会话 id 已失效（或 token 被耗尽），清掉避免重连反复用过期 id
+    sessionId = null;
     var msg = (payload && (payload.message || payload.error)) || "配对失败";
     addErr(msg);
     showScreen("connect");
@@ -564,7 +582,6 @@
   // 客户端每 20s 发 heartbeat{status,lastTaskId}；服务端 ping→客户端回 pong；
   // 60s 无服务端活动（ping/heartbeat/任何帧）→ 主动重连。
   function startHeartbeat() {
-    lastPongAt = Date.now();
     lastServerActivity = Date.now();
     stopHeartbeat();
     heartbeatTimer = setInterval(function () {

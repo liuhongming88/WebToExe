@@ -72,6 +72,33 @@ function startPairTicker(expiresAt: number) {
   if (pairLeft.value > 0) pairTicker = window.setInterval(tick, 1000);
 }
 
+/** 隧道存活轮询：cloudflared 中途崩溃时，后端 remote_tunnel_info 会返回 null，
+ *  但面板不会自己知道——仍显示「已开启」+ 已失效的域名/二维码，误导用户。
+ *  开启期间每 10s 探一次，失活即自动回落并提示。仅在 tunnel 已开时轮询，开销极小。 */
+let tunnelPoll: number | null = null;
+function stopTunnelPoll() {
+  if (tunnelPoll !== null) {
+    window.clearInterval(tunnelPoll);
+    tunnelPoll = null;
+  }
+}
+function startTunnelPoll() {
+  stopTunnelPoll();
+  tunnelPoll = window.setInterval(async () => {
+    if (!tunnel.value) { stopTunnelPoll(); return; }
+    try {
+      const t = await api.remoteTunnelInfo();
+      if (!t) {
+        tunnel.value = null;
+        stopTunnelPoll();
+        tunnelMsg.value = "远程通道已断开（cloudflared 进程退出），二维码已回落到局域网地址";
+        await refresh();
+        toast.push("⚠ 4G/5G 远程通道已断开");
+      }
+    } catch { /* 单次查询失败忽略，下轮再试 */ }
+  }, 10000);
+}
+
 /** 网关实际端口（探测结果优先，8787 被占会顺延到 8788/8789） */
 const gatewayPort = ref(8787);
 
@@ -224,6 +251,7 @@ async function startTunnel() {
     remoteAddr.value = t.host;
     remoteNote.value = "公网通道 · 4G/5G/任意网络可用（免装 Tailscale）";
     await loadPair(true);
+    startTunnelPoll();
     toast.push("4G/5G 远程通道已开启，手机任意网络可连");
   } catch (e) {
     tunnelMsg.value = e instanceof Error ? e.message : String(e);
@@ -248,6 +276,7 @@ async function stopTunnel() {
     await api.remoteAccessSet(false);
     allowRemote.value = false;
     tunnel.value = null;
+    stopTunnelPoll();
     await refresh();
     toast.push("远程通道已关闭");
   } catch (e) {
@@ -274,9 +303,12 @@ onMounted(async () => {
     allowRemote.value = !!r.allowRemote;
   } catch { /* 读取失败按关闭处理 */ }
   await refresh();
+  // 隧道已在运行（别的页面开的 / 重开面板）：恢复存活轮询，避免进程崩溃后面板显示失效域名
+  if (tunnel.value) startTunnelPoll();
 });
 onBeforeUnmount(() => {
   stopPairTicker();
+  stopTunnelPoll();
 });
 </script>
 
@@ -432,16 +464,16 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: space-between;
   padding: 12px 16px; border-bottom: 1px solid var(--border-color, rgba(255,255,255,0.08));
 }
-.mm-title { font-size: 15px; font-weight: 700; color: #23d5d5; }
+.mm-title { font-size: 15px; font-weight: 700; color: var(--accent); }
 .mm-x {
-  border: none; background: transparent; color: var(--text-muted, #8aa0c0);
+  border: none; background: transparent; color: var(--text-muted, var(--t2));
   font-size: 14px; cursor: pointer;
 }
 .mm-x:hover { color: #fff; }
 .mm-body { padding: 14px 16px 18px; }
-.mm-tip { font-size: var(--fs-13); line-height: 1.6; color: var(--text-muted, #8aa0c0); margin: 0 0 12px; }
+.mm-tip { font-size: var(--fs-13); line-height: 1.6; color: var(--text-muted, var(--t2)); margin: 0 0 12px; }
 .mm-tip b { color: var(--text-main, #e6f1ff); }
-.mm-loading { font-size: 13px; color: #23d5d5; padding: 22px 0; text-align: center; }
+.mm-loading { font-size: 13px; color: var(--accent); padding: 22px 0; text-align: center; }
 .mm-err { font-size: var(--fs-13); color: #ff8f8f; padding: 12px 0; }
 /* 二维码居中 */
 .mm-qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -454,19 +486,19 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: 12px; background: var(--bg-elevated, rgba(10,15,30,.7));
 }
-.mm-qr-note { font-size: var(--fs-12); color: #23d5d5; }
+.mm-qr-note { font-size: var(--fs-12); color: var(--accent); }
 .mm-code-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.mm-code-label { font-size: 12px; color: var(--text-muted, #8aa0c0); }
+.mm-code-label { font-size: 12px; color: var(--text-muted, var(--t2)); }
 .mm-copy {
   font-size: var(--fs-12); padding: 3px 8px; border-radius: 4px;
   border: 1px solid var(--border-color, rgba(255,255,255,0.15));
-  background: transparent; color: var(--text-muted, #8aa0c0); cursor: pointer;
+  background: transparent; color: var(--text-muted, var(--t2)); cursor: pointer;
 }
-.mm-copy:hover { color: var(--text-main, #e6f1ff); border-color: #23d5d5; }
+.mm-copy:hover { color: var(--text-main, #e6f1ff); border-color: var(--accent); }
 .mm-code {
   font-family: Consolas, monospace; font-size: 30px; letter-spacing: 6px;
   text-align: center; padding: 12px; margin-bottom: 12px;
-  border: 1px dashed #23d5d5; border-radius: 10px;
+  border: 1px dashed var(--accent); border-radius: 10px;
   background: rgba(10, 15, 30, 0.7); color: #fff;
 }
 .mm-code.expired { border-color: var(--c-alert); color: #ff9a9a; text-decoration: line-through; }
@@ -477,7 +509,7 @@ onBeforeUnmount(() => {
   flex: 1; padding: 10px 0; font-size: var(--fs-13); border-radius: 8px; cursor: pointer;
   border: 1px solid transparent; font-weight: 600;
 }
-.mm-btn.primary { background: #23d5d5; color: #04252a; }
+.mm-btn.primary { background: var(--accent); color: #04252a; }
 .mm-btn.primary:disabled { opacity: 0.4; cursor: not-allowed; }
 /* 一键直连 APK：紫蓝渐变，和刷新按钮区分 */
 .mm-btn.apk {
@@ -495,7 +527,7 @@ onBeforeUnmount(() => {
   margin: 8px 0 0;
   font-size: var(--fs-12);
   line-height: 1.5;
-  color: #c4b5fd;
+  color: var(--accent);
   word-break: break-all;
 }
 /* 4G/5G 远程通道区块 */
@@ -515,10 +547,10 @@ onBeforeUnmount(() => {
   font-size: var(--fs-12); padding: 1px 8px; border-radius: 999px;
 }
 .mm-remote-state.on { color: #34d399; background: rgba(52, 211, 153, 0.12); }
-.mm-remote-state.off { color: var(--text-muted, #8aa0c0); background: rgba(255,255,255,0.06); }
+.mm-remote-state.off { color: var(--text-muted, var(--t2)); background: rgba(255,255,255,0.06); }
 .mm-remote-desc {
   margin: 0 0 8px; font-size: var(--fs-12); line-height: 1.55;
-  color: var(--text-muted, #8aa0c0);
+  color: var(--text-muted, var(--t2));
 }
 .mm-remote-desc b { color: #a5b4fc; }
 .mm-remote-url {
@@ -555,6 +587,6 @@ onBeforeUnmount(() => {
   background: rgba(35, 213, 213, 0.07);
   border: 1px solid rgba(35, 213, 213, 0.22);
 }
-.mm-net-note b { color: #23d5d5; }
-.mm-hint { font-size: var(--fs-12); line-height: 1.5; color: var(--text-muted, #8aa0c0); margin: 12px 0 0; }
+.mm-net-note b { color: var(--accent); }
+.mm-hint { font-size: var(--fs-12); line-height: 1.5; color: var(--text-muted, var(--t2)); margin: 12px 0 0; }
 </style>

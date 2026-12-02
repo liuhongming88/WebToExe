@@ -346,6 +346,14 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
     // 绝不把一个打不开的地址/二维码丢给用户。
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
+        // 进程若在打印域名后、DNS 生效前崩溃退出，立即报真实原因（进程退出），
+        // 别傻等满 20s 再对已死进程 kill、误报成「DNS 解析不到」。
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "隧道进程已提前退出（exit={status}）：{host} 建域后 cloudflared 没能维持连接。\
+                 可能是本机到 Cloudflare 的网络被阻断，请换网络重试"
+            ));
+        }
         if tokio::task::spawn_blocking({
             let h = host.clone();
             move || host_resolves(&h)

@@ -748,9 +748,21 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
                     continue;
                 }
                 // 执行：立即回帧直接回；后台流式经会话 tx 广播
+                // dispatch 内部可能同步阻塞跑子进程（screen:capture 截图、file:* 读写），
+                // 直接在 async socket 循环里跑会冻结整条连接（心跳也发不出）。
+                // 挪进 spawn_blocking（阻塞线程池），两种 runtime 下都安全。
+                let dispatcher = shared.dispatcher.clone();
+                let sid_b = sid.clone();
+                let cmd_b = cmd.clone();
+                let payload_b = payload.clone();
                 let tx = shared.session_tx(&sid);
-                let push = move |v: Value| { let _ = tx.clone().map(|t| t.send(v)); };
-                let replies = shared.dispatcher.dispatch(&sid, &cmd, &payload, &push);
+                let tx_b = tx.clone();
+                let replies = tokio::task::spawn_blocking(move || {
+                    let push = move |v: Value| { let _ = tx_b.clone().map(|t| t.send(v)); };
+                    dispatcher.dispatch(&sid_b, &cmd_b, &payload_b, &push)
+                })
+                .await
+                .unwrap_or_default();
                 for r in replies {
                     let _ = socket.send(Message::Text(r.to_string())).await;
                 }
@@ -794,6 +806,18 @@ fn uuid_short() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
+/// 产物稳定 id：对绝对路径做 FNV-1a 哈希（确定性，跨进程/跨调用一致）。
+/// 之所以不用 uuid_short()：artifact:list 和 artifact:get 各扫一次，随机 id 两次不同，
+/// 手机端拿 list 给的 id 回查 get 必然 not_found（id 早已重生成）。路径哈希保证同一文件恒同 id。
+fn stable_artifact_id(path: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in path.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:012x}")
+}
+
 fn truncate(s: &str, n: usize) -> String {
     let cs: Vec<char> = s.chars().collect();
     if cs.len() <= n { s.to_string() } else { cs[..n].iter().collect::<String>() + "…" }
@@ -829,13 +853,14 @@ fn scan_artifacts() -> Vec<Value> {
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
+                    let path_str = p.to_string_lossy().to_string();
                     out.push(json!({
-                        "id": uuid_short(),
+                        "id": stable_artifact_id(&path_str),
                         "name": p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                         "kind": ext,
                         "size": size,
                         "updatedAt": modified,
-                        "path": p.to_string_lossy().to_string(),
+                        "path": path_str,
                     }));
                 }
             }
