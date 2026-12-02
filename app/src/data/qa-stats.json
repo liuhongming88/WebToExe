@@ -1,86 +1,82 @@
 {
-  "generatedAt": "2026-12-01 13:50",
-  "rustTests": 1206,
-  "rustIgnored": 32,
-  "frontendTests": 2557,
-  "specFiles": 231,
-  "ipcCommands": 381,
+  "generatedAt": "2026-12-02 14:10",
+  "rustTests": 1226,
+  "rustIgnored": 33,
+  "frontendTests": 2588,
+  "specFiles": 234,
+  "ipcCommands": 388,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 215088,
-  "frontendLines": 107892,
-  "rustLines": 107196,
-  "builtinSkills": 36,
+  "codeLines": 218707,
+  "frontendLines": 109756,
+  "rustLines": 108951,
+  "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 945,
-  "commitsLast7d": 257,
-  "commitsToday": 26,
+  "gitCommits": 975,
+  "commitsLast7d": 250,
+  "commitsToday": 7,
   "recentCommits": [
     {
-      "hash": "b85f7e2",
-      "date": "2026-12-01",
-      "subject": "feat(ide): P0-3 命令面板 / 快速打开 / 全局搜索（Ctrl+P / Ctrl+Shift+P / Ctrl+Shift+F）"
+      "hash": "4d4f14a",
+      "date": "2026-12-02",
+      "subject": "perf(engine): WTE 引擎内核替换为 dasher(MIT) 自研构建——75.7MB→6.9MB，安装包再省约 15MB"
     },
     {
-      "hash": "ca88592",
-      "date": "2026-12-01",
-      "subject": "feat(ide): P0-2 诊断面板与错误跳转（问题页签/编辑器波浪线/点击定位）"
+      "hash": "f57dc70",
+      "date": "2026-12-02",
+      "subject": "perf(bundle): 移除 KayKit Knight/Mage glb 形态——默认程序化极客不用，省 6.9MB 安装包体积"
     },
     {
-      "hash": "f3fe6a0",
-      "date": "2026-12-01",
-      "subject": "feat(ide): P0-1 项目文件树 + 检查点 Diff 审阅（文件树/多标签/DiffEditor/一键回滚）"
+      "hash": "795d367",
+      "date": "2026-12-02",
+      "subject": "perf(dev): 纯对话轮走轻请求——stage=chat 不套 16k max_tokens/写码系统提示，首 token 提速"
     },
     {
-      "hash": "25e8686",
-      "date": "2026-12-01",
-      "subject": "fix(multiend): 全量审计修复 5 类缺陷（探活超时/阻塞运行时/CLI 命令解析/僵尸pid/消息伪造）"
+      "hash": "e4cf60b",
+      "date": "2026-12-02",
+      "subject": "fix(dev): 开发者模式直走 API——意图理解只问副脑(brainOnly)，不再降级免费池/网页AI"
     },
     {
-      "hash": "0ca25c9",
-      "date": "2026-12-01",
-      "subject": "feat(hub): 工具调度台「部署」接入花生壳 Drop 发布页"
+      "hash": "a333d87",
+      "date": "2026-12-02",
+      "subject": "feat(gateway): 免费模型目录每 6h 自动同步 + 修好雷达发现池的上游 model id"
     },
     {
-      "hash": "40c0d33",
-      "date": "2026-12-01",
-      "subject": "feat(hub): 扩展中心新增「工具调度台」页签（九宫格直达工具）"
+      "hash": "bbdf21c",
+      "date": "2026-12-02",
+      "subject": "fix(gateway): 免费池清理失效模型 + 连接失败不再 6 小时冷宫 + 预算向可用来源倾斜"
     },
     {
-      "hash": "1ab66ed",
-      "date": "2026-12-01",
-      "subject": "refactor(p3): devmode 流式缓冲拆分 + 熔断器 RwLock + 后台任务退出协调 + 启动降级"
+      "hash": "de6d979",
+      "date": "2026-12-02",
+      "subject": "fix(ui): 网页默认不跟随平台换肤 + 助手只留 emoji + 终端防重复回复"
     },
     {
-      "hash": "1b0e065",
+      "hash": "d4b05f8",
       "date": "2026-12-01",
-      "subject": "chore: 清理未使用导入（cargo warning 30->29）"
+      "subject": "fix(intent): 调侃/自嘲词判成纯对话 + 对话框和工具按钮间加行距"
     },
     {
-      "hash": "386a11f",
+      "hash": "ede0ce6",
       "date": "2026-12-01",
-      "subject": "fix(quality): 修复 P0/P1/P2 审计问题"
+      "subject": "feat(ui): AI 消息折叠/去重/绿色字 + 清理助手死代码"
     },
     {
-      "hash": "18a9c41",
+      "hash": "ff7509b",
       "date": "2026-12-01",
-      "subject": "feat(html): HTML 产物三形态 —— 幻灯片 / 实时数据看板 / 指令调度台"
+      "subject": "refactor(ui): 助手只保留悬浮图标，去掉展开态，放大尺寸改悬浮样式"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-18",
-      "n": 22
-    },
-    {
       "date": "11-19",
-      "n": 24
+      "n": 2
     },
     {
       "date": "11-20",
@@ -128,14 +124,18 @@
     },
     {
       "date": "12-01",
-      "n": 26
+      "n": 49
+    },
+    {
+      "date": "12-02",
+      "n": 7
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
-      "date": "2026-12-01",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 352 次提交",
+      "date": "2026-12-02",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 382 次提交",
       "untagged": true
     },
     {
@@ -179,13 +179,13 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 141,
-  "stores": 101,
+  "rustFiles": 144,
+  "stores": 102,
   "components": 94,
   "apiModules": 20,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（141 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（231 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（144 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（234 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
