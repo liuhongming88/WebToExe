@@ -2,7 +2,11 @@
 //!
 //! 内置免 Key 免费模型池 seed（kilo / pollinations / OVH / OpenRouter-透传）。
 //! 数据来源：现有 Node 网关（free-gateway v1.0.0）实测运行中的 `/v1/models`
-//! 权威目录（28 款），逐条对齐 source / endpoint / inputModalities。
+//! 权威目录（21 款），逐条对齐 source / endpoint / inputModalities。
+//!
+//! V9.0.3（2026-12-02）按线上实测清理失效条目：kilo-auto/free、cohere/north-mini-code、
+//! gemma-4-31b、gemma-4-26b、lfm-2.5、inkling-2-small、dots-3-note 已 404 / 下架 / 要登录，
+//! 留在池里只会每次先撞一次失败、把「免费池」拖成「什么都超时」。仍可用的 kilo 免费条目保留。
 //!
 //! 上游端点映射（对齐 model-pool.js）：
 //! - kilo        → KILO_CHAT        （免凭证网关，无鉴权）
@@ -92,7 +96,7 @@ fn build_pool() -> Vec<ModelEntry> {
     let mut pool = builtin_seed();
     match load_upstreams() {
         Some(ext) => overlay(&mut pool, ext),
-        None => eprintln!("[gateway-rust] upstreams.json 未找到或解析失败，使用内置免费池（28 款）"),
+        None => eprintln!("[gateway-rust] upstreams.json 未找到或解析失败，使用内置免费池（21 款）"),
     }
     // V9.0 巡航引擎：把雷达发现并探活通过的免费节点并入池（priority=6，兜底不抢内置）。
     // id 前缀 disc- 保证不与内置/用户节点碰撞，直接 append 即可。
@@ -187,7 +191,7 @@ fn source_rank(source: &str) -> u8 {
 
 /// 经济路由能力档（L6 能力 6）：0 = 轻量、1 = 中档、2 = 强档。
 ///
-/// 内置 28 款**逐一定档**（照池子里真实的质量分层写死，不靠"名字里有数字就大"去猜）；
+/// 内置 21 款**逐一定档**（照池子里真实的质量分层写死，不靠"名字里有数字就大"去猜）；
 /// 用户私有渠道（id 由用户自配）走关键词兜底，认不出来的一律当中档——
 /// 宁可多花一点，也不把强模型误当小模型去省。
 pub fn capability_tier(id: &str) -> u8 {
@@ -202,12 +206,8 @@ pub fn capability_tier(id: &str) -> u8 {
         "gpt-oss-20b"
         | "Qwen3.5-9B"
         | "openai-fast"
-        | "cohere/north-mini-code:free"
-        | "liquid/lfm-2.5-2.6b:free"
         | "liquid/lfm-3-1.7b:free"
         | "baidu/ernie-5.5-flash-preview:free"
-        | "thinkingmachines/inkling-2-small:free"
-        | "dots-studio/dots-3-note-preview:free"
         | "nvidia/nemotron-3.5-lightning:free"
         | "Qwen3Guard-Gen-8B"
         | "Qwen3Guard-Gen-0.6B" => 0,
@@ -215,11 +215,8 @@ pub fn capability_tier(id: &str) -> u8 {
         "Qwen3.6-27B"
         | "Qwen3.8-27B"
         | "Mistral-Small-3.2-24B-Instruct-2506"
-        | "google/gemma-4-31b-it:free"
-        | "google/gemma-4-26b-a4b-it:free"
         | "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
         | "nvidia/nemotron-3.5-super-vl:free"
-        | "kilo-auto/free"
         | "stealth/glyph-cluster"
         | "openrouter/free"
         | "recursive/flint-v1.0:free" => 1,
@@ -241,7 +238,7 @@ fn heuristic_tier(id: &str) -> u8 {
     1
 }
 
-/// 内置 28 款免费模型 seed（owned 构造，priority 由 source 推导）。
+/// 内置 21 款免费模型 seed（owned 构造，priority 由 source 推导）。
 fn builtin_seed() -> Vec<ModelEntry> {
     macro_rules! e {
         ($id:expr, $name:expr, $desc:expr, $endpoint:expr, $source:expr, $vision:expr) => {
@@ -267,21 +264,14 @@ fn builtin_seed() -> Vec<ModelEntry> {
         e!("Qwen2.5-VL-72B-Instruct", "Qwen2.5-VL-72B-Instruct", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", true),
         e!("nvidia/nemotron-3.5-super-vl:free", "NVIDIA: Nemotron 3.5 Super VL (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", true),
         e!("gpt-oss-20b", "gpt-oss-20b", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
-        e!("kilo-auto/free", "Auto Free", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("Mistral-Small-3.2-24B-Instruct-2506", "Mistral-Small-3.2-24B-Instruct-2506", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
         e!("Qwen3.5-9B", "Qwen3.5-9B", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
-        e!("google/gemma-4-31b-it:free", "Google: Gemma 4 31B (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
         e!("Qwen3.6-27B", "Qwen3.6-27B", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
         e!("Qwen3.8-27B", "Qwen3.8-27B", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
-        e!("cohere/north-mini-code:free", "Cohere: North Mini Code (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
-        e!("google/gemma-4-26b-a4b-it:free", "Google: Gemma 4 26B A4B  (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
         e!("Meta-Llama-3_3-70B-Instruct", "Meta-Llama-3_3-70B-Instruct", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
         e!("openai-fast", "GPT-OSS 20B Reasoning LLM", "免费 · WTE 云端引擎 【免Key】", POLLI_CHAT, "pollinations", false),
-        e!("liquid/lfm-2.5-2.6b:free", "LiquidAI: LFM2.5-2.6B (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
-        e!("thinkingmachines/inkling-2-small:free", "Thinking Machines: Inkling 2 Small (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("stealth/glyph-cluster", "Stealth: Glyph Cluster (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("baidu/ernie-5.5-flash-preview:free", "Baidu: ERNIE-5.5-Flash-Preview (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
-        e!("dots-studio/dots-3-note-preview:free", "Dots Studio: Dots3-Note Preview (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("nvidia/nemotron-3.5-lightning:free", "NVIDIA: Nemotron 3.5 Lightning (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("openrouter/free", "OpenRouter Free Models Router", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("recursive/flint-v1.0:free", "Recursive: Flint (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
@@ -420,14 +410,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_seed_has_28_models() {
+    fn builtin_seed_has_21_models() {
         let seed = builtin_seed();
-        assert_eq!(seed.len(), 28);
+        assert_eq!(seed.len(), 21);
         // 每条目必有 id / endpoint / source
         for m in &seed {
             assert!(!m.id.is_empty());
             assert!(!m.endpoint.is_empty());
             assert!(!m.source.is_empty());
+        }
+        // 2026-12-02 实测已 404/下架/要登录的条目不能再混进 seed，否则每次先撞一次失败
+        for dead in [
+            "kilo-auto/free",
+            "cohere/north-mini-code:free",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "liquid/lfm-2.5-2.6b:free",
+            "thinkingmachines/inkling-2-small:free",
+            "dots-studio/dots-3-note-preview:free",
+        ] {
+            assert!(
+                !seed.iter().any(|m| m.id == dead),
+                "失效模型 {dead} 不应再出现在内置池"
+            );
         }
     }
 
@@ -440,7 +445,7 @@ mod tests {
         assert!(counts.iter().all(|c| *c > 0), "三档都必须有模型：{counts:?}");
         // auto 一次最多试 6 个：轻量档不足 6 个，简单任务就会被强模型顶上去，省不下钱
         assert!(counts[0] >= 6, "轻量档不足 6 个：{counts:?}");
-        assert_eq!(counts.iter().sum::<usize>(), 28, "内置池 28 款逐一定档，不许漏定");
+        assert_eq!(counts.iter().sum::<usize>(), 21, "内置池 21 款逐一定档，不许漏定");
     }
 
     #[test]

@@ -1167,7 +1167,7 @@ mod tests {
     }
 
     /// 真机事故回归：本机 IP 被 OVH 全模型 429，健康度排序把 OVH 堆满尝试窗口，
-    /// 窗口内 6 次全打同一家 → 1.4 秒"全灭"502，kilo 轮不到（实测 kilo-auto/free 可用）。
+    /// 窗口内 6 次全打同一家 → 1.4 秒"全灭"502，kilo 轮不到（实测 kilo 其他免费模型可用）。
     #[test]
     fn same_source_is_capped_inside_attempt_window() {
         let mut candidates: Vec<ModelEntry> = Vec::new();

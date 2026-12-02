@@ -31,6 +31,13 @@ pub const COOLDOWN_LONG: Duration = Duration::from_secs(30 * 60);
 /// 免费额度耗尽 / 地区封锁的硬冷宫（6h）：当天没额度不会在半小时内自愈，
 /// 30 分钟一探等于一天锤该节点 48 次，这正是「老是 429」的量化来源。
 pub const COOLDOWN_HARD: Duration = Duration::from_secs(6 * 60 * 60);
+/// 连接层失败（DNS / 超时 / TLS / 读首块失败）的短冷却。
+/// 本机网络抖动或上游瞬时不可达，不该把一个节点关进 6 小时冷宫——
+/// 过去一次断网就把整池 Kilo 节点打成「6 小时后才恢复」，用户看到的就是「免费池没了」。
+pub const DEGRADE_CONNECT: Duration = Duration::from_secs(60);
+/// 连接层失败连续 3~5 次 → 5 分钟；连续 6 次封顶 15 分钟（不是 6 小时）。
+pub const COOLDOWN_CONNECT_MID: Duration = Duration::from_secs(5 * 60);
+pub const COOLDOWN_CONNECT_MAX: Duration = Duration::from_secs(15 * 60);
 /// 连续失败达到 3 次 → 冷却至少 30 分钟（忙一下 vs 真坏了的分界）。
 pub const FAILS_BEFORE_LONG: u32 = 3;
 /// 连续失败达到 6 次 → 冷却抬到 6 小时硬冷宫。
@@ -130,6 +137,40 @@ fn escalated_cooldown(base: Duration, fails_in_a_row: u32) -> Duration {
         cd = cd.max(COOLDOWN_HARD);
     }
     cd
+}
+
+/// 连接层失败的冷却档位：60s → 5min → 15min 封顶。
+/// 与配额类失败（429/402，可能当天都不会自愈）区分开，避免网络抖动把节点判死刑。
+fn escalated_connect_cooldown(fails_in_a_row: u32) -> Duration {
+    if fails_in_a_row >= FAILS_BEFORE_HARD {
+        COOLDOWN_CONNECT_MAX
+    } else if fails_in_a_row >= FAILS_BEFORE_LONG {
+        COOLDOWN_CONNECT_MID
+    } else {
+        DEGRADE_CONNECT
+    }
+}
+
+/// 落盘冷却的「瞬时连接错误」识别：旧版本对这类失败也按 6 小时落盘，
+/// 升级恢复时要把剩余时长夹到 15 分钟内，否则一次断网留下的旧账
+/// 会让免费池在重启后仍然显得「全是死的」。
+fn is_transient_net_error(err: Option<&str>) -> bool {
+    let Some(e) = err else { return false };
+    let e = e.to_lowercase();
+    [
+        "error sending request",
+        "连接失败",
+        "超时",
+        "timed out",
+        "timeout",
+        "探活失败",
+        "读取首块失败",
+        "空响应",
+        "首块无正文",
+        "未出首字",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
 }
 
 /// 主机级 key（同 endpoint 的所有模型共用）。
@@ -246,7 +287,12 @@ impl ProviderHealthPool {
             if snap.until_ms <= now_ms {
                 continue;
             }
-            let left = Duration::from_millis(snap.until_ms - now_ms);
+            let mut left = Duration::from_millis(snap.until_ms - now_ms);
+            // 旧版本把连接失败也写成 6 小时硬冷宫：升级后先夹到 15 分钟，
+            // 让「断网时留下的旧账」最多影响一小会儿，而不是一整天像死池。
+            if left > COOLDOWN_CONNECT_MAX && is_transient_net_error(snap.last_error.as_deref()) {
+                left = COOLDOWN_CONNECT_MAX;
+            }
             let s = states.entry(id).or_default();
             s.degraded_until = Some(now + left);
             s.last_error = snap.last_error;
@@ -393,16 +439,22 @@ impl ProviderHealthPool {
                 Some(c) => c >= 500 || c == 429 || c == 402 || c == 408,
                 None => true,
             };
-            let base = match status {
-                Some(402) => COOLDOWN_LONG,
-                // 429：先冷却 30 秒让位给其它免费节点（不是判死刑，也不允许反复锤同一条上游）
-                Some(429) => DEGRADE_RATE_LIMIT,
-                _ => DEGRADE_COOLDOWN,
-            };
             if trigger {
                 s.consecutive_failures = s.consecutive_failures.saturating_add(1);
-                // 连续失败越多冷却越长：避免「30 秒后又回来撞同一堵墙」的死循环。
-                let cd = escalated_cooldown(base, s.consecutive_failures);
+                // 连接层失败 / 超时与「配额被限流」不是一回事：前者随网络恢复就好，
+                // 只做 60s → 5min → 15min 冷却，绝不升到 6 小时把整池锁死。
+                let cd = if status.is_none() || status == Some(408) {
+                    escalated_connect_cooldown(s.consecutive_failures)
+                } else {
+                    let base = match status {
+                        Some(402) => COOLDOWN_LONG,
+                        // 429：先冷却 30 秒让位给其它免费节点（不是判死刑，也不允许反复锤同一条上游）
+                        Some(429) => DEGRADE_RATE_LIMIT,
+                        _ => DEGRADE_COOLDOWN,
+                    };
+                    // 连续失败越多冷却越长：避免「30 秒后又回来撞同一堵墙」的死循环。
+                    escalated_cooldown(base, s.consecutive_failures)
+                };
                 s.degraded_until = Some(now + cd);
             }
         }
@@ -766,6 +818,56 @@ mod tests {
             pool.states.lock().unwrap_or_else(|e| e.into_inner()).get("dead-429").unwrap().consecutive_failures,
             0
         );
+    }
+
+    #[test]
+    fn connection_failure_cooldown_stays_short() {
+        // 断网 / 超时只关一小会儿：连续 6 次也只到 15 分钟，绝不进 6 小时冷宫。
+        // 蓝本：生产 health_cooldown.json 里整批 kilo 节点因「error sending request」被关 6h。
+        let pool = ProviderHealthPool::new();
+        for _ in 0..FAILS_BEFORE_HARD {
+            pool.note_failure(
+                "net-flap",
+                None,
+                50,
+                "连接失败：error sending request for url (https://api.kilo.ai/...)",
+            );
+        }
+        let left = pool.degraded_left("net-flap");
+        assert!(
+            left <= COOLDOWN_CONNECT_MAX + Duration::from_secs(2),
+            "连接失败冷却应封顶 15 分钟，实际 {left:?}"
+        );
+        assert!(
+            left >= COOLDOWN_CONNECT_MID - Duration::from_secs(2),
+            "连续失败仍应保留基本退避（≥5 分钟），实际 {left:?}"
+        );
+    }
+
+    #[test]
+    fn timeout_408_also_uses_short_cooldown() {
+        let pool = ProviderHealthPool::new();
+        for _ in 0..FAILS_BEFORE_HARD {
+            pool.note_failure("slow-node", Some(408), 50, "上游响应超时");
+        }
+        let left = pool.degraded_left("slow-node");
+        assert!(
+            left <= COOLDOWN_CONNECT_MAX + Duration::from_secs(2),
+            "408 超时冷却应封顶 15 分钟，实际 {left:?}"
+        );
+    }
+
+    #[test]
+    fn transient_error_detector_matches_old_network_entries() {
+        assert!(is_transient_net_error(Some(
+            "连接失败：error sending request for url (https://api.kilo.ai/...)"
+        )));
+        assert!(is_transient_net_error(Some("上游响应超时")));
+        assert!(!is_transient_net_error(Some(
+            "HTTP 429：API rate limit exceeded"
+        )));
+        assert!(!is_transient_net_error(Some("insufficient_quota")));
+        assert!(!is_transient_net_error(None));
     }
 
     #[test]

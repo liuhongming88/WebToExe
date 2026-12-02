@@ -19,13 +19,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// 内置来源默认每日 Token 预算（合计 180k，与设备日配额 200k 留 20k 余量）。
+/// 内置来源默认每日 Token 预算（合计 190k，与设备日配额 200k 留 10k 余量）。
 ///
 /// 2026-11-27 上调：OVH 在本机 IP 全模型 429、实际一天用不上 1k，把它的额度让给
 /// 真能跑的 kilo / pollinations（pollinations 此前本机连不上一直是 0 消耗，现已恢复）。
-const DEFAULT_BUDGET_OVH: u64 = 40_000;
-const DEFAULT_BUDGET_KILO: u64 = 70_000;
-const DEFAULT_BUDGET_POLLINATIONS: u64 = 70_000;
+/// 2026-12-02 实测 OVH 仍然全模型 429，40k 预算整天用不出去；再压到 20k，
+/// 把额度让给当天真能出结果的 kilo / pollinations，免费池才不至于下午就「没额度」。
+const DEFAULT_BUDGET_OVH: u64 = 20_000;
+const DEFAULT_BUDGET_KILO: u64 = 85_000;
+const DEFAULT_BUDGET_POLLINATIONS: u64 = 85_000;
 /// 需用户自有 Key 的渠道，默认不设限（花的是用户自己的额度）。
 const DEFAULT_BUDGET_KEYED: u64 = 0;
 
