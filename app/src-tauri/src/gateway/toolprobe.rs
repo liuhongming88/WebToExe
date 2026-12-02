@@ -634,6 +634,7 @@ mod tests {
             channel_id: None,
             api_key_ref: None,
             api_kind: "openai".into(),
+            upstream_model: None,
         }
     }
 

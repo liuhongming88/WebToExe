@@ -22,6 +22,8 @@ pub mod quota;
 pub mod ratelimit;
 pub mod remote_access;
 pub mod router;
+/// V9.0.4 免费模型目录自动同步：从免 Key 上游目录拉新模型 → 探活 → 热重载入池
+pub mod sync;
 pub mod toolprobe;
 pub mod upstream;
 pub mod video_api;

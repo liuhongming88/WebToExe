@@ -80,6 +80,10 @@ pub struct ModelEntry {
     /// 上游协议：openai（默认，OpenAI 兼容）/ anthropic（原生 Messages API）。
     /// anthropic 渠道由 upstream 层自动转换请求体、改用 x-api-key，并把 SSE 翻译回 OpenAI 帧。
     pub api_kind: String,
+    /// 发给上游的真实 model id；None = 直接用池内 id（内置 / 私有渠道的常态）。
+    /// 雷达发现池的池内 id 是 `disc-xxx`（用于事件与健康度身份），
+    /// 上游只认探活时拿到的模型名，必须分开存，否则请求会带着 `disc-xxx` 404。
+    pub upstream_model: Option<String>,
 }
 
 /// 动态模型池（内置 seed + upstreams.json overlay）。
@@ -104,6 +108,21 @@ fn build_pool() -> Vec<ModelEntry> {
     if !discovered.is_empty() {
         eprintln!("[cruise] 并入 {} 个雷达发现池节点", discovered.len());
         pool.extend(discovered);
+    }
+    // V9.0.4 免费模型目录自动同步：上游目录里仍在免费档、且 1-token 探活通过的模型
+    // （priority=5）。内置/配置/发现池已有的 id 不重复并入。
+    let mut ids: std::collections::HashSet<String> =
+        pool.iter().map(|m| m.id.clone()).collect();
+    let synced = crate::gateway::sync::synced_model_entries();
+    let mut merged = 0usize;
+    for m in synced {
+        if ids.insert(m.id.clone()) {
+            pool.push(m);
+            merged += 1;
+        }
+    }
+    if merged > 0 {
+        eprintln!("[cruise] 并入 {merged} 个自动同步免费模型");
     }
     pool
 }
@@ -253,6 +272,7 @@ fn builtin_seed() -> Vec<ModelEntry> {
                 channel_id: None,
                 api_key_ref: None,
                 api_kind: "openai".into(),
+                upstream_model: None,
             }
         };
     }
@@ -399,6 +419,7 @@ fn parse_upstreams(v: &Value) -> Vec<ModelEntry> {
                 channel_id: Some(channel_id.clone()),
                 api_key_ref: api_key_ref.clone(),
                 api_kind: api_kind.clone(),
+                upstream_model: None,
             });
         }
     }
@@ -483,6 +504,7 @@ mod tests {
                 channel_id: Some("my-ovh".into()),
                 api_key_ref: Some("src-private".into()),
                 api_kind: "openai".into(),
+                upstream_model: None,
             },
             ModelEntry {
                 id: "brand-new-model".into(), // 新模型 → 追加
@@ -495,6 +517,7 @@ mod tests {
                 channel_id: Some("my-ovh".into()),
                 api_key_ref: None,
                 api_kind: "openai".into(),
+                upstream_model: None,
             },
         ];
         overlay(&mut pool, ext);
@@ -524,6 +547,7 @@ mod tests {
             channel_id: Some("custom-first".into()),
             api_key_ref: None,
             api_kind: "openai".into(),
+            upstream_model: None,
         });
         let mut sorted = pool.clone();
         sorted.sort_by_key(|m| m.priority);
@@ -555,6 +579,7 @@ mod tests {
                 channel_id: Some("mine".into()),
                 api_key_ref: Some("src-mine".into()),
                 api_kind: "openai".into(),
+                upstream_model: None,
             });
             p
         };

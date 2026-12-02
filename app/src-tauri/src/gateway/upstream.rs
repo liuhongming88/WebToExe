@@ -155,7 +155,13 @@ async fn call_upstream(
     // 统一强制 stream:true —— 网关内部永远向上游请求流式（对齐 free-gateway.js 做法：
     // 客户端非流式由网关聚合 SSE 后返回 JSON，上游一律走 SSE）。
     if let Some(m) = body.as_object_mut() {
-        m.insert("model".into(), json!(entry.id));
+        m.insert(
+            "model".into(),
+            json!(entry
+                .upstream_model
+                .as_deref()
+                .unwrap_or(entry.id.as_str())),
+        );
         m.insert("stream".into(), json!(true));
         // 剥离网关内部专用字段（stage 等），避免原样透传给上游：
         // 实测 OVH 匿名上游对扩展参数 `stage:module` 返回 400
@@ -1145,6 +1151,7 @@ mod tests {
             channel_id: channel_id.map(str::to_string),
             api_key_ref: None,
             api_kind: "openai".into(),
+            upstream_model: None,
         }
     }
 

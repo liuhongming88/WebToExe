@@ -19,6 +19,8 @@ export const useCruiseStore = defineStore("cruise", {
     total: 0,
     discovered: 0,
     discoveredTotal: 0,
+    synced: 0,
+    secondsSinceSync: 0,
     secondsSinceScan: 0,
     scanAllowed: true,
     events: [] as CruiseEventDto[],
@@ -59,6 +61,8 @@ export const useCruiseStore = defineStore("cruise", {
         this.total = s.total;
         this.discovered = s.discovered;
         this.discoveredTotal = s.discovered_total;
+        this.synced = s.synced ?? 0;
+        this.secondsSinceSync = s.seconds_since_last_sync ?? 0;
         this.secondsSinceScan = s.seconds_since_last_scan;
         this.scanAllowed = s.scan_allowed;
         this.events = s.events ?? [];

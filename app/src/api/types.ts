@@ -397,6 +397,10 @@ export interface CruiseStatusDto {
   total: number;
   discovered: number;
   discovered_total: number;
+  /** 自动同步免费模型目录后已入池的模型数 */
+  synced: number;
+  /** 距上次成功同步秒数（u64::MAX = 从未成功） */
+  seconds_since_last_sync: number;
   seconds_since_last_scan: number;
   scan_allowed: boolean;
   events: CruiseEventDto[];

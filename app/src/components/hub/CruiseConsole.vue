@@ -20,6 +20,7 @@ const {
   total,
   discovered,
   discoveredTotal,
+  synced,
   secondsSinceScan,
   scanAllowed,
   events,
@@ -124,6 +125,7 @@ onBeforeUnmount(() => store.stopPolling());
         <div class="stat-num">{{ poolsFound }}</div>
         <div class="stat-label">今日搜寻新池</div>
         <div class="stat-sub">探活通过 {{ poolsVerified }} · 入池 {{ discovered }}/{{ discoveredTotal }}</div>
+        <div class="stat-sub">自动同步免费模型 {{ synced }} 款 · 每 6h 刷新</div>
       </div>
       <div class="stat-card claimed">
         <div class="stat-num">¥{{ quotaYuan }}</div>

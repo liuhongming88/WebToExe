@@ -34,6 +34,8 @@ pub async fn cruise_status() -> Result<Value, AppError> {
         "total": snap.len(),
         "discovered": cruise::discovered_count(),
         "discovered_total": cruise::discovered_total(),
+        "synced": crate::gateway::sync::synced_count(),
+        "seconds_since_last_sync": crate::gateway::sync::seconds_since_last_sync(),
         "seconds_since_last_scan": cruise::seconds_since_last_scan(),
         "scan_allowed": cruise::scan_eligible(false),
         "events": serde_json::to_value(&events).unwrap_or(Value::Null),
@@ -56,10 +58,15 @@ pub async fn cruise_scan_now(force: Option<bool>) -> Result<Value, AppError> {
         return Err(AppError::internal().with_detail("巡航引擎未启动"));
     };
     cruise::mark_scan_started();
-    let report = cruise::run_radar_scan(&engine.log, &engine.stats).await;
+    // 雷达找「网关」、同步找「新模型」：两件事并行跑，用户不必排队等两轮网络。
+    let (report, sync) = tokio::join!(
+        cruise::run_radar_scan(&engine.log, &engine.stats),
+        crate::gateway::sync::sync_free_models_locked(&engine.log)
+    );
     Ok(json!({
         "ok": true,
         "report": serde_json::to_value(&report).unwrap_or(Value::Null),
+        "sync": serde_json::to_value(&sync).unwrap_or(Value::Null),
     }))
 }
 

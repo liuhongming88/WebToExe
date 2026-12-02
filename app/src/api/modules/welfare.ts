@@ -31,6 +31,13 @@ export const welfareApi = {
       rate_limited?: boolean;
       retry_after_secs?: number;
       report?: { repos_scanned: number; new_found: number; new_verified: number };
+      sync?: {
+        catalog_models: number;
+        newly_probed: number;
+        added: number;
+        removed: number;
+        total: number;
+      };
     }>("cruise_scan_now", { force: force ?? false }),
 /** 🚀 手动探活冷却节点（传 id 探单个，不传复探全部发现池节点） */
   cruiseProbe: (node?: string) =>

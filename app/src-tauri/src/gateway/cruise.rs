@@ -12,7 +12,8 @@
 //! 4. **全网雷达** `run_radar_scan`：定时搜 GitHub / Gitee 的 free-api / llm-proxy，
 //!    解析 README 提取 BaseURL + Key，探活后落盘 `discovered_pools.json` 并热重载进
 //!    模型池（`catalog`），让免费池永远有新鲜血液。
-//! 5. **后台巡航** `spawn_cruise`：网关启动后拉起 6h 雷达扫描 + 3min 冷却节点复探。
+//! 5. **后台巡航** `spawn_cruise`：网关启动后拉起 12h 雷达扫描 + 6h 免费模型目录同步
+//!    + 3min 冷却节点复探。
 //!
 //! 设计原则：零新增依赖（复用 reqwest/tokio/serde/regex/uuid），所有网络调用包硬超时，
 //! 失败一律静默降级，绝不 panic、绝不影响主请求链路。
@@ -410,6 +411,8 @@ pub fn discovered_model_entries() -> Vec<crate::gateway::catalog::ModelEntry> {
         .filter(|e| e.verified)
         .map(|e| crate::gateway::catalog::ModelEntry {
             id: e.id.clone(),
+            // 池内 id 是 disc-xxx（事件/健康度身份），上游只认探活拿到的模型名
+            upstream_model: Some(e.name.clone()),
             name: e.name,
             description: format!("巡航发现 · {} 【自动探活】", e.repo),
             endpoint: e.endpoint,
@@ -511,23 +514,40 @@ async fn fetch_readme(client: &reqwest::Client, host: &str, full_name: &str, bra
     resp.text().await.ok()
 }
 
-/// 探活：GET /v1/models，200 且含 data 数组即视为存活，返回首个模型 id。
-async fn probe_models(client: &reqwest::Client, models_url: &str, api_key: Option<&str>) -> Option<String> {
+/// 探活：GET /v1/models，200 且含 data 数组即视为存活，返回前几个模型 id。
+///
+/// 一个免费网关通常同时挂多个模型；只取第一个会把可用面缩到 1 个，
+/// 这里最多取 5 个，让「自动发现一个池」= 自动补进多个模型。
+async fn probe_models(client: &reqwest::Client, models_url: &str, api_key: Option<&str>) -> Vec<String> {
     let mut req = client.get(models_url);
     if let Some(k) = api_key {
         req = req.bearer_auth(k);
     }
     let resp = match tokio::time::timeout(Duration::from_secs(8), req.send()).await {
         Ok(Ok(r)) => r,
-        _ => return None,
+        _ => return Vec::new(),
     };
     if !resp.status().is_success() {
-        return None;
+        return Vec::new();
     }
-    let v: Value = resp.json().await.ok()?;
-    let data = v.get("data")?.as_array()?;
-    let first = data.first()?;
-    first.get("id").and_then(|x| x.as_str()).map(|s| s.to_string())
+    let Ok(v) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(data) = v.get("data").and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for it in data {
+        if let Some(id) = it.get("id").and_then(|x| x.as_str()).map(str::trim) {
+            if !id.is_empty() && !out.iter().any(|m| m == id) {
+                out.push(id.to_string());
+                if out.len() >= 5 {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 执行一次全网雷达扫描（网络调用；出错静默降级）。
@@ -618,36 +638,50 @@ pub async fn run_radar_scan(log: &CruiseLog, stats: &StatsLedger) -> RadarScanRe
             // 探活
             let murl = models_url(&base);
             let probed = probe_models(&client, &murl, key.as_deref()).await;
-            let verified = probed.is_some();
+            let verified = !probed.is_empty();
             if verified {
                 new_verified += 1;
             }
-            let id = format!("disc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-            let api_key_ref = if verified {
+            // Key 只存一份（引用名复用），多个模型条目共享同一引用。
+            let saved_ref = if verified {
                 key.as_ref().and_then(|k| {
-                    // id 本身已带 disc- 前缀，引用名直接复用，避免出现 disc-disc-*。
-                    crate::commands::plugins::secret_save(&id, k).ok().map(|_| id.clone())
+                    let ref_id = format!("disc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+                    crate::commands::plugins::secret_save(&ref_id, k)
+                        .ok()
+                        .map(|_| ref_id)
                 })
             } else {
                 None
             };
-            let name = probed.unwrap_or_else(|| format!("{}-auto", host));
-            log.push(
-                if verified { "verified" } else { "found" },
-                &id,
-                format!("{} → {} ({})", repo, chat, if verified { "探活通过" } else { "探活未过，仅记录" }),
-            );
-            store.discovered.push(DiscoveredEntry {
-                id,
-                name,
-                endpoint: chat,
-                models_url: murl,
-                source: "discovered".into(),
-                api_key_ref,
-                found_at: crate::gateway::quota::today_key(),
-                verified,
-                repo: repo.clone(),
-            });
+            let models = if verified {
+                probed.clone()
+            } else {
+                vec![format!("{host}-auto")]
+            };
+            for model in models {
+                let id = format!("disc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+                log.push(
+                    if verified { "verified" } else { "found" },
+                    &id,
+                    format!(
+                        "{} → {} · {model}（{}）",
+                        repo,
+                        chat,
+                        if verified { "探活通过，已入池" } else { "探活未过，仅记录" }
+                    ),
+                );
+                store.discovered.push(DiscoveredEntry {
+                    id,
+                    name: model,
+                    endpoint: chat.clone(),
+                    models_url: murl.clone(),
+                    source: "discovered".into(),
+                    api_key_ref: saved_ref.clone(),
+                    found_at: crate::gateway::quota::today_key(),
+                    verified,
+                    repo: repo.clone(),
+                });
+            }
         }
     }
 
@@ -739,19 +773,22 @@ async fn scan_freekey_registry(
             continue;
         }
         let mut verified = false;
-        let mut probed: Option<String> = None;
+        let mut probed: Vec<String> = Vec::new();
         if p.keyless {
             probed = probe_models(client, p.models, None).await;
-            verified = probed.is_some();
+            verified = !probed.is_empty();
         }
         let id = format!("disc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let name = if p.keyless {
-            format!("{}·注册表免Key", p.name)
+            match probed.first() {
+                Some(m) => m.clone(),
+                None => format!("{}·注册表免Key", p.name),
+            }
         } else {
             format!("{}·免费层需领Key", p.name)
         };
         let msg = if p.keyless {
-            match &probed {
+            match probed.first() {
                 Some(m) => format!("注册表免Key探活通过 {} model={m}", p.name),
                 None => format!("注册表免Key探活未过 {}（本机服务未起？）仅记录", p.name),
             }
@@ -803,7 +840,11 @@ pub async fn reprobe_cooled(health: &crate::gateway::health::ProviderHealthPool,
         if let Some(entry) = crate::gateway::catalog::find_pool_model(&s.id) {
             let base = entry.endpoint.trim_end_matches("/chat/completions");
             let murl = models_url(base);
-            if probe_models(&client, &murl, entry.api_key_ref.as_deref().and_then(|r| crate::commands::plugins::secret_load(r)).as_deref()).await.is_some() {
+            let key = entry
+                .api_key_ref
+                .as_deref()
+                .and_then(|r| crate::commands::plugins::secret_load(r));
+            if !probe_models(&client, &murl, key.as_deref()).await.is_empty() {
                 health.note_success(&s.id, 200);
                 recovered += 1;
             }
@@ -843,7 +884,7 @@ pub async fn import_claimed_pool(
         .to_string();
     let murl = models_url(&base);
     let client = radar_client();
-    let model = probe_models(&client, &murl, Some(api_key)).await?;
+    let model = probe_models(&client, &murl, Some(api_key)).await.into_iter().next()?;
 
     let id = format!("disc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
     // 复用插件密钥保险箱（DPAPI），控制台只展示 disc-* 引用，绝不明文展示 Key。
@@ -888,7 +929,7 @@ pub async fn probe_node(id: &str, log: &CruiseLog) -> bool {
         .as_deref()
         .and_then(|r| crate::commands::plugins::secret_load(r));
     let client = radar_client();
-    if probe_models(&client, &murl, key.as_deref()).await.is_some() {
+    if !probe_models(&client, &murl, key.as_deref()).await.is_empty() {
         if let Some(h) = crate::gateway::health::global() {
             h.note_success(id, 200);
         }
@@ -929,6 +970,7 @@ pub fn spawn_cruise() {
     });
     let e = engine.clone();
     let e2 = engine.clone();
+    let e3 = engine.clone();
     tauri::async_runtime::spawn(async move {
         // 雷达：启动后 90s 首次（错开启动高峰），之后每 12 小时一次
         // （L7 防线二 · 白嫖防滥用：自动搜寻免费池每 12 小时只准 1 次，防脚本爆破封 IP）
@@ -943,6 +985,21 @@ pub fn spawn_cruise() {
             tokio::time::sleep(wait).await;
             // 雷达扫描失败不允许崩循环
             let _ = run_radar_scan(&e.log, &e.stats).await;
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        // 免费模型目录同步：启动后 45s 首次（比雷达早，先把当天的新免费模型补齐），
+        // 之后每 6 小时一次。只拉公开目录 + 少量 1-token 探活，成本远低于雷达。
+        let mut first = true;
+        loop {
+            let wait = if first {
+                first = false;
+                Duration::from_secs(45)
+            } else {
+                Duration::from_secs(6 * 3600)
+            };
+            tokio::time::sleep(wait).await;
+            let _ = super::sync::sync_free_models_locked(&e3.log).await;
         }
     });
     tauri::async_runtime::spawn(async move {
