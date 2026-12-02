@@ -4,16 +4,12 @@
      形态切换为过场遮蔽，不出现硬跳帧。 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Assistant3DRig, type AssistantPhase } from "./engine";
+import type { AssistantPhase } from "./engine";
 import { buildGeekAssistant, type GeekAssistant, type GeekPhase } from "./geekForm";
 
-// 本地打包，禁止任何在线资源（平台要求完全离线）
-// 极客模式：程序化「连帽衫极客小人」（零 glb，代码控制）
-// 旧形象保留：KayKit Knight（CC0，41 骨骼 / 93 条动画）+ 重载 Mage
-import helperUrl from "../../assets/assistant3d/Knight.glb?url";
-import mechAsset from "../../assets/assistant3d/Mage.glb?url";
-
-const mechAssetUrl: string | null = mechAsset;
+// 极客模式：程序化「连帽衫极客小人」（零 glb，纯代码控制）。
+// 已移除 KayKit Knight/Mage glb 形态（默认从不加载，却常驻 6.9MB 安装包体积），
+// 组件一律渲染程序化极客小人。
 
 const props = withDefaults(
   defineProps<{
@@ -21,14 +17,12 @@ const props = withDefaults(
     height?: number;
     showBadge?: boolean;
     settleMs?: number;
-    /** 程序化极客模式：true 用代码生成的小人（零 glb），false 走 KayKit glb */
-    geek?: boolean;
     /** 本体可点击（语音输入） */
     clickable?: boolean;
     /** 可右键（弹出菜单） */
     contextMenu?: boolean;
   }>(),
-  { phase: "idle", height: 320, showBadge: true, settleMs: 2600, geek: true, clickable: true, contextMenu: true },
+  { phase: "idle", height: 320, showBadge: true, settleMs: 2600, clickable: true, contextMenu: true },
 );
 
 const emit = defineEmits<{
@@ -42,7 +36,6 @@ const loading = ref(true);
 const notice = ref("");
 const currentPhase = ref<AssistantPhase>(props.phase);
 
-let rig: Assistant3DRig | null = null;
 let geek: GeekAssistant | null = null;
 let ro: ResizeObserver | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -59,8 +52,7 @@ const PHASE_LABEL: Record<AssistantPhase, string> = {
 
 function applyPhase(next: AssistantPhase) {
   currentPhase.value = next;
-  if (props.geek) geek?.setPhase(next as GeekPhase);
-  else rig?.setPhase(next);
+  geek?.setPhase(next as GeekPhase);
   if (settleTimer) {
     clearTimeout(settleTimer);
     settleTimer = null;
@@ -68,8 +60,7 @@ function applyPhase(next: AssistantPhase) {
   if (props.settleMs > 0 && (next === "success" || next === "error")) {
     settleTimer = setTimeout(() => {
       currentPhase.value = "idle";
-      if (props.geek) geek?.setPhase("idle");
-      else rig?.setPhase("idle");
+      geek?.setPhase("idle");
     }, props.settleMs);
   }
 }
@@ -86,24 +77,11 @@ function onContext(e: MouseEvent) {
 
 onMounted(() => {
   if (!canvas.value || !host.value) return;
-  if (props.geek) {
-    geek = buildGeekAssistant(canvas.value, host.value);
-    loading.value = false;
-  } else {
-    rig = new Assistant3DRig(canvas.value);
-    rig.onReady = () => (loading.value = false);
-    rig.onError = (m) => {
-      notice.value = m;
-      loading.value = false;
-    };
-    void rig.load(helperUrl, mechAssetUrl);
-    rig.resize(host.value.clientWidth, host.value.clientHeight);
-  }
+  geek = buildGeekAssistant(canvas.value, host.value);
+  loading.value = false;
   const measure = () => {
-    const el = host.value;
-    if (!el) return;
-    if (props.geek) geek?.resize();
-    else rig?.resize(el.clientWidth, el.clientHeight);
+    if (!host.value) return;
+    geek?.resize();
   };
   ro = new ResizeObserver(measure);
   ro.observe(host.value);
@@ -118,8 +96,6 @@ onBeforeUnmount(() => {
   ro = null;
   geek?.dispose();
   geek = null;
-  rig?.dispose();
-  rig = null;
 });
 
 watch(
@@ -131,7 +107,7 @@ watch(
 function setPulseGetter(fn: () => number): void {
   pulseGetter = fn;
   if (pulseTimer) clearInterval(pulseTimer);
-  if (fn && props.geek) {
+  if (fn) {
     pulseTimer = setInterval(() => {
       if (geek) geek.setPulse(fn());
     }, 120);

@@ -95,8 +95,7 @@ const assistant = useAssistantPhaseStore();
 // ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
 const voiceStore = useVoiceStore();
 /** 3D 助手组件 ref（喂 TTS 声波给极客形象口型） */
-/** 助手形象：true 程序化极客小人（默认，零 glb），false 切回 KayKit glb */
-const geekMode = ref(true);
+/** 助手形象：固定程序化极客小人（KayKit glb 形态已移除以缩减安装包体积） */
 /** 助手语音对话进行中（防重入） */
 const assistantBusy = ref(false);
 /** 助手悬浮提示（聆听中/已派发/出错），短暂显示 */
@@ -163,7 +162,7 @@ function closeAssistantMenu() {
   assistantMenu.value = null;
 }
 /** 菜单项：打开设置 / 收起·展开 / 语音播报开关 / 切换形象 */
-function assistantMenuAction(action: "settings" | "toggleVoice" | "toggleGeek") {
+function assistantMenuAction(action: "settings" | "toggleVoice") {
   assistantMenu.value = null;
   switch (action) {
     case "settings":
@@ -172,10 +171,6 @@ function assistantMenuAction(action: "settings" | "toggleVoice" | "toggleGeek") 
     case "toggleVoice":
       voiceStore.toggleTtsReply();
       showAssistantHint(voiceStore.ttsReplyOn ? "🔊 回复播报已开启" : "🔇 回复播报已关闭");
-      break;
-    case "toggleGeek":
-      geekMode.value = !geekMode.value;
-      showAssistantHint(geekMode.value ? "🤖 已切换：程序化极客小人" : "🧙 已切换：KayKit 古典形象");
       break;
   }
 }
@@ -1968,9 +1963,6 @@ onBeforeUnmount(() => {
         <button class="assistant-menu-item" @click="assistantMenuAction('settings')">⚙️ 打开设置</button>
         <button class="assistant-menu-item" @click="assistantMenuAction('toggleVoice')">
           {{ voiceStore.ttsReplyOn ? "🔇 关闭回复播报" : "🔊 开启回复播报" }}
-        </button>
-        <button class="assistant-menu-item" @click="assistantMenuAction('toggleGeek')">
-          {{ geekMode ? "🧙 切古典形象" : "🤖 切极客形象" }}
         </button>
       </div>
     </template>
