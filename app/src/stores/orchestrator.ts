@@ -850,7 +850,12 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       // L7 检查点：非闲聊轮次先建/更新任务状态（含目标版本 diff），再进入执行流水线。
       // 开发者模式下即使意图被判成 CHAT，也会真实生成，必须建检查点。
-      if (this.intent !== "CHAT" || devEnabled) await this.syncCheckpoint(effectiveText);
+      // 你一句「你好」也要建检查点的话，首轮会 readProjectSources 扫整个项目，
+      // 纯寒暄完全不需要目标版本 diff。规则已能确定的闲聊直接跳过。
+      const quickChatTurn = isPureChatTurn(body);
+      if (!quickChatTurn && (this.intent !== "CHAT" || devEnabled)) {
+        await this.syncCheckpoint(effectiveText);
+      }
       // L7 Eval 自动化：考卷/版本变更时后台补跑一次样卷，结果回流调度（不阻塞本轮）
       void maybeAutoEval(log);
 
@@ -860,7 +865,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         const requirement = useRequirementStore();
         requirement.intentTasks = [];
         try {
-          await requirement.resolveIntent?.(body);
+          // 开发者模式「直走 API」：意图理解只问副脑（API 通道），
+          // 不降级免费池/网页 AI（那是儿童/专业模式的兜底链）。
+          await requirement.resolveIntent?.(body, { brainOnly: true });
         } catch (e) {
           log.push("ORCHESTRATOR", `👑 多步骤意图解析不可用，保留原单步工具链：${errMsg(e)}`, "warn");
         }

@@ -1958,34 +1958,45 @@ export const useDevmodeStore = defineStore("devmode", {
       // 词判成 create/modify，也拦下走纯对话——否则「问能力」会进工具循环空转烧 token。
       // 受控 3s 超时：副脑慢/挂时降级正则（至少不比现状差），绝不卡主流程。
       let brainHint: BrainActionHint | null = null;
-      try {
-        const probed = await Promise.race([
-          api.routeIntent(body),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-        ]);
-        if (probed && typeof probed === "object" && "ok" in probed && (probed.action || probed.intent_type)) {
-          brainHint = {
-            intent_type: probed.intent_type,
-            action: probed.action || "",
-            target: probed.target || "",
-            confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
-            // 真实模型 vs 本地关键词降级：只有真实模型命中才可压过正则高置信
-            source: probed.source ?? "",
-            // 【语义接住】副脑理解的 domain/features/constraints/goal 必须一并带进执行层，
-            // 不能只取 action/target——否则「做 3D 迷宫、要通关动画、离线单文件」的完整
-            // 语义到工具闭环就断了，模型只能靠猜（真机 3D 迷宫被打成旧名祝你好运的病根）。
-            domain: probed.domain || "",
-            features: Array.isArray(probed.features) ? probed.features : [],
-            constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
-            goal: probed.goal || "",
-          };
+      // 规则已足够确定的闲聊（「你好」P0 判 chat 90）不再打副脑：白等 3s 超时，
+      // 下游本来就会直接 chatOnly。只有模棱两可的输入才值得问一次副脑。
+      const ruleChat = isPureChatTurn(body);
+      if (!ruleChat) {
+        try {
+          const probed = await Promise.race([
+            api.routeIntent(body),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+          ]);
+          if (probed && typeof probed === "object" && "ok" in probed && (probed.action || probed.intent_type)) {
+            brainHint = {
+              intent_type: probed.intent_type,
+              action: probed.action || "",
+              target: probed.target || "",
+              confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
+              // 真实模型 vs 本地关键词降级：只有真实模型命中才可压过正则高置信
+              source: probed.source ?? "",
+              // 【语义接住】副脑理解的 domain/features/constraints/goal 必须一并带进执行层，
+              // 不能只取 action/target——否则「做 3D 迷宫、要通关动画、离线单文件」的完整
+              // 语义到工具闭环就断了，模型只能靠猜（真机 3D 迷宫被打成旧名祝你好运的病根）。
+              domain: probed.domain || "",
+              features: Array.isArray(probed.features) ? probed.features : [],
+              constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
+              goal: probed.goal || "",
+            };
+          }
+        } catch {
+          brainHint = null;
         }
-      } catch {
-        brainHint = null;
       }
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
-      if (!utility && !targetedRead && isPureChatTurn(body, brainHint)) {
+      // destructiveFileIntent 必须排除：删除/移动文件不能被「你好，删掉 xx」这种问候前缀短路。
+      if (
+        !utility &&
+        !targetedRead &&
+        !destructiveFileIntent &&
+        (ruleChat || isPureChatTurn(body, brainHint))
+      ) {
         await this.chatOnly(body, failureBlock ?? undefined);
         return true;
       }

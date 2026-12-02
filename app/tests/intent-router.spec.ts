@@ -396,6 +396,76 @@ describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () =
     }
   });
 
+  it("resolveIntent：纯寒暄规则直判，不触发副脑/免费池/网页 AI 三轮路由", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("cpp"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("", "", "local"));
+    const web = useWebchatStore();
+    const attach = vi.spyOn(web, "attach").mockResolvedValue(null);
+    const ask = vi.spyOn(web, "brainAsk").mockResolvedValue("{}");
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      // 「你好」规则已判 chat 90：再走三轮网络兜底会卡近一分钟（免费池总预算 50s）。
+      const d = await req.resolveIntent("你好");
+      expect(route).not.toHaveBeenCalled();
+      expect(pool).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      expect(req.intentAction?.action).toBe("chat");
+      expect(req.intentThinking).toBe(false);
+      expect(d).toBeTruthy();
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+      attach.mockRestore();
+      ask.mockRestore();
+    }
+  });
+
+  it("resolveIntent：开发者模式 brainOnly 只问副脑，不降级免费池/网页 AI", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    // 副脑返回本地降级（source=local）：非 brainOnly 时会触发免费池，brainOnly 时绝不允许。
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("cpp", "console", "local"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("html", "web", "free-pool"));
+    const web = useWebchatStore();
+    const attach = vi.spyOn(web, "attach").mockResolvedValue(null);
+    const ask = vi.spyOn(web, "brainAsk").mockResolvedValue("{}");
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      // 开发者模式「直走 API」：只问副脑（API 通道），免费池/网页 AI 是儿童/专业模式专属。
+      const d = await req.resolveIntent("帮我写个代码", { brainOnly: true });
+      expect(route).toHaveBeenCalledTimes(1);
+      expect(pool).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      expect(req.intentThinking).toBe(false);
+      expect(d).toBeTruthy();
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+      attach.mockRestore();
+      ask.mockRestore();
+    }
+  });
+
   it("resolveIntent：真实模型全失败时明示降级，不静默走本地规则", async () => {
     setActivePinia(createPinia());
     (globalThis as Record<string, unknown>).localStorage = {

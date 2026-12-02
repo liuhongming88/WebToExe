@@ -2504,12 +2504,20 @@ export const useRequirementStore = defineStore("requirement", {
      * 前端 decideIntent 再叠加上下文锚定与记忆唤醒，绝不让意图判断落空。
      * P2：把之前几轮需求作为对话上下文传给副脑，用于多轮消歧义（「刚才那个方案」）。
      */
-    async resolveIntent(text: string): Promise<IntentDecision> {
+    async resolveIntent(
+      text: string,
+      opts?: { brainOnly?: boolean },
+    ): Promise<IntentDecision> {
       const skills = useSkillsStore();
       // P0-9 决策可观测：从入口开始计时（含二次模型调用 / 网页兜底）
       const t0 = Date.now();
-      // 🧠 思考气泡：意图拆解在途（路由 + 兜底可能数秒），让 UI 显示「主脑思考中」
+      // 意图拆解在途（路由 + 兜底可能数秒），让 UI 显示「主脑思考中」
       this.intentThinking = true;
+      // 开发者模式「直走 API」：只问副脑（本身走 API 通道），
+      // 绝不降级到免费池（单轮预算 50s）/ 网页 AI（45s）——那两条是
+      // 儿童/专业模式（网页 + 免费池）专属。副脑也要硬超时，防止慢网关拖住。
+      const brainOnly = opts?.brainOnly === true;
+      const BRAIN_ONLY_TIMEOUT_MS = 8000;
       // 免费池拥堵时（>3s 仍未返回）主动弹提示：用户必须知道系统在重试/切换，
       // 而不是「卡住了」或静默走本地规则。
       let congestedNotice: ReturnType<typeof setTimeout> | null = null;
@@ -2549,16 +2557,30 @@ export const useRequirementStore = defineStore("requirement", {
         let brain: IntentResult | null = cacheHit ? cached!.brain : null;
         let freePool: IntentResult | null = cacheHit ? cached!.freePool : null;
         let webAi: IntentResult | null = cacheHit ? cached!.webAi : null;
-        if (!cacheHit) {
+        // 规则已能确定的纯寒暄/闲聊（「你好」P0 判 chat 90）不再走
+        // 副脑 → 免费池 → 网页 AI 三轮网络兜底。免费池一轮总预算 50s、
+        // 网页 AI 兜底 45s，开发者模式一句「你好」会因此卡近一分钟才吐字；
+        // 直接落到本地决策，下游照常走纯对话通道，且 intentTasks 会被清空。
+        const rulePureChat = isPureChatTurn(effective);
+        if (!cacheHit && !rulePureChat) {
           try {
-            const r = await api.routeIntent(effective, context || undefined);
+            // 副脑单次判定：本身走 API 通道（load_config 的 BaseURL/Model）。
+            // brainOnly 时给它硬超时，慢网关不至于让开发者模式等 cfg.timeout 秒。
+            const routePromise = api.routeIntent(effective, context || undefined);
+            const r = brainOnly
+              ? await Promise.race([
+                  routePromise,
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), BRAIN_ONLY_TIMEOUT_MS)),
+                ])
+              : await routePromise;
             if (r && typeof r === "object" && "ok" in r) brain = r;
           } catch {
             brain = null;
           }
           // ③.5 免 Key 免费池兜底（方案① · 架构师最高裁决）：只有真实副脑命中才跳过免费池；
           // source=local 即使带语言也只是本地降级，仍须尝试真实模型，不能提前收口。
-          if (!brain || brain.source !== "brain" || !brain.language) {
+          // 开发者模式直走 API，不降级到免费池（儿童/专业模式才走这条）。
+          if (!brainOnly && (!brain || brain.source !== "brain" || !brain.language)) {
             freePoolTried = true;
             try {
               const fr = await api.freePoolIntent(effective, context || undefined);
@@ -2569,9 +2591,10 @@ export const useRequirementStore = defineStore("requirement", {
           }
           // ③.6 网页 AI 兜底：免费网关/免费池全灭时，只要用户已挂载网页 AI，就还能做出真实判断。
           // 「网关全瘫 ≠ 智能全瘫」——网页还在，就不该被迫退回本地正则。
+          // 开发者模式直走 API，不降级到网页 AI。
           const realBrainNow = !!brain && brain.source === "brain" && !!brain.language;
           const realPoolNow = !!freePool && freePool.source === "free-pool" && !!freePool.language;
-          if (!realBrainNow && !realPoolNow) {
+          if (!brainOnly && !realBrainNow && !realPoolNow) {
             try {
               const { useWebchatStore } = await import("./webchat");
               const webchat = useWebchatStore();
