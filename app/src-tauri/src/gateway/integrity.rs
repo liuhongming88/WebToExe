@@ -334,6 +334,25 @@ mod tests {
             "找到安装包 {} 但缺同名 .sig —— 应用内自动更新必然验签失败（真发版不该出现）",
             sig_path.display()
         );
+        // 开发机残留识别：本机没配 TAURI_SIGNING_PRIVATE_KEY 时跑 `tauri build`，
+        // 会产出「新安装包 + 旧 .sig」（Tauri 签不了新包，目录里留着上次发版的签名）。
+        // 真发版的 .sig 一定不早于安装包（签的是最终字节）；.sig 更旧 = 一定是残留，
+        // 拿它验新包必然失败，但那是开发机产物而非发版缺陷 → 跳过，不误报。
+        let sig_stale = match (
+            std::fs::metadata(&sig_path).and_then(|m| m.modified()),
+            std::fs::metadata(&installer).and_then(|m| m.modified()),
+        ) {
+            (Ok(sig_t), Ok(exe_t)) => sig_t < exe_t,
+            _ => false,
+        };
+        if sig_stale && std::env::var("WTE_REQUIRE_RELEASE_SIG").ok().as_deref() != Some("1") {
+            eprintln!(
+                "[release-verify] 跳过：安装包 {} 的 .sig 早于安装包本身（开发机未配签名私钥的残留产物），\
+                 不是发版缺陷；要严格卡死设 WTE_REQUIRE_RELEASE_SIG=1",
+                installer.file_name().unwrap().to_string_lossy()
+            );
+            return;
+        }
         let content = std::fs::read_to_string(&sig_path).unwrap();
         // Tauri 的 `.sig` 是「外层 base64 包裹 minisign 文本」；minisign 需要内层文本
         let decoded = b64_text(&content);
