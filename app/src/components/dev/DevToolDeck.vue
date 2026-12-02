@@ -442,7 +442,7 @@ onMounted(() => {
   backdrop-filter: blur(16px) saturate(140%);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), 0 0 26px color-mix(in srgb, var(--accent) 10%, transparent);
-  color: #c9d1d9;
+  color: var(--t1);
   font-family: "Cascadia Mono", Consolas, monospace;
   animation: deck-in 0.16s ease-out;
 }
@@ -458,7 +458,7 @@ onMounted(() => {
 .deck-title {
   font-size: 12px;
   font-weight: 700;
-  color: #dce8ff;
+  color: var(--t1);
   letter-spacing: 0.4px;
 }
 .deck-cur {
@@ -484,8 +484,8 @@ onMounted(() => {
   font-size: 12px;
   cursor: pointer;
 }
-.hd-btn:hover { background: #222a39; color: #c9d1d9; }
-.hd-btn.on { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: #9ec5ff; }
+.hd-btn:hover { background: #222a39; color: var(--t1); }
+.hd-btn.on { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--t2); }
 
 /* 芯片按网格排：每格等宽（minmax 104px），窗口宽了自动多列，
    不会出现「第一行 7 颗、第二行 4 颗、右边空一大块」的锯齿观感 */
@@ -514,7 +514,7 @@ onMounted(() => {
 .chip:hover {
   background: rgba(91, 157, 255, 0.16);
   border-color: rgba(91, 157, 255, 0.55);
-  color: #dce8ff;
+  color: var(--t1);
 }
 .chip.on {
   background: rgba(91, 157, 255, 0.22);
@@ -551,7 +551,7 @@ onMounted(() => {
   white-space: nowrap;
   cursor: pointer;
 }
-.seg-btn:hover { color: #dce8ff; background: rgba(91, 157, 255, 0.12); }
+.seg-btn:hover { color: var(--t1); background: rgba(91, 157, 255, 0.12); }
 .seg-btn.on { background: rgba(91, 157, 255, 0.22); border-color: rgba(91, 157, 255, 0.7); color: #fff; }
 .seg-btn.warn.on { background: rgba(255, 120, 120, 0.2); border-color: rgba(255, 120, 120, 0.65); color: #ffd7d7; }
 
@@ -589,7 +589,7 @@ onMounted(() => {
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
-  color: #c9d1d9;
+  color: var(--t1);
   font-family: inherit;
   font-size: 12px;
   text-align: left;
@@ -601,7 +601,7 @@ onMounted(() => {
 
 .proj-cur {
   font-size: var(--fs-12);
-  color: #9ec5ff;
+  color: var(--t2);
   padding: 2px 4px 6px;
   word-break: break-all;
 }
@@ -623,7 +623,7 @@ onMounted(() => {
   border: 1px solid #2b3547;
   border-radius: 5px;
   background: #151b26;
-  color: #9ec5ff;
+  color: var(--t2);
   font-family: inherit;
   font-size: var(--fs-12);
   cursor: pointer;
@@ -641,5 +641,5 @@ onMounted(() => {
   text-align: left;
   cursor: pointer;
 }
-.link:hover { color: #9ec5ff; text-decoration: underline; }
+.link:hover { color: var(--t2); text-decoration: underline; }
 </style>

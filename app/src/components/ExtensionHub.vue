@@ -2671,7 +2671,7 @@ watch(
   justify-content: center;
   padding: 16px;
   background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(2px);
+  
 }
 .ext-modal {
   /* 全屏大弹窗：宽度吃满 1320px（窄屏自适应），高度扣除标题栏(36)与上下呼吸位(32) */
@@ -2839,7 +2839,7 @@ watch(
 .ext-fold {
   flex: 0 0 auto;
   margin: 10px 14px;
-  border: 1px solid #2b3a4f;
+  border: 1px solid var(--line);
   border-radius: 12px;
   background: rgba(17, 24, 39, 0.35);
   overflow: hidden;
@@ -2861,17 +2861,17 @@ watch(
   padding: 10px 14px;
   border: 0;
   border-bottom: 1px solid transparent;
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.16), rgba(217, 70, 239, 0.08));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--accent) 8%, transparent));
   color: var(--t1);
   text-align: left;
   cursor: pointer;
   transition: background 0.15s;
 }
 .ext-fold-head:hover {
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.26), rgba(217, 70, 239, 0.14));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--accent) 14%, transparent));
 }
 .ext-fold.open > .ext-fold-head {
-  border-bottom-color: #2b3a4f;
+  border-bottom-color: var(--line);
 }
 .ext-fold-ico {
   font-size: 16px;
@@ -2887,9 +2887,9 @@ watch(
   font-weight: 600;
   padding: 1px 8px;
   border-radius: 999px;
-  color: #c4b5fd;
-  background: rgba(139, 92, 246, 0.15);
-  border: 1px solid rgba(139, 92, 246, 0.35);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .ext-fold-spacer {
   flex: 1;
@@ -2956,8 +2956,8 @@ watch(
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  background: #242424;
-  border: 1px solid #374151;
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong);
   border-radius: 10px;
 }
 .kw-pick-ico {
@@ -2979,7 +2979,7 @@ watch(
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(59, 130, 246, 0.16);
-  color: #93c5fd;
+  color: var(--accent);
 }
 .kw-pick-main p {
   margin: 0;
@@ -2995,7 +2995,7 @@ watch(
   border-radius: 8px;
   border: 1px solid var(--accent);
   background: rgba(59, 130, 246, 0.16);
-  color: #93c5fd;
+  color: var(--accent);
   cursor: pointer;
 }
 .kw-pick-btn:hover {
@@ -3003,11 +3003,11 @@ watch(
 }
 .kw-pick-btn-ghost {
   border-color: var(--t3);
-  background: #1f1f1f;
+  background: var(--surface-1);
   color: var(--t2);
 }
 .kw-pick-btn-ghost:hover {
-  background: #2a2a2a;
+  background: var(--surface-1);
 }
 @media (max-width: 1100px) {
   .kw-lane-list {
@@ -3028,9 +3028,9 @@ watch(
 /* 我的模型源：进阶配置，默认收起在 Token 福利顶部 */
 .ext-sources {
   margin-bottom: 14px;
-  border: 1px solid #2b3a4f;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: #131a26;
+  background: var(--surface-1);
   padding: 0 12px 12px;
 }
 .ext-sources-head {
@@ -3059,7 +3059,7 @@ watch(
   font-size: var(--fs-12);
   font-weight: 400;
   color: var(--t2);
-  border: 1px solid #2b3a4f;
+  border: 1px solid var(--line);
   border-radius: 999px;
   padding: 1px 8px;
 }
@@ -3087,7 +3087,7 @@ watch(
 }
 .prompt-search-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: none;
 }
 .prompt-search-btn {
   flex-shrink: 0;
@@ -3095,7 +3095,7 @@ watch(
   border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: #cfe0ff;
+  color: var(--accent);
   font-size: 13px;
   cursor: pointer;
   transition: background 0.18s, border-color 0.18s;
@@ -3253,8 +3253,8 @@ watch(
   background: rgba(255, 255, 255, 0.08);
 }
 .inst-subtab.active {
-  background: linear-gradient(135deg, #f5b942, #e8923a);
-  color: #1c1c22;
+  background: var(--c-gold);
+  color: var(--surface-1);
   border-color: transparent;
   font-weight: 600;
 }
@@ -3271,7 +3271,7 @@ watch(
 .combo-title {
   font-size: 13px;
   font-weight: 700;
-  color: #e9e9ee;
+  color: var(--t1);
 }
 .combo-sub {
   font-size: var(--fs-12);
@@ -3298,7 +3298,7 @@ watch(
   color: var(--t2);
 }
 .combo-eval b {
-  color: #7ee2a8;
+  color: var(--c-ok);
 }
 .combo-eval-sub {
   color: var(--t2);
@@ -3332,13 +3332,13 @@ watch(
   justify-content: center;
   border-radius: 50%;
   background: rgba(245, 185, 66, 0.16);
-  color: #f5b942;
+  color: var(--c-gold);
   font-size: var(--fs-12);
   font-weight: 700;
 }
 .combo-step-name {
   font-family: ui-monospace, Consolas, monospace;
-  color: #7dd3fc;
+  color: var(--accent);
   font-size: var(--fs-12);
 }
 .combo-step-args {
@@ -3359,7 +3359,7 @@ watch(
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.05);
-  color: #e9e9ee;
+  color: var(--t1);
   font-size: 12px;
 }
 .combo-input::placeholder {
@@ -3369,8 +3369,8 @@ watch(
   padding: 7px 14px;
   border-radius: 7px;
   border: none;
-  background: linear-gradient(135deg, #f5b942, #e8923a);
-  color: #1c1c22;
+  background: var(--c-gold);
+  color: var(--surface-1);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -3391,8 +3391,8 @@ watch(
   min-width: 0;
   padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid #374151;
-  background: #262626;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
   color: var(--t1);
   font-size: 12px;
   outline: none;
@@ -3414,7 +3414,7 @@ watch(
   padding: 7px 12px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, var(--accent), var(--accent));
+  background: var(--accent);
   color: #fff;
   font-size: 12px;
   font-weight: 600;
@@ -3432,7 +3432,7 @@ watch(
 .ext-refresh-btn {
   flex-shrink: 0;
   padding: 6px 8px;
-  border: 1px solid #374151;
+  border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: transparent;
   color: var(--t2);
@@ -3455,7 +3455,7 @@ watch(
   color: var(--t2);
 }
 .ext-usage-line.warn {
-  color: #ffb340;
+  color: var(--c-gold);
 }
 .ext-usage-line.over {
   color: var(--c-alert);
@@ -3471,14 +3471,14 @@ watch(
 .ext-pool-test-btn {
   padding: 4px 10px;
   border-radius: 8px;
-  border: 1px dashed rgba(139, 92, 246, 0.6);
-  background: rgba(139, 92, 246, 0.08);
-  color: #a78bfa;
+  border: 1px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
   font-size: var(--fs-12);
   cursor: pointer;
 }
 .ext-pool-test-btn:hover:not(:disabled) {
-  background: rgba(139, 92, 246, 0.18);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .ext-pool-test-btn:disabled {
   opacity: 0.6;
@@ -3490,7 +3490,7 @@ watch(
   line-height: 1.4;
 }
 .ext-pool-test-msg.ok {
-  color: #4ade80;
+  color: var(--c-ok);
 }
 /* ===== 区块 B · 接入新工具 ===== */
 .ext-tool-row {
@@ -3503,8 +3503,8 @@ watch(
   min-width: 0;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid #374151;
-  background: #262626;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
   color: var(--t1);
   font-size: var(--fs-12);
   outline: none;
@@ -3525,7 +3525,7 @@ watch(
   padding: 8px 11px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, var(--accent), var(--accent));
+  background: var(--accent);
   color: #fff;
   font-size: var(--fs-12);
   font-weight: 600;
@@ -3560,9 +3560,9 @@ watch(
   transition: all 0.15s;
 }
 .ext-mode-chip.on {
-  color: #e9d5ff;
-  background: rgba(139, 92, 246, 0.2);
-  border-color: rgba(139, 92, 246, 0.6);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
 }
 .ext-mode-tip {
   font-size: var(--fs-12);
@@ -3585,8 +3585,8 @@ watch(
   gap: 7px;
   padding: 9px 10px;
   border-radius: 8px;
-  background: rgba(139, 92, 246, 0.07);
-  border: 1px solid rgba(139, 92, 246, 0.28);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .ext-flow-head {
   display: flex;
@@ -3598,7 +3598,7 @@ watch(
   flex-shrink: 0;
   font-size: var(--fs-12);
   font-weight: 700;
-  color: #ddd6fe;
+  color: var(--accent);
 }
 .ext-flow-state {
   flex: 1;
@@ -3647,11 +3647,11 @@ watch(
   text-overflow: ellipsis;
 }
 .ext-flow-step.doing {
-  color: #c4b5fd;
+  color: var(--accent);
   animation: ext-flow-pulse 1.2s ease-in-out infinite;
 }
 .ext-flow-step.done {
-  color: #4ade80;
+  color: var(--c-ok);
 }
 .ext-flow-step.fail {
   color: var(--c-alert);
@@ -3667,12 +3667,12 @@ watch(
 }
 .ext-flow-more {
   font-size: var(--fs-12);
-  color: #ffb340;
+  color: var(--c-gold);
   line-height: 1.4;
 }
 .ext-spinner.dark {
   border-color: rgba(196, 181, 253, 0.3);
-  border-top-color: #c4b5fd;
+  border-top-color: var(--accent);
 }
 /* ===== 区块 C · 我的插件 ===== */
 .ext-list {
@@ -3686,8 +3686,8 @@ watch(
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #262626;
-  border: 1px solid #374151;
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong);
 }
 .ext-ico {
   flex-shrink: 0;
@@ -3748,7 +3748,7 @@ watch(
   background: rgba(255, 77, 79, 0.14);
 }
 .ext-risk.warn {
-  color: #ffb340;
+  color: var(--c-gold);
   border: 1px solid rgba(255, 179, 64, 0.42);
   background: rgba(255, 179, 64, 0.12);
 }
@@ -3766,7 +3766,7 @@ watch(
   border: 1px solid rgba(96, 165, 250, 0.35);
   border-radius: 6px;
   background: rgba(59, 130, 246, 0.12);
-  color: #93c5fd;
+  color: var(--accent);
   font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
@@ -3849,7 +3849,7 @@ watch(
 .ext-mcp-dep {
   margin-left: auto;
   font-size: var(--fs-12);
-  color: #4ade80;
+  color: var(--c-ok);
   border: 1px solid rgba(74, 222, 128, 0.35);
   border-radius: 999px;
   padding: 1px 8px;
@@ -3865,7 +3865,7 @@ watch(
 }
 .ext-mcp-cmd code {
   font-size: var(--fs-12);
-  color: #7dd3fc;
+  color: var(--accent);
   word-break: break-all;
 }
 .ext-mcp-actions {
@@ -3915,7 +3915,7 @@ watch(
 }
 .ext-mcp-gh-stars {
   font-size: var(--fs-12);
-  color: #fbbf24;
+  color: var(--c-gold);
   margin-left: auto;
 }
 .ext-mcp-out {
@@ -3940,7 +3940,7 @@ watch(
   margin: 4px 0 2px;
 }
 .ext-msg.ok {
-  color: #4ade80;
+  color: var(--c-ok);
 }
 .ext-msg.err {
   color: var(--c-alert);
@@ -4102,7 +4102,7 @@ watch(
   padding: 9px 14px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, var(--accent), var(--accent));
+  background: var(--accent);
   color: #fff;
   font-size: 12px;
   font-weight: 650;
@@ -4145,7 +4145,7 @@ watch(
 .cap-title {
   font-size: 13px;
   font-weight: 700;
-  color: #e0f2fe;
+  color: var(--accent);
 }
 .cap-sub {
   margin-top: 3px;
@@ -4157,7 +4157,7 @@ watch(
   flex: 0 0 auto;
   border: 1px solid rgba(56, 189, 248, 0.45);
   background: rgba(56, 189, 248, 0.14);
-  color: #bae6fd;
+  color: var(--accent);
   border-radius: 8px;
   padding: 5px 10px;
   font-size: var(--fs-12);
@@ -4193,7 +4193,7 @@ watch(
 }
 .cap-name {
   font-size: var(--fs-13);
-  color: #e2e8f0;
+  color: var(--t1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4212,11 +4212,11 @@ watch(
   padding: 2px 6px;
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.16);
-  color: #7dd3fc;
+  color: var(--accent);
 }
 .cap-badge.rank {
   background: rgba(250, 204, 21, 0.14);
-  color: #fde68a;
+  color: var(--c-gold);
 }
 .cap-badge.gap {
   background: rgba(248, 113, 113, 0.14);
@@ -4235,7 +4235,7 @@ watch(
 .cap-btn.primary {
   border-color: rgba(34, 197, 94, 0.5);
   background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
+  color: var(--c-ok);
 }
 .cap-btn:disabled {
   opacity: 0.55;

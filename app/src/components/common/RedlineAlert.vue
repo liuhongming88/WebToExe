@@ -103,7 +103,7 @@ async function takeOver() {
   animation: rlPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes rlPop { from { transform: scale(0.92) translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
-:global(:root[data-theme="light"]) .rl-card { background: #fff; }
+:global(:root[data-theme="light"] .rl-card) { background: #fff; }
 
 .rl-head { display: flex; align-items: center; gap: 10px; }
 .rl-icon { font-size: 26px; line-height: 1.2; }

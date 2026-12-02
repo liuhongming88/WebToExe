@@ -17,7 +17,7 @@ const HUB = "../src/components/ExtensionHub.vue";
 const LAYOUT_STORE = "../src/stores/layout.ts";
 
 describe("💡 提示词直达 · 开发者对话栏", () => {
-  it("对话框左侧只留 ＋ 与 🛡（权限 + 测试不限流；🐑/⚔️/💡 已上移到底部坞）", () => {
+  it("左侧为 ＋ 与 🛡 工具菜单，右侧仅保留截图、语音和发送", () => {
     const src = read(DEV);
     const leftStart = src.indexOf('<div class="bar-left">');
     const rightStart = src.indexOf('<div class="bar-right">');
@@ -29,13 +29,17 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
     expect(barLeft).toContain("tools-pop");
     expect(barLeft).toContain("setPermLevel(p.id)");
     expect(barLeft).toContain("toggleTestUnlimited");
+    expect(barLeft).toContain("clearTerminal()");
+    expect(barLeft).toContain("layout.requestOpenHubTab('multiend')");
+    expect(barLeft).toContain("runScrapling");
     expect(barLeft).not.toContain("toggleRoute");
     expect(barLeft).not.toContain("agent.toggleDebate()");
     expect(barLeft).not.toContain("open-hub");
     expect(barLeft).not.toContain('class="icon shot"');
     expect(barLeft).not.toContain('class="icon mic"');
     const barRight = src.slice(rightStart);
-    expect(barRight).toContain('class="icon clear"');
+    expect(barRight).not.toContain('class="icon clear"');
+    expect(barRight).not.toContain('class="icon multi"');
     expect(barRight).not.toContain('class="icon settings"');
     expect(barRight).toContain('class="icon shot"');
     expect(barRight).toContain('class="icon mic"');

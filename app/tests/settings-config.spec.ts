@@ -73,7 +73,7 @@ describe("settingsConfig：配置导入 / 导出", () => {
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.settings.theme.mode).toBe("dark");
-      expect(res.settings.theme.accent).toBe("azure");
+      expect(res.settings.theme.accent).toBe("cyan");
       expect(res.settings.theme.uiScale).toBe(1.25);
       expect(res.settings.editor.fontSize).toBe(18);
       expect(res.settings.editor.lineHeightRatio).toBe(1.5);

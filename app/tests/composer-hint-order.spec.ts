@@ -1,4 +1,4 @@
-// 🎛 对话框底栏契约：按钮按使用频率排（线路 > 语音 > 截图，截图贴发送键左侧；全局设置只在左下角导航）
+// 🎛 对话框底栏契约：低频操作收进盾牌，右侧保留截图 / 语音（截图贴发送键左侧；全局设置只在左下角导航）
 // + 忙碌提示分档（首 token 前「深度思考」、有输出才「极速生成」）+ 等待秒表 / 长等待说明。
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -15,7 +15,7 @@ const between = (src: string, a: string, b: string) => {
 };
 
 describe("🎛 对话框底栏 · 按钮顺序", () => {
-  it("左侧：＋ 添加 / 🛡 权限与工具；右侧：🧹 清空 → 📷 截图 → 🎤 语音 → 发送（全局设置只在左下角导航）", () => {
+  it("左侧：＋ 添加 / 🛡 权限与工具；右侧：📷 截图 → 🎤 语音 → 发送（低频操作收进盾牌）", () => {
     const src = read(DEV_TERM);
     const left = between(src, '<div class="bar-left">', '<div class="bar-right">');
     const right = between(src, '<div class="bar-right">', 'class="send"');
@@ -24,14 +24,18 @@ describe("🎛 对话框底栏 · 按钮顺序", () => {
     expect(left).toContain("tools-pop");
     expect(left).toContain("setPermLevel(p.id)");
     expect(left).toContain("toggleTestUnlimited");
+    expect(left).toContain("clearTerminal()");
+    expect(left).toContain("layout.requestOpenHubTab('multiend')");
+    expect(left).toContain("runScrapling");
     expect(left).not.toContain("toggleRoute");
     expect(left).not.toContain("agent.toggleDebate()");
     expect(left).not.toContain("open-hub");
-    // 截图改为右侧常驻相机按钮（一点即拍），🛡 菜单里不再重复一份
+    // 截图为右侧常驻相机按钮（一点即拍），🛡 菜单里不再重复一份
     expect(left).not.toContain("截图到输入框");
     expect(left).not.toContain('class="icon mic"');
-    // 右侧：清空 / 截图 / 语音 / 发送；齿轮全局设置已移除（左下角导航已有同一入口）
-    expect(right).toContain('class="icon clear"');
+    // 右侧只留截图 / 语音 / 发送；清空和多端协同收进盾牌，全局设置只在左下角导航
+    expect(right).not.toContain('class="icon clear"');
+    expect(right).not.toContain('class="icon multi"');
     expect(right).toContain('class="icon shot"');
     expect(right).toContain("@click.stop=\"shotToDraft\"");
     expect(right).toContain('class="icon mic"');

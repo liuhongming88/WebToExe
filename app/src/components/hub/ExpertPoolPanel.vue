@@ -76,7 +76,7 @@ const grouped = computed(() => {
 .ep-div { color: var(--t2); font-size: 12px; font-weight: 600; }
 .ep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
 .ep-card {
-  border: 1px solid color-mix(in srgb, var(--accent) 16%, #2a2f45);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--surface-2));
   border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 4%, #12151f);
   padding: 9px 11px;

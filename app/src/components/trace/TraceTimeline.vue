@@ -210,7 +210,7 @@ onUnmounted(() => {
 .trace-empty { padding: 10px 4px; font-size: 12px; color: var(--text-muted); }
 /* 「收到但字段不合法」：与「等待」视觉区分，红色加粗 */
 .trace-empty.error { color: #ff8f8f; font-weight: 600; }
-:global(:root[data-theme="light"]) .trace-empty.error { color: #c0392b; }
+:global(:root[data-theme="light"] .trace-empty.error) { color: #c0392b; }
 
 /* 垂直时间线：左侧竖线 + 节点，卡片极简 */
 .trace-step { display: flex; gap: 8px; }
@@ -259,6 +259,6 @@ onUnmounted(() => {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 /* 浅色主题：错误字压深保证可读 */
-:global(:root[data-theme="light"]) .trace-error { color: #c0392b; }
-:global(:root[data-theme="light"]) .trace-ms.err { color: #c0392b; }
+:global(:root[data-theme="light"] .trace-error) { color: #c0392b; }
+:global(:root[data-theme="light"] .trace-ms.err) { color: #c0392b; }
 </style>

@@ -63,3 +63,16 @@ describe("儿童首页 · 文件结构没被脚本污染", () => {
     expect(KID).not.toContain("OK  ");
   });
 });
+
+describe("儿童首页 · 高保真布局回归", () => {
+  it("标题栏全局选择器包含目标控件，不把尺寸和间距套到 html 根节点", () => {
+    const titlebar = read("../src/components/layout/TitleBar.vue");
+    expect(titlebar).toContain(':global(html[data-mode="kid"] .tb)');
+    expect(titlebar).not.toMatch(/:global\(html\[data-mode="kid"\]\)\s+\./);
+  });
+
+  it("儿童中栏允许收缩，长页面由 kid-home 内部滚动而不是撑出窗口", () => {
+    const layout = read("../src/components/layout/MainLayout.vue");
+    expect(layout).toMatch(/\.kid-center\s*\{[^}]*min-height:\s*0;/);
+  });
+});

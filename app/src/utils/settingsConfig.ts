@@ -74,7 +74,7 @@ export function parseSettingsConfig(text: string): ParseSettingsConfigResult {
   const accentRaw = String(t.accent ?? "");
   const accent = ACCENT_PRESETS.some((p) => p.key === accentRaw)
     ? (accentRaw as AccentKey)
-    : "azure";
+    : "cyan";
   const scaleNum = Number(t.uiScale);
   const uiScale = Number.isFinite(scaleNum)
     ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, scaleNum))

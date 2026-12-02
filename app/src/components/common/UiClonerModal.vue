@@ -210,7 +210,7 @@ const swatches = computed(() => {
 .cloner-x {
   background: none;
   border: none;
-  color: #8b93a7;
+  color: var(--t2);
   font-size: 16px;
   cursor: pointer;
 }
@@ -256,7 +256,7 @@ const swatches = computed(() => {
 }
 .cloner-path {
   font-size: var(--fs-12);
-  color: #8b93a7;
+  color: var(--t2);
   margin: 6px 0 0;
   word-break: break-all;
 }
@@ -276,7 +276,7 @@ const swatches = computed(() => {
 }
 .cloner-hint {
   font-size: 12px;
-  color: #8b93a7;
+  color: var(--t2);
   margin: 8px 0 0;
   line-height: 1.5;
 }
@@ -334,7 +334,7 @@ const swatches = computed(() => {
 }
 .cloner-source {
   font-size: var(--fs-12);
-  color: #8b93a7;
+  color: var(--t2);
   margin: 0 0 10px;
 }
 .cloner-desc {

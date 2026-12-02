@@ -3,7 +3,7 @@
 // 背景（2026-11-26 刘总新需求）：
 //   ① 标题栏 💬 网页 AI 入口取消；
 //   ② 🐑 薅羊毛 / ⚔️ 圆桌 / 💡 提示词 三个决策项从开发者终端 ⋯ 菜单上移到底部控制坞（FloatingDock）；
-//   ③ 终端 ⋯ 三个点改成盾牌，菜单只留权限三档 + 测试不限流。
+//   ③ 终端 ⋯ 三个点改成盾牌，菜单收终端工具、权限三档 + 测试不限流。
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -42,7 +42,7 @@ describe("开发者终端输入栏 · 决策项已上移到底部坞", () => {
     expect(src).not.toContain("open-hub");
   });
 
-  it("终端 ⋯ 菜单收成盾牌：只留权限三档 + 测试不限流", () => {
+  it("终端 ⋯ 菜单收成盾牌：集中终端工具、权限三档 + 测试不限流", () => {
     const src = read(DEV);
     const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
     expect(barLeft).toContain("M12 3l8 3v6c0 5");
@@ -51,6 +51,25 @@ describe("开发者终端输入栏 · 决策项已上移到底部坞", () => {
     expect(barLeft).not.toContain("💡");
     expect(barLeft).toContain("perm-item");
     expect(barLeft).toContain("toggleTestUnlimited");
+  });
+
+  it("低频终端操作集中在工具菜单，右侧只保留截图、语音和主操作", () => {
+    const src = read(DEV);
+    const toolsStart = src.indexOf('class="mini-pop tools-pop"');
+    const permStart = src.indexOf('<div class="mini-head">权限', toolsStart);
+    const tools = src.slice(toolsStart, permStart);
+    expect(tools).toContain("clearTerminal()");
+    expect(tools).toContain("layout.requestOpenHubTab('multiend')");
+    expect(tools).toContain("runScrapling");
+
+    const rightStart = src.indexOf('<div class="bar-right">');
+    const sendStart = src.indexOf('class="send"', rightStart);
+    const right = src.slice(rightStart, sendStart);
+    expect(right).toContain('class="icon shot"');
+    expect(right).toContain('class="icon mic"');
+    expect(right).not.toContain('class="icon clear"');
+    expect(right).not.toContain('class="icon multi"');
+    expect(src).not.toContain("headMenuOpen");
   });
 
   it("「继续上次任务」气泡带 ✕：按任务 id 记忆关闭，任务本身保留", () => {

@@ -565,7 +565,7 @@ onMounted(async () => {
   font-size: var(--fs-12); line-height: 1.5; user-select: none;
 }
 .rank-trans-progress {
-  color: #9ec5ff;
+  color: var(--t2);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
 }
@@ -775,7 +775,7 @@ onMounted(async () => {
 }
 .rank-src.github {
   background: rgba(110, 84, 148, 0.18);
-  color: #a78bfa;
+  color: var(--accent);
 }
 .rank-src.gitee {
   background: rgba(200, 80, 60, 0.16);
@@ -896,7 +896,7 @@ onMounted(async () => {
 .rank-page-now {
   font-size: 12px;
   font-weight: 700;
-  color: #c4b5fd;
+  color: var(--accent);
   min-width: 96px;
   text-align: center;
 }

@@ -169,13 +169,13 @@
 .settings .mem-val.fix { color: #2ecc71; }
 .settings .mem-val.path { color: #d4d4d4; font-family: var(--font-mono); font-size: var(--fs-12); }
 .settings .mem-ts { flex-shrink: 0; font-size: var(--fs-12); color: #777; }
-.settings .mem-edit { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid #007acc; border-radius: var(--r-sm); background: #14141a; color: #fff; font-size: var(--fs-12); outline: none; }
+.settings .mem-edit { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--accent); border-radius: var(--r-sm); background: #14141a; color: #fff; font-size: var(--fs-12); outline: none; }
 .settings .mem-empty { margin: 8px 0 0; font-size: var(--fs-12); color: #666; }
 .settings .mem-foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
 .settings .intent-summary { color: var(--accent); font-family: var(--font-mono); word-break: break-all; }
 .settings .intent-misses { margin: 8px 0 0; padding-left: 18px; font-size: var(--fs-12); line-height: 1.7; color: #ff9d7a; }
 .settings .btn.mini { padding: 3px 8px; font-size: var(--fs-12); }
-.settings .btn.mini.primary { background: #007acc; border-color: #007acc; color: #fff; }
+.settings .btn.mini.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .settings .btn.mini.danger:hover:not(:disabled) { border-color: var(--c-alert); color: var(--c-alert); }
 .settings .btn.danger { border-color: var(--c-alert); color: var(--c-alert); }
 .settings .btn.danger:hover:not(:disabled) { background: rgba(231, 76, 60, 0.14); color: var(--c-alert); }
@@ -667,7 +667,7 @@
   flex: 1; min-height: 220px; max-height: calc(46vh / var(--ui-scale, 1)); overflow: auto; margin: 0;
   background: #0d1117; border: 1px solid var(--border-color); border-radius: var(--r-sm);
   padding: 10px 12px; font-family: var(--font-mono);
-  font-size: var(--fs-12); line-height: 1.55; color: #c9d1d9; white-space: pre-wrap; word-break: break-all;
+  font-size: var(--fs-12); line-height: 1.55; color: var(--t1); white-space: pre-wrap; word-break: break-all;
 }
 .settings .pkg-result { font-size: var(--fs-12); line-height: 1.6; color: var(--text-muted); white-space: pre-wrap; }
 .settings .pkg-result.ok { color: var(--success); }

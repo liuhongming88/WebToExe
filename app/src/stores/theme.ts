@@ -98,8 +98,8 @@ function apply(mode: ThemeMode, animate = true) {
 /** 主题色（强调色）预设：V8.4.44 起不再写死单一蓝紫，由客户自己在设置里选。
  *  只换「强调色」两档（常态 / 悬停），底色与文字灰阶不动 —— 换色不会破坏可读性。 */
 export const ACCENT_PRESETS = [
+  { key: "cyan",   label: "科技青", accent: "#22d3ee", hover: "#06b6d4" },
   { key: "azure",  label: "亮蓝", accent: "#4d6bfe", hover: "#3b5bdb" },
-  { key: "cyan",   label: "青",   accent: "#22b8cf", hover: "#15aabf" },
   { key: "green",  label: "绿",   accent: "#37b24d", hover: "#2f9e44" },
   { key: "amber",  label: "琥珀", accent: "#f59f00", hover: "#e08e00" },
   { key: "violet", label: "紫",   accent: "#8b5cf6", hover: "#7c3aed" },
@@ -116,7 +116,7 @@ function readAccent(): AccentKey {
   } catch {
     /* 忽略 */
   }
-  return "azure";
+  return "cyan";
 }
 
 /** 把强调色写进 CSS 变量：App.vue 里 --accent / --accent-hover 的默认值即被覆盖 */
@@ -190,9 +190,9 @@ export const useThemeStore = defineStore("theme", {
       // 避免「界面放大了、网页区还停在旧位置」。
       void import("./webchat").then((m) => m.useWebchatStore().updateBounds(true)).catch(() => null);
     },
-    /** 恢复默认外观：界面字号回到标准档、主题色回到默认亮蓝 */
+    /** 恢复默认外观：界面字号回到标准档、主题色回到默认科技青 */
     resetAppearance() {
-      this.setAccent("azure");
+      this.setAccent("cyan");
       this.setUiScale(SCALE_DEFAULT);
     },
     /** 蒙层/引导结束、模式切换完成后强制重新挂一遍主题，

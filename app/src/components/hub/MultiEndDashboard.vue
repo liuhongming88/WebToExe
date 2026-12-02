@@ -39,17 +39,17 @@
               <div class="panel">
                 <div class="panel-title">◉ 端态势总览</div>
                 <div class="hero-row">
-                  <div class="hero" style="--ac: #00f3ff">
+                  <div class="hero" style="--ac: var(--accent)">
                     <div class="hero-k">全部端</div>
                     <div class="hero-v">{{ stats.total }}</div>
                     <div class="hero-d">已装 {{ stats.found }}</div>
                   </div>
-                  <div class="hero" style="--ac: #34f5c5">
+                  <div class="hero" style="--ac: var(--c-ok)">
                     <div class="hero-k">在线</div>
                     <div class="hero-v">{{ stats.online }}</div>
                     <div class="hero-d">离线 {{ stats.offline }}</div>
                   </div>
-                  <div class="hero" style="--ac: #f59e0b">
+                  <div class="hero" style="--ac: var(--c-gold)">
                     <div class="hero-k">执行中</div>
                     <div class="hero-v">{{ stats.busy }}</div>
                     <div class="hero-d">待办 {{ stats.pending }}</div>
@@ -60,21 +60,21 @@
               <div class="panel">
                 <div class="panel-title">◈ 任务水位</div>
                 <div class="rings">
-                  <div class="ring" style="--rc: #00f3ff">
+                  <div class="ring" style="--rc: var(--accent)">
                     <svg viewBox="0 0 100 100" class="ring-svg">
                       <circle cx="50" cy="50" r="42" class="track" />
                       <circle cx="50" cy="50" r="42" class="val" :stroke-dasharray="`${pct(stats.online, stats.total)} 264`" />
                     </svg>
                     <div class="ring-txt"><b>{{ pct(stats.online, stats.total) }}%</b><span>在线率</span></div>
                   </div>
-                  <div class="ring" style="--rc: #34f5c5">
+                  <div class="ring" style="--rc: var(--c-ok)">
                     <svg viewBox="0 0 100 100" class="ring-svg">
                       <circle cx="50" cy="50" r="42" class="track" />
                       <circle cx="50" cy="50" r="42" class="val" :stroke-dasharray="`${pct(stats.done, Math.max(1, stats.done + stats.failed + stats.pending))} 264`" />
                     </svg>
                     <div class="ring-txt"><b>{{ stats.done }}</b><span>已完成</span></div>
                   </div>
-                  <div class="ring" style="--rc: #e879f9">
+                  <div class="ring" style="--rc: var(--accent)">
                     <svg viewBox="0 0 100 100" class="ring-svg">
                       <circle cx="50" cy="50" r="42" class="track" />
                       <circle cx="50" cy="50" r="42" class="val" :stroke-dasharray="`${pct(stats.busy, stats.total)} 264`" />
@@ -112,8 +112,8 @@
                 <svg class="topo-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                   <defs>
                     <linearGradient id="flow" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#00f3ff" stop-opacity="0.9" />
-                      <stop offset="100%" stop-color="#e879f9" stop-opacity="0.25" />
+                      <stop offset="0%" style="stop-color: var(--accent); stop-opacity: 0.9" />
+                      <stop offset="100%" style="stop-color: var(--accent); stop-opacity: 0.25" />
                     </linearGradient>
                   </defs>
                   <line
@@ -438,8 +438,8 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   position: fixed;
   inset: 0;
   z-index: 4000;
-  background: radial-gradient(circle at 50% 0%, #071522 0%, #03070d 60%, #010204 100%);
-  color: #cfeaf5;
+  background: radial-gradient(circle at 50% 0%, var(--surface-1) 0%, var(--surface-1) 60%, var(--surface-1) 100%);
+  color: var(--accent);
   overflow: hidden;
   font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
 }
@@ -482,6 +482,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   }
 }
 .cmd-orb {
+  display: none;
   position: absolute;
   border-radius: 50%;
   filter: blur(90px);
@@ -492,21 +493,21 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   height: 520px;
   left: -140px;
   top: -160px;
-  background: #0a4f6e;
+  background: var(--surface-2);
 }
 .orb-b {
   width: 480px;
   height: 480px;
   right: -120px;
   bottom: -160px;
-  background: #4a1f6e;
+  background: var(--surface-2);
 }
 .orb-c {
   width: 360px;
   height: 360px;
   left: 42%;
   top: 55%;
-  background: #0b5a4a;
+  background: var(--surface-2);
   opacity: 0.28;
 }
 .cmd-stars {
@@ -546,8 +547,8 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .head-bolt {
   font-size: 26px;
-  color: #00f3ff;
-  text-shadow: 0 0 16px rgba(0, 243, 255, 0.8);
+  color: var(--accent);
+  text-shadow: none;
   animation: pulse 2s ease-in-out infinite;
 }
 @keyframes pulse {
@@ -559,12 +560,12 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   font-size: 18px;
   font-weight: 800;
   letter-spacing: 3px;
-  color: #e6feff;
-  text-shadow: 0 0 12px rgba(0, 243, 255, 0.5);
+  color: var(--t1);
+  text-shadow: none;
 }
 .head-sub {
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
   margin-top: 2px;
 }
 .head-right {
@@ -577,7 +578,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #34f5c5;
+  color: var(--accent);
   font-weight: 700;
   letter-spacing: 1px;
 }
@@ -586,8 +587,8 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #34f5c5;
-  box-shadow: 0 0 10px #34f5c5;
+  background: var(--accent);
+  box-shadow: none;
   animation: blink 1.4s ease-in-out infinite;
 }
 @keyframes blink {
@@ -596,18 +597,18 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   }
 }
 .tick {
-  color: #5f8da3;
+  color: var(--t3);
   font-family: Consolas, monospace;
 }
 .badge {
   padding: 2px 9px;
   border-radius: 10px;
   border: 1px solid rgba(148, 163, 184, 0.4);
-  color: #94a3b8;
+  color: var(--t2);
 }
 .badge.on {
   border-color: rgba(52, 245, 197, 0.5);
-  color: #34f5c5;
+  color: var(--accent);
 }
 .close {
   width: 30px;
@@ -615,7 +616,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 8px;
   border: 1px solid rgba(0, 243, 255, 0.3);
   background: rgba(0, 243, 255, 0.06);
-  color: #9beef7;
+  color: var(--accent);
   font-size: 14px;
   cursor: pointer;
 }
@@ -648,8 +649,8 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border: 1px solid rgba(0, 243, 255, 0.16);
   border-radius: 10px;
   padding: 10px 12px;
-  box-shadow: inset 0 0 30px rgba(0, 243, 255, 0.04);
-  backdrop-filter: blur(2px);
+  box-shadow: none;
+  
 }
 .panel::before {
   content: "";
@@ -658,13 +659,13 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   top: -1px;
   width: 46px;
   height: 2px;
-  background: linear-gradient(90deg, #00f3ff, transparent);
+  background: linear-gradient(90deg, var(--accent), transparent);
 }
 .panel-title {
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 1px;
-  color: #7fe3ff;
+  color: var(--accent);
   margin-bottom: 10px;
 }
 .hero-row {
@@ -680,7 +681,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .hero-k {
   font-size: 12px;
-  color: #7fa4b8;
+  color: var(--t3);
 }
 .hero-v {
   font-size: 28px;
@@ -688,11 +689,11 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   font-family: Consolas, monospace;
   color: var(--ac);
   line-height: 1.1;
-  text-shadow: 0 0 14px color-mix(in srgb, var(--ac) 55%, transparent);
+  text-shadow: none;
 }
 .hero-d {
   font-size: 12px;
-  color: #5f8da3;
+  color: var(--t3);
   margin-top: 2px;
 }
 .rings {
@@ -720,7 +721,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   stroke: var(--rc);
   stroke-width: 7;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 4px var(--rc));
+  filter: none;
   transition: stroke-dasharray 0.6s ease;
 }
 .ring-txt {
@@ -735,18 +736,18 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .ring-txt b {
   font-size: 16px;
   font-family: Consolas, monospace;
-  color: #e6feff;
+  color: var(--t1);
 }
 .ring-txt span {
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
 }
 .legend {
   display: flex;
   gap: 14px;
   margin-top: 8px;
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
 }
 .legend .dot,
 .task-dot,
@@ -760,15 +761,15 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   margin-right: 5px;
 }
 .dot.ok {
-  background: #34f5c5;
-  box-shadow: 0 0 8px #34f5c5;
+  background: var(--accent);
+  box-shadow: none;
 }
 .dot.busy {
-  background: #f59e0b;
-  box-shadow: 0 0 8px #f59e0b;
+  background: var(--c-gold);
+  box-shadow: none;
 }
 .dot.off {
-  background: #475569;
+  background: var(--t3);
 }
 .ctrl-grid {
   display: grid;
@@ -780,7 +781,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 7px;
   border: 1px solid rgba(0, 243, 255, 0.24);
   background: rgba(0, 243, 255, 0.05);
-  color: #bfe9f5;
+  color: var(--accent);
   font-size: 13px;
   cursor: pointer;
   text-align: left;
@@ -798,7 +799,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .ctrl.primary {
   background: linear-gradient(90deg, rgba(0, 243, 255, 0.22), rgba(232, 121, 249, 0.16));
   border-color: rgba(0, 243, 255, 0.55);
-  color: #eaffff;
+  color: var(--t1);
   font-weight: 700;
 }
 .ctrl.ghost {
@@ -806,18 +807,18 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .ctrl.on {
   border-color: rgba(52, 245, 197, 0.5);
-  color: #34f5c5;
+  color: var(--accent);
 }
 .root {
   margin-top: 8px;
   font-size: 12px;
-  color: #5f8da3;
+  color: var(--t3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .root.warn {
-  color: #f59e0b;
+  color: var(--c-gold);
 }
 .merge {
   margin: 8px 0 0;
@@ -827,7 +828,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 6px;
   padding: 8px;
   font-size: 12px;
-  color: #8fb8c8;
+  color: var(--t2);
   white-space: pre-wrap;
 }
 .col-center {
@@ -855,7 +856,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   opacity: 0.9;
 }
 .link.busy {
-  stroke: #f59e0b !important;
+  stroke: var(--c-gold) !important;
   animation-duration: 0.7s;
 }
 @keyframes dash {
@@ -864,8 +865,8 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   }
 }
 .packet {
-  fill: #00f3ff;
-  filter: drop-shadow(0 0 2px #00f3ff);
+  fill: var(--accent);
+  filter: none;
 }
 .core {
   position: absolute;
@@ -892,8 +893,8 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #00f3ff;
-  box-shadow: 0 0 10px #00f3ff;
+  background: var(--accent);
+  box-shadow: none;
 }
 .core-ring::before {
   top: -3px;
@@ -921,7 +922,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 50%;
   background: radial-gradient(circle, rgba(0, 243, 255, 0.18), rgba(3, 10, 18, 0.9) 70%);
   border: 1px solid rgba(0, 243, 255, 0.5);
-  box-shadow: 0 0 40px rgba(0, 243, 255, 0.25), inset 0 0 26px rgba(232, 121, 249, 0.15);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -930,28 +931,28 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .core.busy .core-inner {
   border-color: rgba(245, 158, 11, 0.7);
-  box-shadow: 0 0 46px rgba(245, 158, 11, 0.35), inset 0 0 26px rgba(245, 158, 11, 0.2);
+  box-shadow: none;
 }
 .core-name {
   font-size: 13px;
   font-weight: 800;
   letter-spacing: 2px;
-  color: #e6feff;
+  color: var(--t1);
 }
 .core-sub {
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
 }
 .core-num {
   font-size: 24px;
   font-family: Consolas, monospace;
   font-weight: 800;
-  color: #00f3ff;
-  text-shadow: 0 0 14px rgba(0, 243, 255, 0.6);
+  color: var(--accent);
+  text-shadow: none;
 }
 .core-num span {
   font-size: 13px;
-  color: #5f8da3;
+  color: var(--t3);
 }
 .node {
   position: absolute;
@@ -962,7 +963,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 8px;
   border: 1px solid rgba(0, 243, 255, 0.28);
   background: rgba(6, 18, 28, 0.86);
-  color: #bfe9f5;
+  color: var(--accent);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -973,13 +974,13 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .node:hover,
 .node.sel {
   border-color: rgba(0, 243, 255, 0.8);
-  box-shadow: 0 0 18px rgba(0, 243, 255, 0.35);
+  box-shadow: none;
   transform: translate(-50%, -50%) scale(1.05);
   z-index: 3;
 }
 .node.busy {
   border-color: rgba(245, 158, 11, 0.75);
-  box-shadow: 0 0 20px rgba(245, 158, 11, 0.4);
+  box-shadow: none;
 }
 .node.offline {
   opacity: 0.42;
@@ -988,28 +989,28 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .node-dot {
   width: 7px;
   height: 7px;
-  background: #34f5c5;
-  box-shadow: 0 0 8px #34f5c5;
+  background: var(--accent);
+  box-shadow: none;
 }
 .node.busy .node-dot {
-  background: #f59e0b;
-  box-shadow: 0 0 8px #f59e0b;
+  background: var(--c-gold);
+  box-shadow: none;
 }
 .node.offline .node-dot {
-  background: #475569;
+  background: var(--t3);
   box-shadow: none;
 }
 .node-name {
   font-size: 13px;
   font-weight: 700;
-  color: #e6feff;
+  color: var(--t1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .node-meta {
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1017,7 +1018,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .node-pid {
   font-size: 12px;
   font-family: Consolas, monospace;
-  color: #5f8da3;
+  color: var(--t3);
 }
 .detail {
   border: 1px solid rgba(0, 243, 255, 0.24);
@@ -1033,25 +1034,25 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .detail-name {
   font-weight: 800;
-  color: #e6feff;
+  color: var(--t1);
 }
 .detail-kind {
-  color: #7fa4b8;
+  color: var(--t3);
 }
 .detail-status {
-  color: #34f5c5;
+  color: var(--accent);
 }
 .detail-status.busy {
-  color: #f59e0b;
+  color: var(--c-gold);
 }
 .detail-status.offline {
-  color: #64748b;
+  color: var(--t3);
 }
 .detail-close {
   margin-left: auto;
   border: 1px solid rgba(0, 243, 255, 0.28);
   background: transparent;
-  color: #9beef7;
+  color: var(--accent);
   border-radius: 6px;
   font-size: 12px;
   padding: 2px 8px;
@@ -1064,7 +1065,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   flex-wrap: wrap;
   margin-top: 6px;
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
 }
 .detail-row em {
   font-style: normal;
@@ -1072,10 +1073,10 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 4px;
   background: rgba(0, 243, 255, 0.08);
   border: 1px solid rgba(0, 243, 255, 0.2);
-  color: #9beef7;
+  color: var(--accent);
 }
 .detail-row em.gw {
-  color: #34f5c5;
+  color: var(--accent);
   border-color: rgba(52, 245, 197, 0.3);
 }
 .detail-row.path {
@@ -1092,7 +1093,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .mini {
   border: 1px solid rgba(0, 243, 255, 0.26);
   background: rgba(0, 243, 255, 0.06);
-  color: #bfe9f5;
+  color: var(--accent);
   border-radius: 6px;
   font-size: 12px;
   padding: 4px 10px;
@@ -1111,7 +1112,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   overflow: auto;
   font-family: Consolas, monospace;
   font-size: 12px;
-  color: #8fb8c8;
+  color: var(--t2);
   background: rgba(0, 0, 0, 0.35);
   border-radius: 6px;
   padding: 6px 8px;
@@ -1124,7 +1125,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .empty {
   font-size: 12px;
-  color: #5f8da3;
+  color: var(--t3);
   padding: 4px 0;
 }
 .tasks {
@@ -1142,28 +1143,28 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .task-dot {
   width: 7px;
   height: 7px;
-  background: #64748b;
+  background: var(--t3);
 }
 .task.running .task-dot {
-  background: #f59e0b;
-  box-shadow: 0 0 8px #f59e0b;
+  background: var(--c-gold);
+  box-shadow: none;
 }
 .task.done .task-dot {
-  background: #34f5c5;
-  box-shadow: 0 0 8px #34f5c5;
+  background: var(--accent);
+  box-shadow: none;
 }
 .task.failed .task-dot {
-  background: #f87171;
-  box-shadow: 0 0 8px #f87171;
+  background: var(--c-alert);
+  box-shadow: none;
 }
 .task-title {
-  color: #cfeaf5;
+  color: var(--accent);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .task-end {
-  color: #7fa4b8;
+  color: var(--t3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1177,18 +1178,18 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .task-bar i {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, #00f3ff, #e879f9);
+  background: var(--accent);
   transition: width 0.5s ease;
 }
 .task-state {
-  color: #7fa4b8;
+  color: var(--t3);
   text-align: right;
 }
 .task.done .task-state {
-  color: #34f5c5;
+  color: var(--accent);
 }
 .task.failed .task-state {
-  color: #f87171;
+  color: var(--c-alert);
 }
 .console textarea {
   width: 100%;
@@ -1197,7 +1198,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   background: rgba(0, 0, 0, 0.4);
   border: 1px solid rgba(0, 243, 255, 0.22);
   border-radius: 7px;
-  color: #d8f8ff;
+  color: var(--accent);
   font-size: 13px;
   font-family: Consolas, "Microsoft YaHei", monospace;
   padding: 8px;
@@ -1205,7 +1206,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 }
 .console textarea:focus {
   border-color: rgba(0, 243, 255, 0.6);
-  box-shadow: 0 0 14px rgba(0, 243, 255, 0.15);
+  box-shadow: none;
 }
 .console-row {
   display: flex;
@@ -1218,14 +1219,14 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid rgba(0, 243, 255, 0.16);
   cursor: pointer;
 }
 .seg.on {
-  color: #e6feff;
+  color: var(--t1);
   border-color: rgba(0, 243, 255, 0.55);
   background: rgba(0, 243, 255, 0.1);
 }
@@ -1238,7 +1239,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   border-radius: 7px;
   border: 1px solid rgba(0, 243, 255, 0.6);
   background: linear-gradient(90deg, rgba(0, 243, 255, 0.28), rgba(232, 121, 249, 0.24));
-  color: #eaffff;
+  color: var(--t1);
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -1253,7 +1254,7 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
 .hint {
   margin-top: 6px;
   font-size: 12px;
-  color: #5f8da3;
+  color: var(--t3);
 }
 .stream {
   flex: 1;
@@ -1278,40 +1279,40 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   padding-left: 7px;
 }
 .stream-line.ok {
-  border-color: #34f5c5;
+  border-color: var(--accent);
 }
 .stream-line.warn {
-  border-color: #f59e0b;
+  border-color: var(--c-gold);
 }
 .stream-line.err {
-  border-color: #f87171;
+  border-color: var(--c-alert);
 }
 .stream-ts {
   flex: 0 0 auto;
   font-family: Consolas, monospace;
-  color: #5f8da3;
+  color: var(--t3);
 }
 .stream-msg {
-  color: #9fc6d6;
+  color: var(--t2);
 }
 .health-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 12px;
-  color: #6f9db3;
+  color: var(--t3);
   padding: 3px 0;
 }
 .health-row b {
-  color: #bfe9f5;
+  color: var(--accent);
   font-family: Consolas, monospace;
   font-weight: 600;
 }
 .health-row b.ok {
-  color: #34f5c5;
+  color: var(--accent);
 }
 .health-row b.warn {
-  color: #f59e0b;
+  color: var(--c-gold);
 }
 .cmd-foot {
   display: flex;
@@ -1321,13 +1322,13 @@ async function runSubtask(t: { id: string; title: string; endId: string | null; 
   margin-top: 8px;
   border-top: 1px solid rgba(0, 243, 255, 0.14);
   font-size: 12px;
-  color: #4f7a8e;
+  color: var(--t3);
 }
 .foot-live {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #34f5c5;
+  color: var(--accent);
 }
 .cmd-enter-active,
 .cmd-leave-active {

@@ -60,10 +60,10 @@ const pct = computed(() =>
 .plan-pipe {
   margin: 0 12px 10px;
   padding: 10px 14px 12px;
-  border: 1px solid #22d3ee33;
+  border: 1px solid var(--accent)33;
   border-radius: 12px;
   background: linear-gradient(180deg, #0b1428ee, #0a1224ee);
-  box-shadow: 0 0 0 1px #22d3ee11 inset, 0 8px 24px #00000044;
+  box-shadow: 0 0 0 1px var(--accent)11 inset, 0 8px 24px #00000044;
 }
 .pp-head {
   display: flex;
@@ -79,7 +79,7 @@ const pct = computed(() =>
   letter-spacing: 0.5px;
 }
 .pp-title b {
-  color: #22d3ee;
+  color: var(--accent);
   font-weight: 700;
 }
 .pp-pct {
@@ -139,8 +139,8 @@ const pct = computed(() =>
   font-size: var(--fs-12);
 }
 .pp-role {
-  color: #a78bfa;
-  border: 1px solid #a78bfa44;
+  color: var(--accent);
+  border: 1px solid var(--accent)44;
   border-radius: 999px;
   padding: 0 6px;
 }
@@ -157,12 +157,12 @@ const pct = computed(() =>
 
 /* 状态着色：doing 霓虹脉冲、done 绿、failed 红、pending 灰 */
 .pp-step.doing .pp-dot {
-  border-color: #22d3ee;
-  box-shadow: 0 0 10px #22d3ee88, 0 0 2px #22d3ee;
+  border-color: var(--accent);
+  box-shadow: 0 0 10px var(--accent)88, 0 0 2px var(--accent);
   animation: pp-pulse 1.6s ease-in-out infinite;
 }
 .pp-step.doing .pp-st {
-  color: #22d3ee;
+  color: var(--accent);
   font-weight: 700;
 }
 .pp-step.done .pp-dot {
@@ -184,10 +184,10 @@ const pct = computed(() =>
   opacity: 0.7;
 }
 .pp-line.done {
-  background: linear-gradient(90deg, #34d399, #22d3ee);
+  background: linear-gradient(90deg, #34d399, var(--accent));
 }
 .pp-line.doing {
-  background: linear-gradient(90deg, #22d3ee, #1d2c52);
+  background: linear-gradient(90deg, var(--accent), #1d2c52);
 }
 .pp-line.failed {
   background: var(--c-alert);
@@ -204,16 +204,16 @@ const pct = computed(() =>
 .pp-fill {
   height: 100%;
   border-radius: 4px;
-  background: linear-gradient(90deg, #22d3ee, #a78bfa, #34d399);
+  background: linear-gradient(90deg, var(--accent), var(--accent), #34d399);
   transition: width 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes pp-pulse {
   0%,
   100% {
-    box-shadow: 0 0 6px #22d3ee66;
+    box-shadow: 0 0 6px var(--accent)66;
   }
   50% {
-    box-shadow: 0 0 14px #22d3eebb;
+    box-shadow: 0 0 14px var(--accent)bb;
   }
 }
 </style>

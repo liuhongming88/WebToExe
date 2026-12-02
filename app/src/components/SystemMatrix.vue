@@ -473,25 +473,25 @@ const fortresses = [
 .mx-bolt { font-size: 22px; filter: drop-shadow(0 0 8px rgba(0, 243, 255, 0.9)); animation: mxPulse 2s ease-in-out infinite; }
 .mx-title {
   font-size: 18px; font-weight: 800; letter-spacing: 3px;
-  background: linear-gradient(90deg, #00f3ff, #e879f9);
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .mx-sub { font-size: var(--fs-12); color: rgba(0, 243, 255, 0.6); letter-spacing: 0.5px; margin-top: 2px; }
 .mx-head-right { display: flex; align-items: center; gap: 12px; }
 .mx-live {
   display: inline-flex; align-items: center; gap: 6px;
-  font-family: Consolas, monospace; font-size: 12px; color: #34f5c5;
+  font-family: Consolas, monospace; font-size: 12px; color: var(--accent);
   border: 1px solid rgba(52, 245, 197, 0.4); border-radius: 8px; padding: 4px 10px;
   background: rgba(52, 245, 197, 0.06);
 }
-.mx-live i { width: 7px; height: 7px; border-radius: 50%; background: #34f5c5; box-shadow: 0 0 8px #34f5c5; animation: mxPulse 1.2s ease-in-out infinite; }
+.mx-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); animation: mxPulse 1.2s ease-in-out infinite; }
 .mx-badge {
-  font-family: Consolas, monospace; font-size: 12px; color: #00f3ff;
+  font-family: Consolas, monospace; font-size: 12px; color: var(--accent);
   border: 1px solid rgba(0, 243, 255, 0.4); border-radius: 8px; padding: 4px 10px; background: rgba(0, 243, 255, 0.08);
 }
 .mx-close {
   width: 30px; height: 30px; border-radius: 8px; cursor: pointer;
-  border: 1px solid rgba(0, 243, 255, 0.3); background: transparent; color: #00f3ff; font-size: 14px; transition: all 0.18s;
+  border: 1px solid rgba(0, 243, 255, 0.3); background: transparent; color: var(--accent); font-size: 14px; transition: all 0.18s;
 }
 .mx-close:hover { background: rgba(0, 243, 255, 0.15); box-shadow: 0 0 12px rgba(0, 243, 255, 0.4); }
 
@@ -507,7 +507,7 @@ const fortresses = [
   font-size: 10px; letter-spacing: 0; font-weight: 600; color: #9beef7;
   border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 999px; padding: 2px 8px; background: rgba(0, 243, 255, 0.06);
 }
-.mx-chip.hot { color: #e879f9; border-color: rgba(232, 121, 249, 0.4); background: rgba(232, 121, 249, 0.08); }
+.mx-chip.hot { color: var(--accent); border-color: rgba(232, 121, 249, 0.4); background: rgba(232, 121, 249, 0.08); }
 
 /* 核心指标 */
 .mx-heroes { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
@@ -546,8 +546,8 @@ const fortresses = [
 .bar { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 4px; }
 .bar-n { font-size: 10px; font-family: Consolas, monospace; color: rgba(0, 243, 255, 0.7); }
 .bar-track { width: 100%; height: 100px; display: flex; align-items: flex-end; border-radius: 8px; background: rgba(0, 243, 255, 0.05); overflow: hidden; }
-.bar-track i { display: block; width: 100%; background: linear-gradient(180deg, #00f3ff, rgba(0, 243, 255, 0.25)); box-shadow: 0 0 10px rgba(0, 243, 255, 0.4); transition: height 0.2s linear; }
-.bar:hover .bar-track i { background: linear-gradient(180deg, #e879f9, rgba(232, 121, 249, 0.3)); }
+.bar-track i { display: block; width: 100%; background: linear-gradient(180deg, var(--accent), rgba(0, 243, 255, 0.25)); box-shadow: 0 0 10px rgba(0, 243, 255, 0.4); transition: height 0.2s linear; }
+.bar:hover .bar-track i { background: linear-gradient(180deg, var(--accent), rgba(232, 121, 249, 0.3)); }
 .bar-d { font-size: 9px; font-family: Consolas, monospace; color: rgba(216, 248, 255, 0.4); }
 
 /* 实时脉搏 */
@@ -559,7 +559,7 @@ const fortresses = [
   animation: mxFadeIn 0.5s ease both; animation-delay: calc(var(--i) * 60ms);
 }
 .pulse-item:hover { background: rgba(0, 243, 255, 0.08); }
-.pulse-hash { font-family: Consolas, monospace; font-size: var(--fs-12); color: #00f3ff; }
+.pulse-hash { font-family: Consolas, monospace; font-size: var(--fs-12); color: var(--accent); }
 .pulse-date { font-family: Consolas, monospace; font-size: var(--fs-12); color: rgba(0, 243, 255, 0.5); }
 .pulse-subj { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -571,7 +571,7 @@ const fortresses = [
   transition: border-color 0.18s, transform 0.18s;
 }
 .mx-cell:hover { border-color: rgba(0, 243, 255, 0.55); transform: translateY(-2px); }
-.mx-cell-v { font-family: Consolas, monospace; font-size: 20px; font-weight: 800; color: #00f3ff; line-height: 1.1; }
+.mx-cell-v { font-family: Consolas, monospace; font-size: 20px; font-weight: 800; color: var(--accent); line-height: 1.1; }
 .mx-cell-k { font-size: var(--fs-12); font-weight: 700; color: #9beef7; margin-top: 3px; }
 .mx-cell-d { font-size: 10px; color: rgba(216, 248, 255, 0.45); margin-top: 2px; line-height: 1.4; }
 
@@ -586,9 +586,9 @@ const fortresses = [
 .chain-item { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; margin-bottom: 6px; background: rgba(0, 243, 255, 0.02); opacity: 0.55; }
 .chain-item.on { opacity: 1; background: rgba(0, 243, 255, 0.05); }
 .chain-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: rgba(216, 248, 255, 0.3); flex-shrink: 0; }
-.chain-item.on .chain-dot { background: #34f5c5; box-shadow: 0 0 8px #34f5c5; }
+.chain-item.on .chain-dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .chain-t { font-size: var(--fs-13); font-weight: 700; color: #9beef7; display: flex; align-items: center; gap: 8px; }
-.chain-t em { font-style: normal; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(52, 245, 197, 0.4); color: #34f5c5; background: rgba(52, 245, 197, 0.08); }
+.chain-t em { font-style: normal; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(52, 245, 197, 0.4); color: var(--accent); background: rgba(52, 245, 197, 0.08); }
 .chain-item:not(.on) .chain-t em { border-color: rgba(251, 191, 36, 0.4); color: #fbbf24; background: rgba(251, 191, 36, 0.08); }
 .chain-d { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.55); margin-top: 2px; }
 
@@ -604,7 +604,7 @@ const fortresses = [
 .tl-item { display: flex; gap: 12px; padding: 6px 10px; border-radius: 8px; }
 .tl-item.cur { background: rgba(0, 243, 255, 0.08); border: 1px solid rgba(0, 243, 255, 0.3); }
 .tl-ver {
-  font-family: Consolas, monospace; font-size: var(--fs-12); color: #00f3ff;
+  font-family: Consolas, monospace; font-size: var(--fs-12); color: var(--accent);
   border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 6px; padding: 2px 8px; white-space: nowrap; align-self: flex-start;
 }
 .tl-item.cur .tl-ver { background: rgba(0, 243, 255, 0.15); }
@@ -618,7 +618,7 @@ const fortresses = [
 }
 .mx-credit { font-size: var(--fs-12); color: rgba(0, 243, 255, 0.45); font-family: Consolas, monospace; }
 .mx-update {
-  font-size: 12px; color: #00f3ff; cursor: pointer;
+  font-size: 12px; color: var(--accent); cursor: pointer;
   border: 1px solid rgba(0, 243, 255, 0.35); border-radius: 8px; padding: 6px 14px;
   background: rgba(0, 243, 255, 0.08); transition: all 0.18s;
 }

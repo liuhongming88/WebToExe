@@ -64,6 +64,14 @@ import { useVoiceStore } from "../../stores/voice";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
+// 悬浮助手表情：科技蓝机器人五态（256px，压缩后共约 570KB）
+import botHappy from "../../assets/assistant/happy.png";
+import botNeutral from "../../assets/assistant/neutral.png";
+import botThinking from "../../assets/assistant/thinking.png";
+import botRunning from "../../assets/assistant/running.png";
+import botExcited from "../../assets/assistant/excited.png";
+import botAngry from "../../assets/assistant/angry.png";
+import botSad from "../../assets/assistant/sad.png";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -90,6 +98,22 @@ const router = useRouter();
 // ===== 3D 助手情绪系统（统一状态源：stores/assistantPhase）=====
 // 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
 const assistant = useAssistantPhaseStore();
+/** 悬浮球表情：待机微笑 / 思考托腮 / 执行带速度线 / 成功欢呼 / 失败生气 / 主动中止难过 */
+const botFace = computed(() => {
+  switch (assistant.phase) {
+    case "error":
+      return orchestrator.phase === "aborted" ? botSad : botAngry;
+    case "success":
+      return botExcited;
+    case "working":
+      return botRunning;
+    case "thinking":
+      // 聆听 / 播报也归在 thinking 相位，保持平静；真正拆解任务时才托腮
+      return assistant.listening || assistant.speaking ? botNeutral : botThinking;
+    default:
+      return botHappy;
+  }
+});
 /** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
 
 // ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
@@ -1560,6 +1584,7 @@ onBeforeUnmount(() => {
         <div class="rail-brand" title="WebToExeLhm AI 软件工厂">
           <span class="rail-brand-main">WebToExeLhm</span>
           <span class="rail-brand-sub">AI 软件工厂</span>
+          <span class="rail-build" title="构建引擎"><i></i>BUILD</span>
         </div>
         <!-- 构建产物列表（原中栏板块下沉到左栏） -->
         <div class="rail-list">
@@ -1938,17 +1963,17 @@ onBeforeUnmount(() => {
     <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
-    <!-- 🤖 3D 助手挂件（右下角，接入中枢总控 Agent 状态机）：
-         展开态显示 3D 形象（实时随 orchestrator.phase 换形态/动画），收起态缩成角落小圆钮。
-         点形象 = 直接语音直连总控；右键 = 打开设置/收起/播报开关/切换形象 -->
+    <!-- 🤖 助手悬浮球（右下角，直径 3cm，科技蓝机器人五态表情）：
+         单击 = 直接语音对话；右键 = 设置 / 播报开关 -->
     <div class="assistant-float" @contextmenu="openAssistantMenu">
       <button
         class="assistant-mini"
+        :class="assistant.phase"
         :title="`单击：语音对话 · 右键：菜单（${assistant.emotion.label}）`"
         :aria-label="`单击：语音对话 · 右键：菜单（${assistant.emotion.label}）`"
         @click="startAssistantTalk"
       >
-        {{ assistant.emotion.emoji }}
+        <img class="assistant-bot" :src="botFace" alt="" draggable="false" />
       </button>
       <transition name="fade">
         <div v-if="assistantHint" class="assistant-hint">{{ assistantHint }}</div>
@@ -1993,13 +2018,13 @@ onBeforeUnmount(() => {
   content: "";
   position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
   transform: translateX(-50%);
-  background: var(--accent);
-  opacity: 0.6;
-  transition: opacity 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+  background: var(--line);
+  opacity: 1;
+  transition: background 0.12s ease, width 0.12s ease;
 }
 .split:hover::before {
-  width: 2px; opacity: 1;
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 90%, transparent), 0 0 2px color-mix(in srgb, var(--accent) 90%, transparent);
+  width: 2px;
+  background: var(--accent);
 }
 /* 右分隔线的线固定在右栏左缘（覆盖上面居中定位） */
 .split.split-r::before { left: 0; transform: none; }
@@ -2014,9 +2039,9 @@ onBeforeUnmount(() => {
 /* 深空指挥舱：左栏是「底层」，不与中栏争视线——无亮蓝竖线、无虚线呼吸框，
    只用常规分隔线；发光只留给「进行中的节点」和主按钮。令牌见 styles/tokens.css */
 .rail {
-  width: 340px; flex-shrink: 0; min-width: 240px;
+  width: 300px; flex-shrink: 0; min-width: 240px;
   display: flex; flex-direction: column;
-  padding: 8px; background: var(--surface-0);
+  padding: 6px; background: var(--surface-0);
   border-right: 1px solid var(--line);
   overflow: hidden;
   transition: width 0.2s ease;
@@ -2031,19 +2056,21 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%; box-sizing: border-box;
   display: flex; align-items: center; gap: 8px;
-  padding: 9px 10px; border: 1px solid transparent; border-radius: var(--r-sm);
+  padding: 7px 9px; border: 1px solid transparent; border-radius: var(--r-sm);
   background: transparent; color: var(--t2);
-  font-size: 14px; font-weight: 400; text-align: left; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 12px; font-weight: 400;
+  text-align: left; white-space: nowrap;
   cursor: pointer; transition: background var(--dur) ease, color var(--dur) ease;
 }
-.rail-btn svg { flex-shrink: 0; }
+.rail-btn svg { flex-shrink: 0; color: var(--accent); opacity: 0.9; }
+.rail-btn.active svg { opacity: 1; }
 .rail-btn .txt { overflow: hidden; text-overflow: ellipsis; }
 .rail-btn:hover { background: var(--ink-1); color: var(--t1); }
-/* 选中态：中性填充 + 左侧 2px 发光蓝指示条 + 文字提亮，靠「面」而不是「框」来区分 */
+/* 选中态：中性填充 + 左侧 2px 暖橙游标，不用发光 */
 .rail-btn.active { background: var(--ink-1); color: var(--t1); font-weight: 600; }
 .rail-btn.active::before {
-  content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px;
-  border-radius: 2px; background: var(--c-glow); box-shadow: var(--glow-md);
+  content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2px;
+  border-radius: 0; background: var(--accent); box-shadow: none;
 }
 .rail-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 /* 「项目文件」按钮上的问题计数徽标：有错误时红底，提醒用户去问题面板定位 */
@@ -2064,36 +2091,47 @@ onBeforeUnmount(() => {
   display: flex; flex-direction: column; gap: 2px;
   border-top: 1px solid var(--line);
 }
-/* 左栏顶部：品牌区（主标 + 副标）。高级感靠字重对比与字距，不靠加粗到 800 */
+/* 左栏顶部：品牌区（主标 + 副标）。等宽字体 + 字距承担「终端铭牌」气质 */
 .rail-brand {
   display: flex; align-items: baseline; justify-content: center; gap: 6px; flex-shrink: 0;
-  padding: 4px 4px 10px; user-select: none; text-align: center;
+  padding: 4px 4px 9px; user-select: none; text-align: center;
 }
 .rail-brand-main {
-  font-size: 15px; font-weight: 600; letter-spacing: 0.06em;
+  font-family: var(--font-mono);
+  font-size: 13px; font-weight: 600; letter-spacing: 0.02em;
   line-height: 1.2; color: var(--t1); white-space: nowrap;
   transition: color var(--dur) ease;
 }
 .rail-brand-sub {
-  font-size: 12px; font-weight: 400; letter-spacing: 0.18em;
+  font-family: var(--font-mono);
+  font-size: 11px; font-weight: 400; letter-spacing: 0.08em;
   color: var(--t3); white-space: nowrap;
   transition: color var(--dur) ease;
 }
-.rail-brand:hover .rail-brand-main { color: var(--c-glow); }
+.rail-brand:hover .rail-brand-main { color: var(--accent); }
 .rail-brand:hover .rail-brand-sub { color: var(--t2); }
-/* 全局设置：贴底 48px 高，与中栏控制坞、右侧日志折叠条同高同底色，
+/* 构建标识：与标题栏同一套方块灯，让左栏铭牌自带「工厂」身份 */
+.rail-build {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 0 4px;
+  border: 1px solid var(--line); border-radius: 2px;
+  font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.06em;
+  line-height: 14px; color: var(--t3); user-select: none;
+}
+.rail-build i { width: 4px; height: 4px; background: var(--t3); flex: 0 0 auto; }
+/* 全局设置：贴底 44px 高，与中栏控制坞、右侧日志折叠条同高同底色，
    上方用一条常规分隔线，底边与另两条底栏横向平齐。
-   宽度补齐左右各 8px 的内边距（calc(100% + 16px)），避免左侧短一截。 */
+   宽度补齐左右各 6px 的内边距（calc(100% + 12px)），避免左侧短一截。 */
 .rail-btn.bottom {
-  width: calc(100% + 16px); height: 48px; box-sizing: border-box;
-  margin: 0 -8px -8px; padding: 0 18px;
+  width: calc(100% + 12px); height: 44px; box-sizing: border-box;
+  margin: 0 -6px -6px; padding: 0 15px;
   border: none;
   border-top: 1px solid var(--line);
   border-radius: 0;
 }
 .rail-btn.bottom:hover { background: var(--surface-1); border-top: 1px solid var(--line); }
 .rail-btn.bottom.active { background: var(--surface-1); }
-.rail-btn.bottom.active::before { top: 12px; bottom: 12px; }
+.rail-btn.bottom.active::before { top: 10px; bottom: 10px; }
 
 /* 自定义指令下拉：从工具条右侧展开，不撑宽左栏 */
 .rail-menu-wrap { position: relative; }
@@ -2101,11 +2139,12 @@ onBeforeUnmount(() => {
   position: absolute; left: calc(100% + 6px); top: 0; z-index: 70;
   min-width: 180px; max-width: 300px; display: flex; flex-direction: column; gap: 1px;
   padding: 4px; background: var(--surface-2);
-  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong); border-radius: var(--r-lg);
   box-shadow: var(--shadow-panel);
+  font-family: var(--font-mono);
 }
 .rail-pop-item {
-  text-align: left; white-space: nowrap; font-size: 13px; padding: 8px 10px;
+  text-align: left; white-space: nowrap; font-size: 12px; padding: 7px 9px;
   border: none; border-radius: var(--r-sm); background: transparent;
   color: var(--t1); cursor: pointer; font-family: inherit;
 }
@@ -2120,12 +2159,17 @@ onBeforeUnmount(() => {
 /* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
   flex: 1; display: flex; flex-direction: column;
-  /* 最小宽度按 UI 缩放折算：CSS zoom 下 640px 会被放大（110% → 704px），
-     叠加右栏 380px 后会超过窗口，导致中栏压到右栏、输入框越界。
-     除以 --ui-scale 后，物理最小宽仍约 640px，110% 缩放下不再溢出。 */
-  min-width: calc(640px / var(--ui-scale, 1));
+  /* 中栏只负责填满 work-zone：这里不能再写「640px 硬最小宽度」。
+     硬最小宽只会让中栏在窄视口溢出父容器、盖住右栏（右栏是兄弟节点，不会被挤走）。
+     640px 的可读下限由拖拽逻辑（CENTER_MIN_W）和右栏宽度上限共同保证。 */
+  min-width: 0;
   min-height: 0;
-  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--bg-base);
+  border-right: 1px solid var(--line);
+  /* 蓝图网格：只在画布底层铺极淡十字线，网页/终端自身内容不受影响 */
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 24px 24px,
+    var(--bg-base);
   overflow: hidden; position: relative;
 }
 /* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里）。
@@ -2141,36 +2185,37 @@ onBeforeUnmount(() => {
   min-height: 56px; max-height: 62%;
   /* 顶部 6px 留给拖动条命中区，不遮住思考轨迹的标题行 */
   padding-top: 6px;
-  margin: 0 12px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: rgba(17, 17, 17, 0.92);
-  backdrop-filter: blur(6px);
+  margin: 0 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 20px 20px,
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 20px 20px,
+    var(--surface-1);
   overflow: hidden;
   position: relative;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-panel);
   /* 控制台气泡弹出 / 收起时高度平滑过渡（拖动时由 .brain-resizing 关掉） */
   transition: box-shadow 0.15s ease, border-color 0.15s ease, height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
-:global(:root[data-theme="light"]) .brain-zone { background: rgba(250, 251, 253, 0.96); }
-/* 上边缘拖动条：极细亮蓝握把，悬停/拖动时点亮并加高命中区 */
+:global(:root[data-theme="light"] .brain-zone) { background: var(--surface-1); }
+/* 上边缘拖动条：做成刻度尺，悬停/拖动时刻度变强调色（蓝图编译器的细节语言） */
 .brain-resize {
   position: absolute; top: 0; left: 0; right: 0; height: 9px;
   z-index: 5; cursor: row-resize; touch-action: none;
   display: flex; align-items: center; justify-content: center;
 }
 .brain-grip {
-  width: 42px; height: 3px; border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 45%, transparent);
-  transition: background 0.15s ease, box-shadow 0.15s ease, width 0.15s ease;
+  width: 64px; height: 5px; border-radius: 0;
+  background: repeating-linear-gradient(90deg, var(--line-strong) 0 1px, transparent 1px 6px);
+  transition: width 0.12s ease;
 }
 .brain-resize:hover .brain-grip,
 .brain-zone.brain-resizing .brain-grip {
-  width: 64px;
-  background: var(--accent);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 90%, transparent);
+  width: 96px;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 1px, transparent 1px 6px);
 }
-.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); transition: none; }
+.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: none; transition: none; }
 /* 两个面板都收起时只剩需求输入栏：高度自动压在 60px，拖动条隐藏（没内容可拉高） */
 .brain-zone.brain-collapsed .brain-resize { display: none; }
 /* 只剩控制台气泡：去掉顶部拖动条留白，气泡在条内垂直居中；
@@ -2199,21 +2244,19 @@ onBeforeUnmount(() => {
    否则打包后 CSS 顺序一旦反转就会退回「整条通栏 + 上边框」的样子。 */
 .dev-dock-merge :deep(.dock-root.dock-root) {
   width: auto; max-width: 100%;
-  height: 42px;
-  padding: 0 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  background: rgba(17, 17, 17, 0.9);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
-  opacity: 0.9;
+  height: 40px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  opacity: 0.92;
 }
 .dev-dock-merge :deep(.dock-root.dock-root:hover),
 .dev-dock-merge :deep(.dock-root.dock-root.menu-open) {
   opacity: 1;
 }
-:global(:root[data-theme="light"]) .dev-dock-merge :deep(.dock-root.dock-root) {
-  background: rgba(250, 251, 253, 0.94);
+:global(:root[data-theme="light"] .dev-dock-merge .dock-root.dock-root) {
+  background: var(--surface-1);
 }
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
 .brain-zone.only-trace :deep(.trace) {
@@ -2230,18 +2273,18 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   position: relative; /* @员工 候选菜单以本气泡为定位基准 */
   display: flex; align-items: center; gap: 4px;
-  /* 悬浮气泡形态：与输入框同高、两端全圆，宽度收窄居中对齐，浮在底部而不是通栏色带 */
-  width: min(100% - 20px, 720px);
+  /* 终端输入条：硬描边矩形，不做胶囊 */
+  width: min(100% - 20px, 760px);
   height: 40px; box-sizing: border-box;
-  margin: 8px auto; /* 上下 8px：和对话区/日志区留行距，不和底部贴死 */
-  padding: 0 5px 0 11px;
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  border-radius: 999px;
-  background: #080a0f; /* 比思考轨迹/日志再深一档，明确「这是平台自己的控制台」 */
-  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px color-mix(in srgb, var(--accent) 6%, transparent);
+  margin: 8px auto;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-0);
+  font-family: var(--font-mono);
+  box-shadow: none;
   transform-origin: bottom center;
-  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.12s ease, background 0.12s ease;
 }
 /* 气泡开合动画：0.8 → 1.0 放大 + 透明度 0 → 1（收起反向，且不吃鼠标事件） */
 .bc-pop-enter-active,
@@ -2254,34 +2297,34 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
 }
-/* 聚焦：整条胶囊亮一圈，提示「你可以在这儿下指令」 */
+/* 聚焦：描边点亮为强调色，明确「指令将在这里输入」 */
 .brain-console:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 14px color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--accent);
+  box-shadow: none;
 }
-:global(:root[data-theme="light"]) .brain-console { background: #eef2f9; border-color: rgba(42, 109, 212, 0.28); }
-/* 装软件模式：整条胶囊点亮，提示当前输入会被当作软件名处理 */
-.brain-console.scavenge { border-color: rgba(52, 199, 123, 0.7); }
-.brain-console.scavenge:focus-within { box-shadow: 0 0 0 1px rgba(52, 199, 123, 0.18), 0 0 14px rgba(52, 199, 123, 0.16); }
+:global(:root[data-theme="light"] .brain-console) { background: #ffffff; border-color: var(--line-strong); }
+/* 装软件模式：整条输入框点亮，提示当前输入会被当作软件名处理 */
+.brain-console.scavenge { border-color: var(--c-ok); }
+.brain-console.scavenge:focus-within { box-shadow: none; }
 .bc-prompt {
   flex-shrink: 0; padding: 0 2px 0 0;
   color: var(--accent); font-size: 13px; font-weight: 700;
   user-select: none;
 }
-/* 功能图标统一方形（小圆角方块），与右侧圆形发送键形成区分 */
+/* 功能图标统一方形（小圆角方块），与右侧发送键形成区分 */
 .bc-btn {
-  flex-shrink: 0; width: 28px; height: 28px;
+  flex-shrink: 0; width: 26px; height: 26px;
   display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid transparent; border-radius: 7px;
-  background: transparent; font-size: 13px; line-height: 1;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; font-size: 12px; line-height: 1;
   cursor: pointer;
-  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+  transition: border-color 0.12s, background 0.12s;
 }
-.bc-btn:hover { border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.bc-btn:hover { border: 1px solid var(--line-strong); background: var(--ink-1); }
 .bc-btn.on {
-  border: 1px solid rgba(52, 199, 123, 0.7);
-  background: rgba(52, 199, 123, 0.16);
-  box-shadow: 0 0 8px rgba(52, 199, 123, 0.35);
+  border: 1px solid var(--c-ok);
+  background: rgba(63, 185, 80, 0.12);
+  box-shadow: none;
 }
 /* 麦克风：录音时变红 + 呼吸脉动（一眼看出在收音） */
 .bc-btn.mic.active {
@@ -2289,14 +2332,14 @@ onBeforeUnmount(() => {
   background: rgba(239, 68, 68, 0.18);
   animation: wte-mic-breathe 1.2s ease-in-out infinite;
 }
-/* 🎨 复刻 UI：紫色系强调（一眼区分于蓝 🤖 与红 🎤） */
+/* 🎨 复刻 UI：中性态，与其它功能键保持同一套样式 */
 .bc-btn.clone {
-  border: 1px solid rgba(124, 58, 237, 0.5);
-  background: rgba(124, 58, 237, 0.14);
+  border: 1px solid transparent;
+  background: transparent;
 }
 .bc-btn.clone:hover {
-  border: 1px dashed #a78bfa;
-  background: rgba(124, 58, 237, 0.22);
+  border: 1px solid var(--line-strong);
+  background: var(--ink-1);
 }
 /* 🧹 清空会话：默认中性灰，待确认态变红提示「再点一次」 */
 .bc-btn.broom { color: var(--text-muted); font-size: 13px; }
@@ -2318,28 +2361,28 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 6px 10px;
   margin-bottom: 4px;
-  background: rgba(59, 130, 246, 0.08);
-  border: 1px solid rgba(59, 130, 246, 0.25);
-  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
   flex-wrap: wrap;
 }
 .bc-image-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px 3px 3px;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 2px 7px 2px 2px;
+  background: var(--ink-1);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
   font-size: var(--fs-12);
   color: var(--t2);
 }
 .bc-image-chip img {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   object-fit: cover;
-  border-radius: 4px;
-  background: #1f2937;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
 }
 .bc-image-name {
   max-width: 100px;
@@ -2376,44 +2419,42 @@ onBeforeUnmount(() => {
 .bc-route {
   flex-shrink: 0; width: 22px; height: 22px;
   display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border-color); border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: transparent;
   font-size: var(--fs-12); line-height: 1; opacity: 0.8;
   cursor: help; user-select: none;
-  transition: border-color 0.18s, background 0.18s, opacity 0.18s;
+  transition: border-color 0.12s, background 0.12s, opacity 0.12s;
 }
-.bc-route:hover { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-/* 发送：圆形图标键（纸飞机），与左侧方形功能键形成节奏对比 */
+.bc-route:hover { opacity: 1; border-color: var(--accent); background: var(--ink-1); }
+/* 发送：方形主操作键，强调色实底 + 深色字形 */
 .bc-send {
-  flex-shrink: 0; width: 30px; height: 30px;
+  flex-shrink: 0; width: 28px; height: 28px;
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 16%, transparent); color: #cfe0ff;
+  padding: 0; border: 1px solid var(--accent); border-radius: var(--r-sm);
+  background: var(--accent); color: #14100a;
   cursor: pointer;
-  transition: background 0.18s, border-color 0.18s, box-shadow 0.25s, transform 0.18s;
+  transition: background 0.12s, border-color 0.12s;
 }
 .bc-send:hover {
-  background: color-mix(in srgb, var(--accent) 32%, transparent);
-  border-color: var(--accent);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
-  transform: scale(1.06);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
-.bc-send:active { transform: scale(0.92); }
+.bc-send:active { transform: translateY(1px); }
 /* 🧠 意图拆解思考气泡：浮在控制台正上方，3 点跳动动画，提示主脑在思考（防「死机」错觉） */
 .bc-think {
   position: absolute; left: 10px; bottom: calc(100% + 8px);
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 5px 10px; border-radius: 999px;
-  border: 1px solid rgba(160, 120, 255, 0.5);
-  background: rgba(24, 18, 44, 0.96);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5), 0 0 12px rgba(160, 120, 255, 0.18);
-  color: #d8ccff; font-size: var(--fs-12); line-height: 1;
+  padding: 5px 10px; border-radius: var(--r-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-panel);
+  color: var(--t2); font-size: var(--fs-12); line-height: 1;
   pointer-events: none; z-index: 28; white-space: nowrap;
 }
-:global(:root[data-theme="light"]) .bc-think { background: #ffffff; border-color: rgba(120, 90, 220, 0.4); color: #5b3fa8; }
+:global(:root[data-theme="light"] .bc-think) { background: #ffffff; border-color: var(--line-strong); color: var(--t2); }
 .bc-think-dot {
-  width: 5px; height: 5px; border-radius: 50%;
-  background: #a78bfa;
+  width: 4px; height: 4px; border-radius: 50%;
+  background: var(--accent);
   animation: bc-think-bounce 1.1s infinite ease-in-out;
 }
 .bc-think-dot:nth-child(2) { animation-delay: 0.18s; }
@@ -2430,18 +2471,19 @@ onBeforeUnmount(() => {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
   max-height: 240px; overflow-y: auto;
   display: flex; flex-direction: column;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 12px;
-  background: #0d1220; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--line-strong); border-radius: var(--r-lg);
+  background: var(--surface-2); box-shadow: var(--shadow-panel);
   z-index: 30;
+  font-family: var(--font-mono);
 }
-:global(:root[data-theme="light"]) .bc-mention { background: #ffffff; border-color: rgba(42, 109, 212, 0.3); }
+:global(:root[data-theme="light"] .bc-mention) { background: #ffffff; border-color: var(--line-strong); }
 .bc-mention-item {
   display: flex; align-items: baseline; gap: 8px;
-  padding: 8px 12px; cursor: pointer; user-select: none;
-  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  padding: 7px 10px; cursor: pointer; user-select: none;
+  font-family: var(--font-mono);
 }
-.bc-mention-item + .bc-mention-item { border-top: 1px solid rgba(255, 255, 255, 0.05); }
-.bc-mention-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.bc-mention-item + .bc-mention-item { border-top: 1px solid var(--line); }
+.bc-mention-item.active { background: var(--ink-2); }
 .bc-mention-layer {
   flex-shrink: 0; font-size: var(--fs-12); line-height: 1.6;
   padding: 0 5px; border-radius: 4px; border: 1px solid transparent;
@@ -2449,16 +2491,16 @@ onBeforeUnmount(() => {
 }
 .bc-mention-layer.l0 { color: #ffd479; border-color: rgba(255, 212, 121, 0.45); background: rgba(255, 212, 121, 0.1); }
 .bc-mention-layer.l1 { color: #8fd0ff; border-color: rgba(143, 208, 255, 0.4); background: rgba(143, 208, 255, 0.08); }
-.bc-mention-layer.l2 { color: #c4b5fd; border-color: rgba(196, 181, 253, 0.45); background: rgba(196, 181, 253, 0.1); }
+.bc-mention-layer.l2 { color: var(--accent); border-color: rgba(196, 181, 253, 0.45); background: rgba(196, 181, 253, 0.1); }
 .bc-mention-layer.l3 { color: #a7f3d0; border-color: rgba(167, 243, 208, 0.4); background: rgba(167, 243, 208, 0.08); }
 .bc-mention-layer.l4 { color: var(--t2); border-color: rgba(156, 163, 175, 0.35); background: rgba(156, 163, 175, 0.08); }
 .bc-mention-foot {
   position: sticky; bottom: 0;
-  padding: 5px 12px; font-size: var(--fs-12); color: #6b7a96;
-  background: #0d1220; border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 5px 10px; font-size: 11px; color: var(--t3);
+  background: var(--surface-2); border-top: 1px solid var(--line);
 }
-.bc-mention-name { color: var(--accent); font-size: 13px; font-weight: 700; white-space: nowrap; }
-.bc-mention-sub { font-size: var(--fs-12); color: #8fa0c0; flex-shrink: 0; }
+.bc-mention-name { color: var(--accent); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.bc-mention-sub { font-size: 11px; color: var(--t2); flex-shrink: 0; }
 .bc-mention-role { font-size: var(--fs-12); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bc-mention-enter-active, .bc-mention-leave-active { transition: opacity 0.12s ease, transform 0.12s ease; }
 .bc-mention-enter-from, .bc-mention-leave-to { opacity: 0; transform: translateY(4px); }
@@ -2469,16 +2511,17 @@ onBeforeUnmount(() => {
 
 /* 儿童模式：主页占满中左全部空间 */
 .kid-center {
-  flex: 1; display: flex; flex-direction: column; min-width: 0;
+  flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
   border-right: 1px solid var(--border-color);
 }
 
 /* ========== 右栏（代码预览 + 执行日志抽屉） ========== */
 .right {
-  /* 固定像素宽度：用百分比（原 29%）时，窗口最小化/还原会因 innerWidth 变化重算，
-     表现为「右栏少一截、中栏多一截」的漂移。固定 420px 后，最小化再回来纹丝不动。
-     下限 380px 保证代码行还有可读宽度 */
-  width: 420px; min-width: 380px; flex-shrink: 0;
+  /* 常规窗口固定 420px；窄视口下与中栏各占一半，避免代码栏压住对话框。
+     用「父容器百分比 + 420 上限」而不是 vw：CSS zoom 下 vw 按未缩放视口算，
+     会多占 10% 把中栏挤扁；百分比基于 .main-content 实际布局宽度，缩放无关。
+     上限 420 保证最小化/还原时宽度稳定（原 29% 会随窗口漂移）。 */
+  width: 50%; max-width: 420px; min-width: 260px; flex-shrink: 0;
   display: flex; flex-direction: column;
   transition: width 0.2s ease, min-width 0.2s ease;
   overflow: hidden; position: relative;
@@ -2492,121 +2535,87 @@ onBeforeUnmount(() => {
 /* 拖拽调宽时关掉宽度过渡，避免跟手延迟 */
 .body.resizing .right { transition: none; }
 .body.resizing .rail, .body.resizing .split-l { transition: none; }
-/* 小窗口下代码栏先让位，保证中栏网页有足够宽度 */
-@media (max-width: 1100px) {
-  .right { min-width: 0; flex-shrink: 1; }
-}
+/* 窄视口下右栏宽度已由 clamp(260px, 36vw, 420px) 主动收窄，无需再改 min-width */
 /* 儿童模式：右栏整体从布局中移除（组件仍挂载，Webview 后台静默运行） */
 .main-content.kid-mode .right { display: none; }
 .main-content.kid-mode .kid-center { border-right: none; }
 
-/* ===== 🥢 文件拖拽遮罩（赛博朋克风）===== */
+/* ===== 🥢 文件拖拽遮罩（终端投递台）===== */
 .drag-overlay {
   position: fixed;
   inset: 0;
   z-index: 9999;
-  background:
-    radial-gradient(ellipse at center, rgba(0, 255, 170, 0.08) 0%, rgba(0, 0, 0, 0.75) 70%),
-    linear-gradient(135deg, rgba(0, 255, 170, 0.05), rgba(120, 0, 255, 0.05));
-  backdrop-filter: blur(2px);
+  background: rgba(8, 9, 10, 0.86);
   pointer-events: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: cyber-pulse 1.2s ease-in-out infinite;
-}
-@keyframes cyber-pulse {
-  0%, 100% { box-shadow: inset 0 0 80px rgba(0, 255, 170, 0.15); }
-  50%      { box-shadow: inset 0 0 140px rgba(0, 255, 170, 0.35); }
 }
 .drag-overlay-inner {
   text-align: center;
-  padding: 48px 72px;
-  border: 2px dashed rgba(0, 255, 170, 0.6);
-  border-radius: 16px;
-  background: rgba(0, 20, 30, 0.6);
+  padding: 36px 56px;
+  border: 1px dashed var(--accent);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
   position: relative;
 }
 .drag-overlay-inner::before,
 .drag-overlay-inner::after {
   content: "";
   position: absolute;
-  width: 24px;
-  height: 24px;
-  border-color: #00ffaa;
+  width: 14px;
+  height: 14px;
+  border-color: var(--accent);
   border-style: solid;
 }
 .drag-overlay-inner::before {
-  top: -2px; left: -2px;
-  border-width: 2px 0 0 2px;
+  top: -1px; left: -1px;
+  border-width: 1px 0 0 1px;
 }
 .drag-overlay-inner::after {
-  bottom: -2px; right: -2px;
-  border-width: 0 2px 2px 0;
+  bottom: -1px; right: -1px;
+  border-width: 0 1px 1px 0;
 }
-.drag-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 16px;
-  background: linear-gradient(45deg, transparent 30%, rgba(0, 255, 170, 0.4) 50%, transparent 70%);
-  animation: ring-rotate 3s linear infinite;
-  pointer-events: none;
-  border: 1px solid transparent;
-  background-clip: padding-box;
-  -webkit-mask:
-    linear-gradient(#fff 0 0) content-box,
-    linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-}
-@keyframes ring-rotate {
-  0%   { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
-}
+.drag-ring { display: none; }
 .drag-icon {
-  font-size: 56px;
-  margin-bottom: 12px;
-  filter: drop-shadow(0 0 12px rgba(0, 255, 170, 0.7));
-  animation: icon-bob 1.5s ease-in-out infinite;
-}
-@keyframes icon-bob {
-  0%, 100% { transform: translateY(0); }
-  50%      { transform: translateY(-6px); }
+  font-size: 28px;
+  margin-bottom: 10px;
+  filter: none;
+  animation: none;
 }
 .drag-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: #00ffaa;
-  letter-spacing: 2px;
-  text-shadow: 0 0 16px rgba(0, 255, 170, 0.8);
+  font-family: var(--font-mono);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.04em;
   margin-bottom: 6px;
-  font-family: "Consolas", "JetBrains Mono", monospace;
 }
 .drag-sub {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.7);
-  margin-bottom: 16px;
+  font-size: var(--fs-12);
+  color: var(--t2);
+  margin-bottom: 14px;
 }
 .drag-paths {
   max-height: 120px;
   overflow: hidden;
   text-align: left;
-  background: rgba(0, 0, 0, 0.4);
-  border-radius: 6px;
-  padding: 8px 12px;
-  border: 1px solid rgba(0, 255, 170, 0.3);
+  background: var(--surface-0);
+  border-radius: var(--r-sm);
+  padding: 7px 10px;
+  border: 1px solid var(--line);
 }
 .drag-path {
-  font-size: var(--fs-12);
-  color: #9de6ff;
-  font-family: "Consolas", monospace;
+  font-size: 11px;
+  color: var(--t2);
+  font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: 1.8;
 }
 .drag-path.drag-more {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--t3);
   text-align: center;
 }
 /* 过渡动画：遮罩淡入淡出 */
@@ -2628,48 +2637,49 @@ onBeforeUnmount(() => {
   max-height: calc(46vh / var(--ui-scale, 1));
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
-  border: 1px solid rgba(122, 162, 255, 0.45);
-  background: var(--bg-elevated, #1e2230);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-panel);
   overflow: hidden;
 }
-/* 终端态：贴到对话框正上方，跟中栏同宽，半透明毛玻璃（不抢终端内容，也不越界盖右栏） */
+/* 终端态：贴到对话框正上方，跟中栏同宽（不抢终端内容，也不越界盖右栏） */
 .ai-reply-card.arc-dev {
   left: var(--arc-left, 352px);
   right: var(--arc-right, 440px);
   width: auto;
   bottom: 168px;
-  background: rgba(24, 28, 40, 0.72);
-  backdrop-filter: blur(10px);
-  border-color: rgba(122, 162, 255, 0.32);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  background: var(--surface-1);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-panel);
 }
 .arc-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px 8px 14px;
-  font-size: var(--fs-13);
+  padding: 8px 10px 8px 12px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
   font-weight: 600;
-  color: #9dbcff;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--t2);
+  border-bottom: 1px solid var(--line);
 }
 .arc-close {
   border: none;
   background: transparent;
-  color: var(--text-muted, #8b93a7);
-  font-size: 18px;
+  color: var(--t3);
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
   padding: 0 4px;
+  border-radius: var(--r-sm);
 }
-.arc-close:hover { color: #fff; }
+.arc-close:hover { color: var(--t1); background: var(--ink-1); }
 .arc-body {
   padding: 12px 14px;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--text-main, #e6eaf2);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--t1);
   white-space: pre-wrap;
   overflow: auto;
   user-select: text;
@@ -2683,51 +2693,79 @@ onBeforeUnmount(() => {
   z-index: 900; /* 高于内容与坞，但低于弹窗/Toast（ExtensionHub/Modal z-index 更高） */
   width: auto;
 }
+/* 悬浮球：直径 3cm（按界面缩放折算，保证物理尺寸稳定） */
 .assistant-mini {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 72px;
-  height: 72px;
+  width: calc(3cm / var(--ui-scale, 1));
+  height: calc(3cm / var(--ui-scale, 1));
   margin-left: auto;
   padding: 0;
   border: none;
-  border-radius: 0;
+  border-radius: 50%;
   background: transparent;
-  font-size: 40px; /* emoji 本体就是按钮，不再套底色/边框 */
   line-height: 1;
   cursor: pointer;
-  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
-  transition: transform 0.2s ease, filter 0.2s ease;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5));
+  transition: transform 0.18s ease, filter 0.18s ease;
+}
+.assistant-bot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 .assistant-mini:hover {
-  transform: scale(1.12) translateY(-2px);
-  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
+  transform: translateY(-2px) scale(1.04);
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.55));
 }
 .assistant-mini:active {
-  transform: scale(0.96);
+  transform: scale(0.97);
+}
+.assistant-mini:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+/* 执行中：青色呼吸光，表示球在干活；出错：红色光提示 */
+.assistant-mini.working {
+  animation: bot-breathe 2.2s ease-in-out infinite;
+}
+.assistant-mini.error {
+  filter: drop-shadow(0 0 14px rgba(255, 107, 107, 0.55));
+}
+@keyframes bot-breathe {
+  0%, 100% { filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)); }
+  50% { filter: drop-shadow(0 0 16px rgba(34, 211, 238, 0.6)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-mini.working { animation: none; }
 }
 /* 挂件内短暂提示（聆听中/已派发/出错） */
 .assistant-hint {
   position: absolute;
   left: 50%;
-  bottom: 4px;
+  bottom: calc(100% + 6px);
   transform: translateX(-50%);
   z-index: 3;
   max-width: 190px;
   padding: 4px 8px;
-  border: 1px solid rgba(120, 170, 255, 0.35);
-  border-radius: 8px;
-  background: rgba(14, 20, 32, 0.92);
-  color: #cfe6ff;
-  font-size: 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--t2);
+  font-family: var(--font-mono);
+  font-size: 10px;
   line-height: 1.4;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-panel);
 }
 .fade-enter-active,
 .fade-leave-active {
@@ -2748,34 +2786,35 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 951;
   min-width: 168px;
-  padding: 6px;
-  border: 1px solid rgba(120, 170, 255, 0.3);
-  border-radius: 10px;
-  background: rgba(14, 20, 32, 0.96);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-panel);
+  font-family: var(--font-mono);
 }
 .assistant-menu-title {
-  padding: 4px 10px 6px;
-  color: #8fb4e8;
-  font-size: 12px;
+  padding: 4px 8px 6px;
+  color: var(--t3);
+  font-size: 11px;
   font-weight: 600;
-  border-bottom: 1px solid rgba(120, 170, 255, 0.18);
+  border-bottom: 1px solid var(--line);
   margin-bottom: 4px;
 }
 .assistant-menu-item {
   display: block;
   width: 100%;
-  padding: 7px 10px;
+  padding: 7px 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
-  color: #dce8ff;
-  font-size: 13px;
+  color: var(--t1);
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
 .assistant-menu-item:hover {
-  background: rgba(70, 100, 150, 0.28);
+  background: var(--ink-1);
 }
 
 /* ===== 主脑面板左栏 3D 助手卡片 ===== */
@@ -2783,37 +2822,39 @@ onBeforeUnmount(() => {
 .brain-assistant {
   width: 176px; flex-shrink: 0; display: flex; flex-direction: column;
   align-items: center; gap: 8px; padding: 6px 8px;
-  border-right: 1px solid var(--border-color, #2a2f3a);
+  border-right: 1px solid var(--border-color, var(--surface-2));
 }
 .quick-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; width: 100%; }
 .quick-btn {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
-  padding: 7px 4px; border: 1px solid var(--border-color, #2a2f3a); border-radius: 10px;
-  background: color-mix(in srgb, var(--accent, #6fd3ff) 6%, transparent);
-  color: #c7d0dd; font-size: 12px; cursor: pointer;
+  padding: 6px 4px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--t2); font-family: var(--font-mono); font-size: 11px; cursor: pointer;
+  transition: background var(--dur), border-color var(--dur), color var(--dur);
 }
-.quick-btn span { font-size: 11px; }
-.quick-btn:hover { border-color: var(--accent, #6fd3ff); color: #fff; }
+.quick-btn span { font-size: 10px; }
+.quick-btn:hover { border-color: var(--line-strong); background: var(--ink-1); color: var(--t1); }
 
 /* ===== 语音台居中覆盖层 ===== */
 .voice-stage {
   position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 10px;
-  background: radial-gradient(ellipse at center, rgba(20, 32, 54, 0.82), rgba(8, 12, 20, 0.92));
-  backdrop-filter: blur(6px);
+  background: var(--surface-0);
 }
-.vs-title { margin: 0; font-size: 18px; font-weight: 600; color: #e8f1ff; letter-spacing: 1px; }
+.vs-title { margin: 0; font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--t1); letter-spacing: 0.04em; }
 .vs-wave { display: flex; align-items: center; gap: 4px; height: 36px; }
 .vs-wave span {
-  width: 3px; height: 12px; border-radius: 2px;
-  background: linear-gradient(180deg, #7ea8ff, #4ade80);
+  width: 2px; height: 12px; border-radius: 0;
+  background: var(--accent);
   animation: vs-bounce 1.1s ease-in-out infinite;
 }
 @keyframes vs-bounce { 0%, 100% { height: 10px; } 50% { height: 30px; } }
 .vs-stop {
-  margin-top: 4px; padding: 10px 26px; border: none; border-radius: 999px;
-  background: #ff6b6b; color: #fff; font-size: 14px; cursor: pointer;
+  margin-top: 4px; padding: 8px 22px; border: 1px solid var(--c-alert); border-radius: var(--r-sm);
+  background: transparent; color: var(--c-alert);
+  font-family: var(--font-mono); font-size: 12px; cursor: pointer;
 }
+.vs-stop:hover { background: rgba(255, 107, 107, 0.12); }
 .vs-pop-enter-active, .vs-pop-leave-active { transition: opacity 0.25s ease; }
 .vs-pop-enter-from, .vs-pop-leave-to { opacity: 0; }
 </style>

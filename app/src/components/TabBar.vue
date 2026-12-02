@@ -58,32 +58,49 @@ const handleCloseTask = (task: TaskContext) => {
 </script>
 
 <style scoped>
+/* Compiler Shell：任务标签栏是一条 30px 的终端页签带，扁平、无圆角、靠 1px 硬线分隔 */
 .tab-bar {
   display: flex;
-  align-items: center;
-  background: #1e1e24;
-  padding: 4px 8px;
-  gap: 4px;
-  border-bottom: 1px solid #333;
+  align-items: stretch;
+  height: 30px;
+  background: var(--surface-0);
+  padding: 0 8px;
+  gap: 0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
 }
 /* 多端协同 · 手机遥控入口已上移到窗口标题栏（TitleBar 的 📱），此处保留样式坑位说明：
    不要再往 TabBar 加第二行入口按钮，否则顶栏会变成两行。 */
 .tab-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  background: #2a2a35;
-  border-radius: 6px 6px 0 0;
+  gap: 7px;
+  padding: 0 12px;
+  background: transparent;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
   cursor: pointer;
-  font-size: 13px;
-  color: #aaa;
+  font-size: 12px;
+  color: var(--t3);
   user-select: none;
+  transition: color var(--dur), background var(--dur);
 }
+.tab-item:first-child { border-left: 1px solid var(--line); }
+.tab-item:hover { background: var(--ink-1); color: var(--t1); }
 .tab-item.active {
-  background: #333342;
-  color: #fff;
-  border-top: 2px solid #007acc;
+  background: var(--surface-1);
+  color: var(--t1);
+}
+/* 选中态：底部 1px 暖橙游标，不做整块高亮 */
+.tab-item.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--accent);
 }
 .tab-name {
   max-width: 140px;
@@ -92,29 +109,29 @@ const handleCloseTask = (task: TaskContext) => {
   white-space: nowrap;
 }
 .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #555;
+  background: var(--t3);
   flex-shrink: 0;
 }
-.status-dot.thinking { background: #f1c40f; }
-.status-dot.compiling { background: #3498db; }
-.status-dot.success { background: #2ecc71; }
+.status-dot.thinking { background: var(--c-gold); }
+.status-dot.compiling { background: var(--accent); }
+.status-dot.success { background: var(--c-ok); }
 .status-dot.error { background: var(--c-alert); }
 .tab-close {
   background: transparent;
   border: none;
-  color: #777;
-  font-size: 14px;
+  color: var(--t3);
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
-  padding: 0 4px;
-  border-radius: 3px;
+  padding: 0 3px;
+  border-radius: 2px;
   flex-shrink: 0;
 }
 .tab-close:hover {
-  background: var(--c-alert);
-  color: #fff;
+  background: rgba(255, 107, 107, 0.16);
+  color: var(--c-alert);
 }
 </style>

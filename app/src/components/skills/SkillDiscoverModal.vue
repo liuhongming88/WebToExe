@@ -985,7 +985,7 @@ function installDshPlugin(p: DshPluginLite) {
   flex-shrink: 0; font-size: var(--fs-12); font-weight: 700; padding: 1px 6px; border-radius: 4px;
   font-family: Consolas, monospace; letter-spacing: 0.3px;
 }
-.src.github { background: rgba(110, 84, 148, 0.18); color: #a78bfa; }
+.src.github { background: rgba(110, 84, 148, 0.18); color: var(--accent); }
 .src.gitee { background: rgba(200, 80, 60, 0.16); color: #e07a5f; }
 .installed { flex-shrink: 0; font-size: var(--fs-12); font-weight: 650; color: #34d399; }
 .full { font-size: var(--fs-12); color: var(--text-muted); font-family: Consolas, monospace; }
@@ -1021,7 +1021,7 @@ function installDshPlugin(p: DshPluginLite) {
 .src-switch { margin-top: 8px; }
 /* DSH 来源徽标：NPM=绿（可一键接入）/ GIT=紫（引导去仓库） */
 .src.npm { background: rgba(52, 211, 153, 0.16); color: #34d399; }
-.src.git { background: rgba(110, 84, 148, 0.18); color: #a78bfa; }
+.src.git { background: rgba(110, 84, 148, 0.18); color: var(--accent); }
 /* DSH 风险徽标：ok=绿 / warn=黄（install-unverified 或无标签）/ danger=红（risk-*） */
 .lab { flex-shrink: 0; font-size: var(--fs-12); font-weight: 650; padding: 1px 6px; border-radius: 4px; }
 .lab.ok { background: rgba(52, 211, 153, 0.16); color: #34d399; }

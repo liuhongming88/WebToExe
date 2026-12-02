@@ -183,8 +183,8 @@ function fmtTokens(n: number): string {
   gap: 10px;
   padding: 12px 14px;
   border-radius: 10px;
-  border: 1px solid #2b3a4f;
-  background: linear-gradient(180deg, #161d2b 0%, #131a26 100%);
+  border: 1px solid var(--line);
+  background: var(--surface-1);
 }
 .pool-head {
   display: flex;
@@ -204,7 +204,7 @@ function fmtTokens(n: number): string {
 }
 .pool-title b {
   font-size: var(--fs-13);
-  color: #e6f1ff;
+  color: var(--t1);
 }
 .pool-sub {
   font-size: var(--fs-12);
@@ -218,24 +218,24 @@ function fmtTokens(n: number): string {
 }
 .pool-live {
   font-size: var(--fs-12);
-  color: #35d07f;
+  color: var(--c-ok);
 }
 .pool-off {
   font-size: var(--fs-12);
-  color: #f0a33c;
+  color: var(--c-gold);
 }
 .pool-btn {
   font-size: var(--fs-12);
   padding: 4px 10px;
   border-radius: 6px;
-  border: 1px solid #33455c;
-  background: #1c2534;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
   color: var(--t1);
   cursor: pointer;
 }
 .pool-btn:hover:not(:disabled) {
-  border-color: #23d5d5;
-  color: #23d5d5;
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .pool-btn:disabled {
   opacity: 0.6;
@@ -243,12 +243,12 @@ function fmtTokens(n: number): string {
 }
 .pool-err {
   font-size: 12px;
-  color: #ff8f8f;
+  color: var(--c-alert);
   padding: 8px 0;
 }
 .pool-empty {
   font-size: var(--fs-13);
-  color: #8aa0c0;
+  color: var(--t2);
   padding: 14px 0;
   display: flex;
   flex-direction: column;
@@ -256,7 +256,7 @@ function fmtTokens(n: number): string {
 }
 .pool-empty-tip {
   font-size: var(--fs-12);
-  color: #62748c;
+  color: var(--t3);
 }
 .pool-table {
   display: flex;
@@ -283,7 +283,7 @@ function fmtTokens(n: number): string {
 .pool-row-head {
   font-size: var(--fs-12);
   color: var(--t2);
-  border-bottom: 1px solid #26333f;
+  border-bottom: 1px solid var(--line);
   border-radius: 0;
   padding-bottom: 6px;
 }
@@ -294,19 +294,19 @@ function fmtTokens(n: number): string {
   display: inline-block;
 }
 .dot-green {
-  background: #35d07f;
-  box-shadow: 0 0 6px rgba(53, 208, 127, 0.8);
+  background: var(--c-ok);
+  box-shadow: none;
 }
 .dot-yellow {
-  background: #f0a33c;
-  box-shadow: 0 0 6px rgba(240, 163, 60, 0.8);
+  background: var(--c-gold);
+  box-shadow: none;
 }
 .dot-red {
-  background: #ef5350;
-  box-shadow: 0 0 6px rgba(239, 83, 80, 0.8);
+  background: var(--c-alert);
+  box-shadow: none;
 }
 .dot-gray {
-  background: #5b6b80;
+  background: var(--t3);
 }
 .c-name {
   display: flex;
@@ -323,14 +323,14 @@ function fmtTokens(n: number): string {
 .private-tag {
   flex-shrink: 0;
   padding: 1px 5px;
-  border: 1px solid #c77dff;
+  border: 1px solid var(--accent);
   border-radius: 4px;
-  color: #efd4ff;
+  color: var(--accent);
   background: rgba(157, 78, 221, 0.24);
-  box-shadow: 0 0 8px rgba(199, 125, 255, 0.65), inset 0 0 5px rgba(199, 125, 255, 0.2);
+  box-shadow: none;
   font-size: var(--fs-12);
   line-height: 15px;
-  text-shadow: 0 0 6px #c77dff;
+  text-shadow: none;
 }
 /* 工具调用能力标签：红=哑巴（带 tools 的请求会被网关跳过），绿=已验证支持 */
 .tool-tag {
@@ -342,12 +342,12 @@ function fmtTokens(n: number): string {
   border: 1px solid transparent;
 }
 .tool-tag.bad {
-  color: #ffb4b4;
+  color: var(--c-alert);
   border-color: rgba(255, 92, 92, 0.55);
   background: rgba(229, 72, 77, 0.18);
 }
 .tool-tag.ok {
-  color: #9be8c5;
+  color: var(--c-ok);
   border-color: rgba(78, 201, 176, 0.45);
   background: rgba(78, 201, 176, 0.12);
 }
@@ -369,20 +369,20 @@ function fmtTokens(n: number): string {
   flex: 1;
   height: 5px;
   border-radius: 3px;
-  background: #22303f;
+  background: var(--surface-2);
   overflow: hidden;
 }
 .rate-bar i {
   display: block;
   height: 100%;
-  background: #23d5d5;
+  background: var(--accent);
   transition: width 0.3s ease;
 }
 .tone-red .rate-bar i {
-  background: #ef5350;
+  background: var(--c-alert);
 }
 .tone-yellow .rate-bar i {
-  background: #f0a33c;
+  background: var(--c-gold);
 }
 .c-rate em,
 .c-budget em {
@@ -395,26 +395,26 @@ function fmtTokens(n: number): string {
 }
 /* 厂商级日额度：与频控条区分配色（预算吃紧时前端已转黄/红） */
 .budget-bar i {
-  background: #7b8cff;
+  background: var(--accent);
 }
 .tone-yellow .budget-bar i {
-  background: #f0a33c;
+  background: var(--c-gold);
 }
 .tone-red .budget-bar i {
-  background: #ef5350;
+  background: var(--c-alert);
 }
 .c-state {
   font-size: var(--fs-12);
-  color: #9fb3c8;
+  color: var(--t2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .tone-red .c-state {
-  color: #ff9d9a;
+  color: var(--c-alert);
 }
 .tone-yellow .c-state {
-  color: #f5c07a;
+  color: var(--c-gold);
 }
 .c-edit {
   display: flex;
@@ -426,35 +426,35 @@ function fmtTokens(n: number): string {
   width: 27px;
   height: 25px;
   padding: 0;
-  border: 1px solid #33455c;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   color: var(--t1);
-  background: #1c2534;
+  background: var(--surface-2);
   cursor: pointer;
   font-size: 13px;
   line-height: 1;
 }
 .pool-config-btn:hover {
-  border-color: #23d5d5;
-  color: #23d5d5;
-  box-shadow: 0 0 8px rgba(35, 213, 213, 0.3);
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: none;
 }
 /* 行内测试连接：🔌 待测 / ⏳ 忙 / ✅ 通 / ❌ 断，详情全在 title 悬停 */
 .node-test {
   width: 27px;
   height: 25px;
   padding: 0;
-  border: 1px solid #33455c;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   color: var(--t1);
-  background: #1c2534;
+  background: var(--surface-2);
   cursor: pointer;
   font-size: 12px;
   line-height: 1;
 }
 .node-test:hover:not(:disabled) {
-  border-color: #23d5d5;
-  box-shadow: 0 0 8px rgba(35, 213, 213, 0.3);
+  border-color: var(--accent);
+  box-shadow: none;
 }
 .node-test:disabled {
   opacity: 0.7;
@@ -472,20 +472,20 @@ function fmtTokens(n: number): string {
   width: 27px;
   height: 25px;
   padding: 0;
-  border: 1px solid #5c4672;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
-  color: #d9b5ff;
-  background: #1c1828;
+  color: var(--accent);
+  background: var(--surface-1);
   cursor: pointer;
 }
 .node-edit:hover {
-  border-color: #c77dff;
+  border-color: var(--accent);
   color: #fff;
-  box-shadow: 0 0 8px rgba(199, 125, 255, 0.35);
+  box-shadow: none;
 }
 .pool-foot {
   font-size: var(--fs-12);
-  color: #62748c;
+  color: var(--t3);
   padding-top: 2px;
 }
 </style>

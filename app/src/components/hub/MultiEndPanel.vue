@@ -273,16 +273,16 @@ function taskLabel(s: string) {
   flex-wrap: wrap;
 }
 .me-btn {
-  background: #1a2433;
-  color: #cdd9e5;
-  border: 1px solid #2b3a52;
+  background: var(--surface-1);
+  color: var(--t1);
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 6px 12px;
   font-size: 13px;
   cursor: pointer;
 }
 .me-btn:hover:not(:disabled) {
-  background: #223046;
+  background: var(--surface-2);
   color: #fff;
 }
 .me-btn:disabled {
@@ -290,18 +290,18 @@ function taskLabel(s: string) {
   cursor: not-allowed;
 }
 .me-btn.primary {
-  background: #2563eb;
-  border-color: #2563eb;
+  background: var(--accent);
+  border-color: var(--accent);
   color: #fff;
 }
 .me-btn.dash {
   background: linear-gradient(90deg, rgba(0, 243, 255, 0.2), rgba(232, 121, 249, 0.18));
   border-color: rgba(0, 243, 255, 0.55);
-  color: #eaffff;
+  color: var(--t1);
   font-weight: 700;
 }
 .me-btn.primary:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--accent);
 }
 .me-btn.ghost {
   background: transparent;
@@ -311,30 +311,30 @@ function taskLabel(s: string) {
   font-size: 12px;
 }
 .me-btn.danger:hover {
-  background: #7f1d1d;
-  border-color: #991b1b;
+  background: var(--surface-2);
+  border-color: var(--line-strong);
 }
 .me-detected {
-  color: #7d8fa5;
+  color: var(--t3);
   font-size: 12px;
 }
 .me-block {
-  background: #10161f;
-  border: 1px solid #1f2b3c;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px 12px;
 }
 .me-block-head {
   font-size: 13px;
   font-weight: 600;
-  color: #9fb3c8;
+  color: var(--t2);
   margin-bottom: 8px;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .me-empty {
-  color: #5a6b80;
+  color: var(--t3);
   font-size: 13px;
   padding: 6px 0;
 }
@@ -344,8 +344,8 @@ function taskLabel(s: string) {
   gap: 8px;
 }
 .me-card {
-  background: #141c28;
-  border: 1px solid #24344a;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 8px 10px;
 }
@@ -360,30 +360,30 @@ function taskLabel(s: string) {
 }
 .me-name {
   font-weight: 600;
-  color: #e5edf5;
+  color: var(--t1);
   font-size: 14px;
 }
 .me-badge {
   font-size: 12px;
   padding: 1px 7px;
   border-radius: 9px;
-  border: 1px solid #2b3a52;
-  color: #9fb3c8;
+  border: 1px solid var(--line);
+  color: var(--t2);
 }
 .me-badge.model {
-  color: #7fd1a8;
+  color: var(--c-ok);
   border-color: rgba(52, 199, 123, 0.4);
 }
 .me-badge.agent {
-  color: #82b7f5;
+  color: var(--t2);
   border-color: rgba(59, 130, 246, 0.4);
 }
 .me-badge.ide {
-  color: #e0a96e;
+  color: var(--c-gold);
   border-color: rgba(234, 179, 8, 0.4);
 }
 .me-badge.src {
-  color: #a78bfa;
+  color: var(--accent);
   border-color: rgba(167, 139, 250, 0.35);
 }
 .me-status {
@@ -391,19 +391,19 @@ function taskLabel(s: string) {
   font-weight: 600;
 }
 .me-status.busy {
-  color: #f59e0b;
+  color: var(--c-gold);
 }
 .me-status.queue {
-  color: #94a3b8;
+  color: var(--t2);
 }
 .me-status.idle {
-  color: #34d399;
+  color: var(--c-ok);
 }
 .me-status.offline {
-  color: #6b7280;
+  color: var(--t3);
 }
 .me-ver {
-  color: #6b7c90;
+  color: var(--t3);
   font-size: 12px;
 }
 .me-spec {
@@ -414,23 +414,23 @@ function taskLabel(s: string) {
   margin-top: 5px;
 }
 .me-spec-label {
-  color: #5a6b80;
+  color: var(--t3);
   font-size: 12px;
 }
 .me-chip {
   font-size: 12px;
-  background: #1a2433;
-  border: 1px solid #24344a;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
   padding: 0 6px;
   border-radius: 4px;
-  color: #9fb3c8;
+  color: var(--t2);
 }
 .me-chip.provider {
-  color: #7fd1a8;
+  color: var(--c-ok);
   border-color: rgba(52, 199, 123, 0.35);
 }
 .me-path {
-  color: #5a6b80;
+  color: var(--t3);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -438,7 +438,7 @@ function taskLabel(s: string) {
   max-width: 320px;
 }
 .me-note {
-  color: #6b7c90;
+  color: var(--t3);
   font-size: 12px;
   margin-top: 4px;
 }
@@ -451,8 +451,8 @@ function taskLabel(s: string) {
   margin-top: 6px;
   font-family: ui-monospace, monospace;
   font-size: 12px;
-  color: #7d8fa5;
-  background: #0c1118;
+  color: var(--t3);
+  background: var(--surface-1);
   border-radius: 4px;
   padding: 4px 6px;
   max-height: 60px;
@@ -468,9 +468,9 @@ function taskLabel(s: string) {
 .me-form input,
 .me-form select,
 .me-form textarea {
-  background: #0c1118;
-  border: 1px solid #24344a;
-  color: #cdd9e5;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  color: var(--t1);
   border-radius: 6px;
   padding: 6px 8px;
   font-size: 13px;
@@ -498,12 +498,12 @@ function taskLabel(s: string) {
 }
 .me-task-title {
   flex: 1;
-  color: #cdd9e5;
+  color: var(--t1);
 }
 .me-task select {
-  background: #0c1118;
-  border: 1px solid #24344a;
-  color: #cdd9e5;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  color: var(--t1);
   border-radius: 5px;
   padding: 3px 6px;
   font-size: 12px;
@@ -514,27 +514,27 @@ function taskLabel(s: string) {
   text-align: center;
 }
 .me-task-status.running {
-  color: #f59e0b;
+  color: var(--c-gold);
 }
 .me-task-status.done {
-  color: #34d399;
+  color: var(--c-ok);
 }
 .me-task-status.failed {
-  color: #f87171;
+  color: var(--c-alert);
 }
 .me-task-status.pending {
-  color: #94a3b8;
+  color: var(--t2);
 }
 .me-root {
   font-size: 12px;
-  color: #6b7c90;
+  color: var(--t3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 320px;
 }
 .me-root.warn {
-  color: #f59e0b;
+  color: var(--c-gold);
 }
 .me-merge-actions {
   display: flex;
@@ -543,21 +543,21 @@ function taskLabel(s: string) {
   flex-wrap: wrap;
 }
 .me-merge-tip {
-  color: #6b7c90;
+  color: var(--t3);
   font-size: 12px;
 }
 .me-merge-tip code,
 .me-merge-actions code {
-  color: #9fb3c8;
+  color: var(--t2);
   font-size: 12px;
 }
 .me-summary {
   margin-top: 8px;
-  background: #0c1118;
+  background: var(--surface-1);
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 12px;
-  color: #9fb3c8;
+  color: var(--t2);
   white-space: pre-wrap;
   max-height: 160px;
   overflow: auto;
@@ -572,6 +572,6 @@ function taskLabel(s: string) {
 .me-log-line {
   font-family: ui-monospace, monospace;
   font-size: 12px;
-  color: #7d8fa5;
+  color: var(--t3);
 }
 </style>

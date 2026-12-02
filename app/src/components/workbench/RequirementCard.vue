@@ -392,5 +392,5 @@ function onExportDrafts(): void {
 .rf-msg { flex: 1; min-width: 0; color: var(--t2); word-break: break-word; }
 /* 浅色主题：令牌已自适应（--c-gold / --c-alert / --surface-* / --ink-1 均有浅色值），只剩成功色需要加深。
    注：旧规则写的是 .ck-state.degraded，而实际类名是 .degradable，一直没生效；现在三档都走令牌。 */
-:global(:root[data-theme="light"]) .ck-state.available { color: #047857; }
+:global(:root[data-theme="light"] .ck-state.available) { color: #047857; }
 </style>

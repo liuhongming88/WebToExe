@@ -29,6 +29,12 @@ P0验证/
 *.png
 !app/src-tauri/icons/
 !app/src-tauri/icons/**/*.png
+# 悬浮助手机器人表情（产品内置素材，需要入库）
+!app/src/assets/assistant/
+!app/src/assets/assistant/*.png
+# 三模式品牌 Logo（产品内置素材，需要入库）
+!app/src/assets/brand/
+!app/src/assets/brand/*.png
 
 # 开发期杂物与本地报告（不入库）
 .dev.log

@@ -1,48 +1,58 @@
 /*
- * 设计令牌 · 深空指挥舱（V9.0.2 起）
+ * 设计令牌 · Compiler Shell（V9.2 起）
  *
- * 这是全站唯一的「调色盘 + 尺度」真源。规则：
- *   1. 核心色只有四种：深空底 / 发光蓝 / 警报红 / 极客金。发光蓝跟随用户在设置里选的强调色
- *      （--accent），不写死某一个蓝，换主题色时发光、描边、主按钮一起跟着走。
- *   2. 中性色只用「白的不同透明度」派生出的三档文字灰，不新增色相。
- *   3. 圆角只有两档：容器 16px、控件 8px（胶囊/圆点除外）。
- *   4. 字体只用系统字体，不打包任何字体文件（安装包体积红线）。
- *   5. 组件里不许再写 #hex / rgba 字面量，一律引用这里的变量；旧的 2,999 处硬编码按板块分批迁入。
+ * 视觉基准：终端原生 —— 近黑画布、1px 硬描边、2~4px 小圆角、
+ * 等宽字体承担界面骨架、单一科技青强调色；不用渐变、不用发光、不用毛玻璃。
+ *
+ * 规则：
+ *   1. 底色只有三档（画布 / 面板 / 浮层），靠 1px 描边分层，不靠阴影。
+ *   2. 强调色只有一个（--accent），只用于「当前选中 / 焦点 / 主操作」，绝不铺满。
+ *   3. 圆角只有两档：容器 4px、控件 2px（状态点/进度条除外）。
+ *   4. 不新增字体文件：界面优先等宽字体，中文自动回落到系统雅黑。
+ *   5. 组件内不再写 #hex / rgba 字面量，一律引用本文件变量。
  *
  * 旧变量（--bg-base / --bg-panel / --bg-elevated / --text-main / --text-muted / --border-color）
- * 仍被大量老组件引用，已在 App.vue 里改为指向本文件的面板/文字变量，老组件不动也自动换上新底色。
+ * 仍被大量老组件引用，已在 App.vue 里映射到本文件，老组件不动也自动换上新底色。
  */
 
 :root {
-  /* ===== 四核心色 ===== */
-  --c-space: #070a12; /* 深空底：窗口最底层 */
-  --c-glow: var(--accent); /* 发光蓝：进行中 / 主按钮 / 时间脊柱节点 */
-  --c-alert: #f87171; /* 警报红：停止、危险、拦截 */
-  --c-gold: #e8b84a; /* 极客金：品牌标识、「可直接开工」 */
+  /* ===== 底色三档：画布 → 面板 → 浮层 ===== */
+  --c-space: #08090a;
+  --surface-0: #08090a;
+  --surface-1: #0e0f11;
+  --surface-2: #17181b;
 
-  /* ===== 中性：文字三档（对比度 正文≥12:1 / 次要≥7:1 / 弱≥4.5:1） ===== */
-  --t1: #e6edf7;
-  --t2: #94a3b8;
-  --t3: #6f809b;
+  /* ===== 强调 / 状态色 ===== */
+  --c-glow: var(--accent); /* 选中态、焦点、主操作 */
+  --c-alert: #ff6b6b; /* 停止、危险、拦截 */
+  --c-gold: #e3b341; /* 提示 / 待确认 */
+  --c-ok: #3fb950; /* 成功 / 运行中 */
 
-  /* ===== 面板层次：0 底层 → 1 面板 → 2 浮层 ===== */
-  --surface-0: var(--c-space);
-  --surface-1: #0c1220;
-  --surface-2: #131b2e;
-  --ink-1: rgba(255, 255, 255, 0.06); /* 中性填充：选中底、分隔块 */
+  /* ===== 文字三档（正文 / 次要 / 弱化） ===== */
+  --t1: #e6e6e3;
+  --t2: #9b9b97;
+  --t3: #6a6a67;
 
-  /* ===== 描边 ===== */
-  --line: color-mix(in srgb, var(--accent) 16%, transparent); /* 常规分隔线 */
-  --line-strong: color-mix(in srgb, var(--accent) 45%, transparent); /* 拖拽分界线、聚焦描边 */
+  /* ===== 描边：一律 1px 硬线，靠它分层 ===== */
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.22);
 
-  /* ===== 发光：只允许用在「进行中的节点」和「主按钮」两处 ===== */
-  --glow-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-  --glow-md: 0 0 18px color-mix(in srgb, var(--accent) 70%, transparent);
-  --shadow-panel: 0 30px 70px -34px rgba(0, 0, 0, 0.95);
+  /* ===== 中性填充：hover / 选中底 ===== */
+  --ink-1: rgba(255, 255, 255, 0.055);
+  --ink-2: rgba(255, 255, 255, 0.09);
 
-  /* ===== 圆角：两档 ===== */
-  --r-lg: 16px; /* 容器：卡片、面板、输入框 */
-  --r-sm: 8px; /* 控件：按钮、标签、代码块 */
+  /* ===== 蓝图网格：只铺在空面板/思考区底层，透明度必须低到不影响读字 ===== */
+  --grid: rgba(255, 255, 255, 0.028);
+  --grid-strong: rgba(255, 255, 255, 0.055);
+
+  /* ===== 焦点与浮层：不用发光，只用一圈硬描边 ===== */
+  --glow-ring: 0 0 0 1px var(--accent);
+  --glow-md: none;
+  --shadow-panel: 0 12px 32px -12px rgba(0, 0, 0, 0.9);
+
+  /* ===== 圆角两档 ===== */
+  --r-lg: 4px; /* 容器：卡片、面板、输入框 */
+  --r-sm: 2px; /* 控件：按钮、标签、代码块 */
 
   /* ===== 字号阶梯（只允许出现这七档） ===== */
   --fs-12: 12px;
@@ -53,43 +63,51 @@
   --fs-20: 20px;
   --fs-26: 26px;
 
-  /* ===== 字体：系统字体，零体积 ===== */
-  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  /* ===== 字体：等宽优先，中文回落系统字体，零体积 ===== */
+  --font-sans: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "SF Mono", Menlo, monospace;
 
-  /* ===== 动效时长 ===== */
-  --dur-fast: 80ms; /* 按钮反馈 */
-  --dur: 160ms; /* 面板进出、悬停 */
+  /* ===== 动效时长：终端不放慢动作 ===== */
+  --dur-fast: 70ms;
+  --dur: 120ms;
 }
 
 /* ===== 浅色主题（儿童模式强制浅色，同一套语义） ===== */
 :root[data-theme="light"],
 :root[data-mode="kid"] {
-  --c-space: #f5f6f8;
-  --c-alert: #c62828;
-  --c-gold: #8a6100; /* 浅底上金色文字需加深才可读 */
-  --t1: #1d1e20;
-  --t2: #5b6472;
-  --t3: #6b7078;
+  --c-space: #f7f7f5;
+  --surface-0: #f7f7f5;
   --surface-1: #ffffff;
-  --surface-2: #eceef2;
-  --ink-1: rgba(0, 0, 0, 0.06);
+  --surface-2: #efefec;
+  --c-alert: #d1242f;
+  --c-gold: #7d5a00;
+  --t1: #1b1b19;
+  --t2: #5c5c58;
+  --t3: #77776f;
   --line: rgba(0, 0, 0, 0.1);
-  --line-strong: color-mix(in srgb, var(--accent) 45%, transparent);
-  --shadow-panel: 0 30px 70px -40px rgba(0, 0, 0, 0.35);
+  --line-strong: rgba(0, 0, 0, 0.26);
+  --ink-1: rgba(0, 0, 0, 0.05);
+  --ink-2: rgba(0, 0, 0, 0.08);
+  --grid: rgba(0, 0, 0, 0.035);
+  --grid-strong: rgba(0, 0, 0, 0.07);
+  --glow-md: none;
+  --shadow-panel: 0 12px 32px -18px rgba(0, 0, 0, 0.35);
 }
 
-/* ===== 开发者模式硬兜底：无论 data-theme 是什么，终端一律深空底 ===== */
+/* ===== 开发者模式硬兜底：无论 data-theme 是什么，终端一律近黑底 ===== */
 :root[data-mode="dev"] {
-  --c-space: #070a12;
-  --c-alert: #f87171;
-  --c-gold: #e8b84a;
-  --t1: #e6edf7;
-  --t2: #94a3b8;
-  --t3: #6f809b;
-  --surface-1: #0c1220;
-  --surface-2: #131b2e;
-  --ink-1: rgba(255, 255, 255, 0.06);
-  --line: color-mix(in srgb, var(--accent) 16%, transparent);
-  --shadow-panel: 0 30px 70px -34px rgba(0, 0, 0, 0.95);
+  --c-space: #08090a;
+  --surface-1: #0e0f11;
+  --surface-2: #17181b;
+  --c-alert: #ff6b6b;
+  --c-gold: #e3b341;
+  --t1: #e6e6e3;
+  --t2: #9b9b97;
+  --t3: #6a6a67;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.22);
+  --ink-1: rgba(255, 255, 255, 0.055);
+  --grid: rgba(255, 255, 255, 0.028);
+  --grid-strong: rgba(255, 255, 255, 0.055);
+  --shadow-panel: 0 12px 32px -12px rgba(0, 0, 0, 0.9);
 }

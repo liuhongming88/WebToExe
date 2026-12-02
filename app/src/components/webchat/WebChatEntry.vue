@@ -129,7 +129,7 @@ function onPicked() {
 }
 .wce-btn:hover,
 .wce-btn.open {
-  color: #23d5d5;
+  color: var(--accent);
   background: rgba(35, 213, 213, 0.14);
   box-shadow: 0 0 0 1px rgba(35, 213, 213, 0.45) inset;
 }
@@ -195,16 +195,16 @@ function onPicked() {
   background: transparent;
 }
 
-:global(:root[data-theme="light"]) .wce-btn {
+:global(:root[data-theme="light"] .wce-btn) {
   color: #5b6472;
 }
-:global(:root[data-theme="light"]) .wce-btn:hover,
-:global(:root[data-theme="light"]) .wce-btn.open {
+:global(:root[data-theme="light"] .wce-btn:hover),
+:global(:root[data-theme="light"] .wce-btn.open) {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent) inset;
 }
-:global(:root[data-theme="light"]) .wce-pop {
+:global(:root[data-theme="light"] .wce-pop) {
   box-shadow: 0 12px 32px rgba(20, 30, 50, 0.18);
 }
 </style>

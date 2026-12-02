@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-02 14:10",
+  "generatedAt": "2026-12-02 22:36",
   "rustTests": 1226,
   "rustIgnored": 33,
-  "frontendTests": 2588,
-  "specFiles": 234,
+  "frontendTests": 2596,
+  "specFiles": 236,
   "ipcCommands": 388,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 218707,
-  "frontendLines": 109756,
-  "rustLines": 108951,
+  "codeLines": 219790,
+  "frontendLines": 110787,
+  "rustLines": 109003,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 975,
-  "commitsLast7d": 250,
-  "commitsToday": 7,
+  "gitCommits": 977,
+  "commitsLast7d": 252,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "860c66c",
+      "date": "2026-12-02",
+      "subject": "fix(test): 发版验签测试识别开发机残留——.sig 早于安装包时跳过而非误报验签失败"
+    },
+    {
+      "hash": "e577bb0",
+      "date": "2026-12-02",
+      "subject": "chore: 提交 qa-stats、P0-7 交接文档、mobile 第三方署名 NOTICE"
+    },
     {
       "hash": "4d4f14a",
       "date": "2026-12-02",
@@ -61,16 +71,6 @@
       "hash": "d4b05f8",
       "date": "2026-12-01",
       "subject": "fix(intent): 调侃/自嘲词判成纯对话 + 对话框和工具按钮间加行距"
-    },
-    {
-      "hash": "ede0ce6",
-      "date": "2026-12-01",
-      "subject": "feat(ui): AI 消息折叠/去重/绿色字 + 清理助手死代码"
-    },
-    {
-      "hash": "ff7509b",
-      "date": "2026-12-01",
-      "subject": "refactor(ui): 助手只保留悬浮图标，去掉展开态，放大尺寸改悬浮样式"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-02",
-      "n": 7
+      "n": 9
     }
   ],
   "tags": [
     {
       "tag": "v9.1.1",
       "date": "2026-12-02",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 382 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 384 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 20,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（144 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（234 个 spec）",
+    "frontend": "vitest list --json（236 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

@@ -302,7 +302,7 @@ function close() {
   justify-content: center;
 }
 .craft-modal {
-  background: #1e1e24;
+  background: var(--surface-1);
   border: 1px solid #333;
   border-radius: 12px;
   width: 780px;

@@ -127,7 +127,7 @@ function resetWorkspace() {
   font-weight: 800;
   letter-spacing: 0.5px;
   line-height: 1.2;
-  background: linear-gradient(135deg, #ff8fb5, #a78bfa 55%, var(--accent));
+  background: linear-gradient(135deg, #ff8fb5, var(--accent) 55%, var(--accent));
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;

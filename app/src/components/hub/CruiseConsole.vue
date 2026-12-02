@@ -222,7 +222,7 @@ onBeforeUnmount(() => store.stopPolling());
 .cruise-sub { font-size: var(--fs-12); color: #7e93b5; }
 .cruise-today {
   padding: 2px 7px; border-radius: 4px; font-size: var(--fs-12); font-weight: 600;
-  color: #7dd3fc; background: rgba(56, 189, 248, 0.1);
+  color: var(--accent); background: rgba(56, 189, 248, 0.1);
   border: 1px solid rgba(56, 189, 248, 0.25);
   font-variant-numeric: tabular-nums;
 }
@@ -266,7 +266,7 @@ onBeforeUnmount(() => store.stopPolling());
   font-family: inherit; font-size: var(--fs-12); padding: 5px 8px; border-radius: 6px;
   border: 1px solid #2c3e5e; background: #101b30; color: #cfe0f7; max-width: 300px;
 }
-.claim-msg { font-size: var(--fs-12); color: #7dd3fc; }
+.claim-msg { font-size: var(--fs-12); color: var(--accent); }
 
 .cruise-stats {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
@@ -280,11 +280,11 @@ onBeforeUnmount(() => store.stopPolling());
 .stat-card::before {
   content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
 }
-.stat-card.found::before { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+.stat-card.found::before { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .stat-card.claimed::before { background: #3ddc84; box-shadow: 0 0 8px #3ddc84; }
 .stat-card.healthy::before { background: #fbbf24; box-shadow: 0 0 8px #fbbf24; }
 .stat-num { font-size: 30px; font-weight: 700; line-height: 1.1; }
-.stat-card.found .stat-num { color: #7dd3fc; }
+.stat-card.found .stat-num { color: var(--accent); }
 .stat-card.claimed .stat-num { color: #86efac; }
 .stat-card.healthy .stat-num { color: #fcd34d; }
 .stat-num small { font-size: 15px; color: #6f86a8; font-weight: 500; }
@@ -331,8 +331,8 @@ onBeforeUnmount(() => store.stopPolling());
 .feed-item[data-tone="amber"] .feed-ico { color: #fcd34d; }
 .feed-item[data-tone="green"] { border-left: 2px solid #3ddc84; }
 .feed-item[data-tone="green"] .feed-ico { color: #86efac; }
-.feed-item[data-tone="cyan"] { border-left: 2px solid #38bdf8; }
-.feed-item[data-tone="cyan"] .feed-ico { color: #7dd3fc; }
+.feed-item[data-tone="cyan"] { border-left: 2px solid var(--accent); }
+.feed-item[data-tone="cyan"] .feed-ico { color: var(--accent); }
 .feed-item[data-tone="dim"] { border-left: 2px solid #3a4a6b; }
 .feed-empty, .cooled-empty { font-size: var(--fs-12); color: #5f7597; padding: 18px 4px; text-align: center; }
 

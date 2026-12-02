@@ -1146,12 +1146,12 @@ onUnmounted(() => {
   border-color: #7aa2ff; background: color-mix(in srgb, var(--accent) 26%, transparent); color: #c7d7ff;
 }
 /* 浅色主题：同样的蓝描边胶囊，字色压深保证可读 */
-:global(:root[data-theme="light"]) .tool.primary {
+:global(:root[data-theme="light"] .tool.primary) {
   border-color: color-mix(in srgb, var(--accent) 50%, transparent);
   background: color-mix(in srgb, var(--accent) 9%, transparent);
   color: #3f5fd0;
 }
-:global(:root[data-theme="light"]) .tool.primary:hover:not(:disabled) {
+:global(:root[data-theme="light"] .tool.primary:hover:not(:disabled)) {
   border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); color: #2b46b8;
 }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -1165,10 +1165,10 @@ onUnmounted(() => {
   flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; color: #ffd166;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-:global(:root[data-theme="light"]) .large-file-bar {
+:global(:root[data-theme="light"] .large-file-bar) {
   background: #fff8e1; border-bottom-color: #e6c35c;
 }
-:global(:root[data-theme="light"]) .large-file-bar span { color: #8a6100; }
+:global(:root[data-theme="light"] .large-file-bar span) { color: #8a6100; }
 /* 超纲依赖软熔断提示：琥珀色提示条，明确平台能力边界 */
 .dep-limit {
   flex-shrink: 0; display: flex; align-items: center; gap: 8px;
@@ -1182,11 +1182,11 @@ onUnmounted(() => {
   color: #ffd166; font-size: 16px; cursor: pointer;
 }
 .dep-limit-close:hover { background: rgba(250, 204, 21, 0.2); }
-:global(:root[data-theme="light"]) .dep-limit {
+:global(:root[data-theme="light"] .dep-limit) {
   background: #fff8e1; border-bottom-color: #e6c35c;
 }
-:global(:root[data-theme="light"]) .dep-limit-text,
-:global(:root[data-theme="light"]) .dep-limit-close { color: #8a6100; }
+:global(:root[data-theme="light"] .dep-limit-text),
+:global(:root[data-theme="light"] .dep-limit-close) { color: #8a6100; }
 /* 保存/编译失败错误条：一行原始报错 + 强制请求 AI 重写 */
 .save-error {
   flex-shrink: 0; display: flex; align-items: center; gap: 8px;

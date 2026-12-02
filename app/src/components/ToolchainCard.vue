@@ -153,12 +153,12 @@ const stageText: Record<string, string> = {
 .state.missing { background: #332a12; color: #e8b34b; }
 .state.error { background: #331515; color: #f06a6a; }
 .state.installing { background: #15233a; color: var(--accent); }
-.hint { margin-top: 10px; font-size: 12px; color: #8fa0c0; }
+.hint { margin-top: 10px; font-size: 12px; color: var(--t2); }
 .hint.err { color: #f06a6a; }
 .hint.ok { color: #67d19a; }
 .danger-hint { color: #f06a6a; }
 .links { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
-.links-title { font-size: 12px; color: #8fa0c0; }
+.links-title { font-size: 12px; color: var(--t2); }
 .link-row { display: flex; align-items: center; gap: 8px; }
 .link-label { font-size: 12px; color: #b9c2d8; flex-shrink: 0; min-width: 118px; }
 .link-url { font-size: 11px; color: #5b8dd9; word-break: break-all; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }

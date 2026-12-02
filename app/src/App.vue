@@ -227,9 +227,10 @@ onMounted(async () => {
   --text-main: var(--t1);
   --text-muted: var(--t2);
   --border-color: var(--line);
-  --accent: #4d6bfe;
-  --accent-hover: #3b5bdb;
-  --success: #4caf50;
+  /* Compiler 主题：单一暖橙强调色，只用于选中 / 焦点 / 主操作 */
+  --accent: #22d3ee;
+  --accent-hover: #06b6d4;
+  --success: var(--c-ok);
   --error: var(--c-alert);
   /* 滚动条：深色下用半透明白，悬停提亮 */
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
@@ -247,9 +248,9 @@ onMounted(async () => {
   --text-main: #1d1e20;
   --text-muted: #6b7078;
   --border-color: #d6d9de;
-  --accent: #4d6bfe;
-  --accent-hover: #3b5bdb;
-  --success: #2e7d32;
+  --accent: #0e7490;
+  --accent-hover: #0b5f75;
+  --success: #1a7f37;
   --error: #c62828;
   --scrollbar-thumb: rgba(0, 0, 0, 0.16);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
@@ -326,9 +327,9 @@ html[data-mode="dev"][data-theme="light"] {
   --text-main: var(--t1);
   --text-muted: var(--t2);
   --border-color: var(--line);
-  --accent: #4d6bfe;
-  --accent-hover: #3b5bdb;
-  --success: #4caf50;
+  --accent: #22d3ee;
+  --accent-hover: #06b6d4;
+  --success: var(--c-ok);
   --error: var(--c-alert);
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);

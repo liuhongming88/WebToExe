@@ -101,7 +101,7 @@ function confirm() {
 }
 .rg-card.danger { border-color: rgba(255, 82, 82, 0.6); border-left-color: #ff4d4f; }
 @keyframes rgPop { from { transform: scale(0.94) translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
-:global(:root[data-theme="light"]) .rg-card { background: #fff; box-shadow: 0 20px 50px rgba(16, 24, 40, 0.24); }
+:global(:root[data-theme="light"] .rg-card) { background: #fff; box-shadow: 0 20px 50px rgba(16, 24, 40, 0.24); }
 
 .rg-head { display: flex; align-items: flex-start; gap: 10px; }
 .rg-icon { font-size: 22px; line-height: 1.2; flex-shrink: 0; }

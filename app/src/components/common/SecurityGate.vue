@@ -149,7 +149,7 @@ async function resolve(approve: boolean) {
   animation: sgPop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes sgPop { from { transform: scale(0.94) translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
-:global(:root[data-theme="light"]) .sg-card { background: #fff; box-shadow: 0 20px 50px rgba(16, 24, 40, 0.24); }
+:global(:root[data-theme="light"] .sg-card) { background: #fff; box-shadow: 0 20px 50px rgba(16, 24, 40, 0.24); }
 
 .sg-head { display: flex; align-items: flex-start; gap: 10px; }
 .sg-icon {

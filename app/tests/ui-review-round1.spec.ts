@@ -111,3 +111,20 @@ describe("📐 真机审查第 1 轮 · 项目列表弹窗", () => {
     expect(src).toMatch(/:disabled="!!switching \|\| !!removing \|\| r\.current"/);
   });
 });
+
+describe("📐 窄视口分栏 · 代码栏不再压住对话框", () => {
+  const LAYOUT = "layout/MainLayout.vue";
+
+  it("中栏只负责填满 work-zone，不能写硬性 640px 最小宽度（否则溢出盖住右栏）", () => {
+    const body = rule(read(LAYOUT), ".center");
+    expect(body).toMatch(/min-width:\s*0;/);
+    expect(body).not.toMatch(/min-width:\s*calc\(640px/);
+  });
+
+  it("右栏常规上限 420px，窄视口按父容器 50% 让位（百分比不受 CSS zoom 影响）", () => {
+    const body = rule(read(LAYOUT), ".right");
+    expect(body).toMatch(/width:\s*50%/);
+    expect(body).toMatch(/max-width:\s*420px/);
+    expect(body).toMatch(/min-width:\s*260px/);
+  });
+});

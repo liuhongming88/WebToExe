@@ -163,8 +163,8 @@ onMounted(refresh);
 .name { font-size: 14px; font-weight: 600; }
 .state { font-size: var(--fs-12); padding: 3px 9px; border-radius: 20px; white-space: nowrap; }
 .state.on { background: #14301f; color: #67d19a; }
-.state.off { background: #2a2f3a; color: #9aa4b8; }
-.hint { margin-top: 10px; font-size: 12px; line-height: 1.7; color: #8fa0c0; }
+.state.off { background: var(--surface-2); color: #9aa4b8; }
+.hint { margin-top: 10px; font-size: 12px; line-height: 1.7; color: var(--t2); }
 .hint.err { color: #f06a6a; }
 .hint.mono { font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-12); word-break: break-all; }
 .actions { margin-top: 12px; display: flex; gap: 8px; }
@@ -188,7 +188,7 @@ onMounted(refresh);
   border: 1px solid var(--border-color);
 }
 .ledger { margin-top: 8px; width: 100%; border-collapse: collapse; font-size: 12px; }
-.ledger th { text-align: left; font-weight: 500; color: #8fa0c0; padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
+.ledger th { text-align: left; font-weight: 500; color: var(--t2); padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
 .ledger td { padding: 6px 8px; border-bottom: 1px dashed var(--border-color); color: #b9c2d8; }
 .ledger td.ok { color: #67d19a; }
 .ledger td.bad { color: #f0a35a; }

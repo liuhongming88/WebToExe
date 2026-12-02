@@ -211,7 +211,7 @@ onMounted(async () => {
   font-family: Consolas, monospace;
   font-size: var(--fs-12);
   line-height: 1.55;
-  color: #c9d1d9;
+  color: var(--t1);
   white-space: pre-wrap;
   word-break: break-all;
 }

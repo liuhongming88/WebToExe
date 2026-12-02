@@ -158,7 +158,7 @@ async function select(target: "kid" | "pro" | "dev") {
 .one:active { transform: scale(0.94); }
 .one.dark { background: rgba(255, 255, 255, 0.07); }
 .one.light { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
-:global(:root[data-theme="light"]) .one.auto {
+:global(:root[data-theme="light"] .one.auto) {
   background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4;
 }
 /* 当前档位点亮描边，一眼看出在哪一档 */
@@ -185,13 +185,13 @@ async function select(target: "kid" | "pro" | "dev") {
 .seg-item:active { transform: scale(0.94); }
 .seg-item.on { opacity: 1; background: rgba(255, 255, 255, 0.16); }
 .seg.dark { background: rgba(255, 255, 255, 0.07); }
-.seg.dark .seg-item { color: #c9d1d9; }
+.seg.dark .seg-item { color: var(--t1); }
 .seg.light { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
 .seg.light .seg-item { color: #6b7078; }
 .seg.light .seg-item.on { background: #ffffff; box-shadow: 0 1px 4px rgba(24, 32, 48, 0.14); }
-:global(:root[data-theme="light"]) .seg.auto { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
-:global(:root[data-theme="light"]) .seg.auto .seg-item { color: #6b7078; }
-:global(:root[data-theme="light"]) .seg.auto .seg-item.on {
+:global(:root[data-theme="light"] .seg.auto) { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
+:global(:root[data-theme="light"] .seg.auto .seg-item) { color: #6b7078; }
+:global(:root[data-theme="light"] .seg.auto .seg-item.on) {
   background: #ffffff; box-shadow: 0 1px 4px rgba(24, 32, 48, 0.14);
 }
 

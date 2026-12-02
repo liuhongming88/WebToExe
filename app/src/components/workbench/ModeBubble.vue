@@ -64,13 +64,13 @@ function toggle() {
 .mb-bubble:hover {
   background: rgba(91, 157, 255, 0.16);
   border-color: rgba(91, 157, 255, 0.5);
-  color: #dce8ff;
+  color: var(--t1);
 }
 /* 编程模式（图标是 💬=可回聊天）：亮蓝描边，提示「现在动代码」 */
 .mb-bubble:not(.chat) {
   border-color: rgba(91, 157, 255, 0.55);
   background: rgba(91, 157, 255, 0.14);
-  color: #9ec5ff;
+  color: var(--t2);
 }
 .mb-emoji {
   font-size: 15px;

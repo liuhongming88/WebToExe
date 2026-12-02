@@ -186,7 +186,7 @@ defineExpose({ setPulseGetter });
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6fd3ff;
+  background: var(--accent);
   display: inline-block;
   margin: 0 3px;
   animation: a3d-blink 1.1s infinite ease-in-out;
@@ -218,7 +218,7 @@ defineExpose({ setPulseGetter });
   padding: 4px 10px;
   border-radius: 999px;
   font-size: calc(11px * var(--wb-font-scale, 1));
-  color: #cfe6ff;
+  color: var(--t1);
   background: rgba(12, 20, 34, 0.72);
   border: 1px solid rgba(120, 170, 255, 0.22);
   backdrop-filter: blur(6px);
@@ -227,7 +227,7 @@ defineExpose({ setPulseGetter });
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6fd3ff;
+  background: var(--accent);
   box-shadow: 0 0 8px currentColor;
 }
 .a3d-badge[data-phase="thinking"] .bead {

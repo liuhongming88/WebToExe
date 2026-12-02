@@ -27,13 +27,20 @@ import { useKidmodeStore } from "../../stores/kidmode";
 import ModeSwitch from "../common/ModeSwitch.vue";
 import { useDevmodeStore } from "../../stores/devmode";
 import { shouldNotifyDone, useTrayQueueStore } from "../../stores/trayQueue";
+import proLogo from "../../assets/brand/professional.png";
+import devLogo from "../../assets/brand/developer.png";
+import kidLogo from "../../assets/brand/children.png";
 
 const emit = defineEmits<{ "open-mobile": [] }>();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 const tray = useTrayQueueStore();
+/** 三模式共用同一品牌轮廓，以用户确认的三款 Logo 区分当前模式。 */
+const modeLogo = computed(() => (kid.enabled ? kidLogo : dev.enabled ? devLogo : proLogo));
 
-const win = getCurrentWindow();
+/** 浏览器预览（没有 Tauri 注入）时不触碰窗口 API，否则 setup 抛错会导致整页白屏 */
+const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const win = DESKTOP ? getCurrentWindow() : null;
 /** 最大化态：用于切换「最大化 □ / 还原 ❐」图标 */
 const maximized = ref(false);
 /** 运行时版本号：让用户一眼区分“跑的是不是最新包”，避免旧 exe 背锅。 */
@@ -117,6 +124,7 @@ watch(
 );
 
 async function syncMaximized() {
+  if (!win) return;
   try {
     maximized.value = await win.isMaximized();
   } catch {
@@ -125,6 +133,7 @@ async function syncMaximized() {
 }
 
 onMounted(async () => {
+  if (!win) return;
   await syncMaximized();
   tray.startPolling();
   try {
@@ -150,6 +159,7 @@ function openMobile() {
 }
 
 async function minimize() {
+  if (!win) return;
   try {
     await win.minimize();
   } catch {
@@ -158,6 +168,7 @@ async function minimize() {
 }
 
 async function toggleMax() {
+  if (!win) return;
   try {
     await win.toggleMaximize();
   } catch {
@@ -166,6 +177,7 @@ async function toggleMax() {
 }
 
 async function closeWin() {
+  if (!win) return;
   try {
     await win.close();
   } catch {
@@ -184,9 +196,19 @@ async function closeWin() {
   <div class="tb" data-tauri-drag-region="deep">
     <!-- 左：品牌（只保留 logo + 名称，刘总要求去掉后面的「AI 软件工厂」副标） -->
     <div class="tb-brand">
-      <span class="tb-logo" aria-hidden="true">W</span>
+      <img class="tb-logo" :src="modeLogo" alt="" aria-hidden="true" />
       <span class="tb-name">WebToExeLhm</span>
+      <span v-if="kid.enabled" class="tb-mode-badge">儿童模式</span>
       <span v-if="version && !kid.enabled" class="tb-ver">v{{ version }}</span>
+      <!-- 构建标识：蓝图编译器的识别元素，灯色跟随挂机队列实时状态 -->
+      <span
+        v-if="!kid.enabled"
+        class="tb-build"
+        :class="{ run: tray.snapshot.running > 0 }"
+        :title="tray.snapshot.running > 0 ? '构建引擎：运行中' : '构建引擎：空闲'"
+      >
+        <i class="tb-build-sq"></i>BUILD
+      </span>
       <!-- 托盘挂机队列：后端状态机实时快照（运行中优先显示任务标签） -->
       <span
         v-if="!kid.enabled && tray.busy"
@@ -249,26 +271,52 @@ async function closeWin() {
 </template>
 
 <style scoped>
-/* 唯一一条标题栏：36px，底色跟随主题变量（深色渐变 / 浅色白底），
-   底部一条极细分割线（无边框窗口没有原生描边，靠它收边）。
-   以前这里写死深色渐变，儿童模式（浅色）下标题栏仍是黑的——刘总实测问题之一。 */
+/* 唯一一条标题栏：34px，纯色底 + 1px 硬描边（无边框窗口没有原生描边，靠它收边）。 */
 .tb {
   display: flex;
   align-items: center;
-  height: 36px;
+  height: 34px;
   flex-shrink: 0;
-  /* 不依赖 color-mix：老 WebView2 不支持时会让 background 整条失效，露出窗口黑底。
-     深色模式用深蓝灰渐变 + 顶部主题色细线，浅色/儿童模式由下面规则覆盖成白底。 */
-  background: linear-gradient(180deg, #252b38, var(--bg-header));
-  border-top: 2px solid var(--accent);
-  border-bottom: 1px solid var(--border-color);
+  /* Compiler Shell：纯色近黑底 + 1px 硬线，不用渐变、不用主题色顶边 */
+  background: var(--surface-0);
+  border-top: none;
+  border-bottom: 1px solid var(--line);
   box-sizing: border-box;
-  color: var(--text-main);
+  color: var(--t1);
+  font-family: var(--font-mono);
   user-select: none;
   -webkit-user-select: none;
   position: relative;
   z-index: 10000;
 }
+
+/* 构建标识：方块状态灯 + BUILD 字样，空闲灰、运行中青绿 */
+.tb-build {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  line-height: 15px;
+  color: var(--t3);
+  user-select: none;
+}
+.tb-build-sq {
+  width: 5px;
+  height: 5px;
+  background: var(--t3);
+  flex: 0 0 auto;
+}
+.tb-build.run {
+  color: var(--c-ok);
+  border-color: color-mix(in srgb, var(--c-ok) 55%, transparent);
+}
+.tb-build.run .tb-build-sq { background: var(--c-ok); }
 
 /* ---- 左：品牌 ---- */
 .tb-brand {
@@ -279,34 +327,41 @@ async function closeWin() {
   flex-shrink: 0;
 }
 .tb-logo {
-  width: 17px;
-  height: 17px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--fs-12);
+  width: 20px;
+  height: 20px;
+  border-radius: 2px;
+  display: block;
+  object-fit: cover;
+  box-shadow: none;
+}
+.tb-mode-badge {
+  margin-left: 3px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--kid-primary-bg, #ffeff5);
+  color: var(--kid-primary-deep, #a6767d);
+  font-family: var(--font-sans);
+  font-size: 11px;
   font-weight: 700;
-  color: #0b0d12;
-  background: linear-gradient(135deg, var(--accent, #23d5d5), #4f8ef7);
-  box-shadow: 0 0 8px rgba(35, 213, 213, 0.35);
 }
 .tb-name {
-  font-size: var(--fs-13);
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.2px;
-  color: var(--text-main);
+  letter-spacing: 0.02em;
+  color: var(--t1);
 }
 .tb-ver {
   margin-left: 6px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: var(--fs-12);
+  padding: 0 4px;
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
   font-weight: 500;
-  letter-spacing: 0.2px;
-  color: var(--text-muted);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-color);
+  letter-spacing: 0.02em;
+  line-height: 15px;
+  color: var(--t3);
+  background: transparent;
+  border: 1px solid var(--line);
 }
 .tb-tray {
   margin-left: 8px;
@@ -314,28 +369,27 @@ async function closeWin() {
   align-items: center;
   gap: 5px;
   max-width: 190px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: var(--fs-12);
+  padding: 0 6px;
+  border-radius: 2px;
+  font-size: 11px;
   font-weight: 500;
-  color: var(--text-main);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-color);
+  line-height: 16px;
+  color: var(--t2);
+  background: transparent;
+  border: 1px solid var(--line);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .tb-tray-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   flex: 0 0 auto;
-  border-radius: 50%;
-  background: #f0a020;
-  box-shadow: 0 0 0 2px rgba(240, 160, 32, 0.16);
+  border-radius: 1px;
+  background: var(--c-gold);
 }
 .tb-tray-dot.run {
-  background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+  background: var(--c-ok);
   animation: tb-pulse 1.4s ease-in-out infinite;
 }
 @keyframes tb-pulse {
@@ -346,38 +400,39 @@ async function closeWin() {
        这里只留间距与标题栏内的悬停观感（覆盖到组内每颗 .one） ---- */
 .tb .tb-kid {
   margin-right: 2px;
-  color: var(--text-muted);
+  color: var(--t3);
 }
 .tb .tb-kid :deep(.one) {
-  width: 30px;
-  height: 26px;
-  border-radius: var(--r-sm, 8px);
+  width: 28px;
+  height: 24px;
+  border-radius: 2px;
   background: transparent;
 }
 .tb .tb-kid :deep(.one:hover) {
   transform: none;
-  color: #23d5d5;
-  background: rgba(35, 213, 213, 0.14);
-  box-shadow: 0 0 0 1px rgba(35, 213, 213, 0.45) inset;
+  color: var(--t1);
+  background: var(--ink-1);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
-.tb .tb-kid :deep(.one:active) { transform: scale(0.92); }
+.tb .tb-kid :deep(.one:active) { transform: none; }
 .tb .tb-kid :deep(.one.on) {
   color: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
-:global(:root[data-theme="light"]) .tb .tb-kid {
+:global(:root[data-theme="light"] .tb .tb-kid) {
   color: #5b6472;
 }
-:global(:root[data-theme="light"]) .tb .tb-kid :deep(.one) {
+:global(:root[data-theme="light"] .tb .tb-kid .one) {
   background: transparent;
   box-shadow: none;
 }
-:global(:root[data-theme="light"]) .tb .tb-kid :deep(.one:hover) {
+:global(:root[data-theme="light"] .tb .tb-kid .one:hover) {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent) inset;
 }
-:global(:root[data-theme="light"]) .tb .tb-kid :deep(.one.on) {
+:global(:root[data-theme="light"] .tb .tb-kid .one.on) {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset;
 }
 
@@ -393,115 +448,152 @@ async function closeWin() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 26px;
+  width: 30px;
+  height: 24px;
   margin-right: 2px;
   border: none;
-  border-radius: 6px;
+  border-radius: 2px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--t3);
   cursor: pointer;
-  transition: color 0.15s, background 0.15s, box-shadow 0.15s, transform 0.12s;
+  transition: color 0.12s, background 0.12s, box-shadow 0.12s;
 }
 .tb-phone:hover {
-  color: #23d5d5;
-  background: rgba(35, 213, 213, 0.14);
-  box-shadow: 0 0 0 1px rgba(35, 213, 213, 0.45) inset;
+  color: var(--accent);
+  background: var(--ink-1);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .tb-phone:active {
-  transform: scale(0.92);
+  background: var(--ink-2);
 }
 
 /* 分割线：区分业务入口与系统按钮 */
 .tb-sep {
   width: 1px;
-  height: 16px;
+  height: 14px;
   margin-right: 4px;
-  background: var(--border-color);
+  background: var(--line);
   flex-shrink: 0;
 }
 
-/* ---- 系统窗口控制按钮：44×36，悬停灰（关闭按钮的 X 同样是白色，不做红色） ---- */
+/* ---- 系统窗口控制按钮：44×34，悬停中性灰（关闭按钮同样不做红色） ---- */
 .tb-ctl {
   width: 44px;
-  height: 36px;
+  height: 34px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--text-main);
+  color: var(--t2);
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
 .tb-ctl:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: #fff;
+  background: var(--ink-2);
+  color: var(--t1);
 }
 .tb-ctl:active {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--ink-1);
 }
 .tb-ctl.close {
   margin-left: 2px;
-  border-left: 1px solid var(--border-color);
-  /* X 用常规文字色（深色主题下即白色），不再用红色 */
+  border-left: 1px solid var(--line);
+  /* X 用常规文字色，不再用红色 */
   color: var(--text-main);
 }
 .tb-ctl.close:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: #fff;
+  background: var(--ink-2);
+  color: var(--t1);
 }
 .tb-ctl.close:active {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--ink-1);
 }
 
 /* ---- 浅色主题（儿童模式 / 手动切换）：标题栏跟着变白，文字转深 ---- */
-:global(:root[data-theme="light"]) .tb {
-  background: linear-gradient(180deg, #ffffff, #f6f7f9);
-  border-bottom-color: #e3e6eb;
+:global(:root[data-theme="light"] .tb) {
+  background: #fbfbfa;
+  border-bottom-color: var(--line);
 }
-:global(:root[data-theme="light"]) .tb-name {
-  color: #1d1e20;
+:global(:root[data-theme="light"] .tb-name) {
+  color: #1b1b19;
 }
-:global(:root[data-theme="light"]) .tb-phone {
-  color: #5b6472;
+:global(:root[data-theme="light"] .tb-phone) {
+  color: #5c5c58;
 }
-:global(:root[data-theme="light"]) .tb-phone:hover {
+:global(:root[data-theme="light"] .tb-phone:hover) {
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent) inset;
+  background: var(--ink-1);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
-:global(:root[data-theme="light"]) .tb-sep {
-  background: rgba(0, 0, 0, 0.12);
+:global(:root[data-theme="light"] .tb-sep) {
+  background: var(--line);
 }
-:global(:root[data-theme="light"]) .tb-ctl {
-  color: #3c424c;
+:global(:root[data-theme="light"] .tb-ctl) {
+  color: #3c3c38;
 }
-:global(:root[data-theme="light"]) .tb-ctl:hover {
+:global(:root[data-theme="light"] .tb-ctl:hover) {
   background: rgba(0, 0, 0, 0.07);
   color: #111;
 }
-:global(:root[data-theme="light"]) .tb-ctl:active {
+:global(:root[data-theme="light"] .tb-ctl:active) {
   background: rgba(0, 0, 0, 0.04);
 }
-:global(:root[data-theme="light"]) .tb-ctl.close {
-  color: #3c424c;
+:global(:root[data-theme="light"] .tb-ctl.close) {
+  color: #3c3c38;
 }
 
-/* ---- 儿童模式专属：白底 + 魔法主题色描边（换色即时生效） ---- */
-:global(html[data-mode="kid"]) .tb {
-  background: linear-gradient(180deg, #ffffff, #fffafb);
-  border-bottom: 2px solid var(--kid-primary, #FFB6C1);
-  box-shadow: 0 2px 10px var(--kid-primary-light, rgba(255, 182, 193, 0.22));
+/* ---- 儿童模式专属：白底 + 魔法主题色描边（换色即时生效） ----
+   整条选择器放进 :global，避免编译成只匹配 html 的规则，把控件尺寸误套到根节点。 */
+:global(html[data-mode="kid"] .tb) {
+  height: 48px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--kid-primary-light, #ffd7e7);
+  box-shadow: none;
+  font-family: var(--font-sans);
 }
-:global(html[data-mode="kid"]) .tb-name {
-  color: #3a3040;
+:global(html[data-mode="kid"] .tb-brand) { padding-left: 16px; gap: 10px; }
+:global(html[data-mode="kid"] .tb-logo) {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  box-shadow: 0 3px 10px var(--kid-primary-light, #ffd7e7);
 }
-:global(html[data-mode="kid"]) .tb-ctl {
+:global(html[data-mode="kid"] .tb-name) {
+  color: #44364d;
+  font-size: 16px;
+  font-weight: 700;
+}
+:global(html[data-mode="kid"] .tb .tb-kid) {
+  gap: 5px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #f8f3f7;
+}
+:global(html[data-mode="kid"] .tb .tb-kid .one) {
+  width: 32px;
+  height: 30px;
+  border-radius: 999px;
+  color: #968697;
+}
+:global(html[data-mode="kid"] .tb .tb-kid .one.on) {
+  color: #fff;
+  background: var(--kid-primary, #ffb6c1);
+  box-shadow: 0 2px 7px var(--kid-primary-light, #ffd7e7);
+}
+:global(html[data-mode="kid"] .tb-phone) {
+  width: 34px;
+  height: 32px;
+  border-radius: 999px;
+  color: #8b7f93;
+}
+:global(html[data-mode="kid"] .tb-sep) { height: 18px; background: #f0e2eb; }
+:global(html[data-mode="kid"] .tb-ctl) { height: 48px; color: #796c80; }
+:global(html[data-mode="kid"] .tb-ctl) {
   color: #4a4050;
 }
-:global(html[data-mode="kid"]) .tb-ctl:hover {
+:global(html[data-mode="kid"] .tb-ctl:hover) {
   background: rgba(0, 0, 0, 0.06);
   color: #111;
 }

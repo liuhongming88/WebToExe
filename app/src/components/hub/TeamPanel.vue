@@ -810,12 +810,12 @@ onMounted(async () => {
   padding: 1px 5px;
   border-radius: 4px;
   background: rgba(139, 92, 246, 0.16);
-  color: #c4b5fd;
+  color: var(--accent);
 }
 .team-badge {
   flex-shrink: 0;
   font-size: var(--fs-12);
-  color: #a78bfa;
+  color: var(--accent);
   border: 1px solid rgba(139, 92, 246, 0.35);
   border-radius: 999px;
   padding: 2px 8px;
@@ -884,7 +884,7 @@ onMounted(async () => {
   cursor: help;
 }
 .team-res-chip b {
-  color: #a78bfa;
+  color: var(--accent);
 }
 /* 实况标签：和紫色「声明容量」区分开，一眼看出哪些是真闸、哪些还是靠串行 */
 .team-res-actual {
@@ -917,7 +917,7 @@ onMounted(async () => {
 }
 .team-layer-count {
   font-size: var(--fs-12);
-  color: #a78bfa;
+  color: var(--accent);
   border: 1px solid rgba(139, 92, 246, 0.3);
   border-radius: 999px;
   padding: 0 6px;
@@ -972,7 +972,7 @@ onMounted(async () => {
   background: #f59e0b;
 }
 .team-lamp.busy {
-  background: #60a5fa;
+  background: var(--accent);
   box-shadow: 0 0 7px rgba(96, 165, 250, 0.65);
 }
 .team-lamp.fault {
@@ -995,7 +995,7 @@ onMounted(async () => {
   color: #fbbf24;
 }
 .team-lamp-text.busy {
-  color: #93c5fd;
+  color: var(--accent);
 }
 .team-lamp-text.fault {
   color: var(--c-alert);
@@ -1012,7 +1012,7 @@ onMounted(async () => {
 }
 .team-dept {
   font-size: var(--fs-12);
-  color: #8b93a7;
+  color: var(--t2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1034,7 +1034,7 @@ onMounted(async () => {
 }
 .team-alias-chip {
   font-size: var(--fs-12);
-  color: #c4b5fd;
+  color: var(--accent);
   background: rgba(139, 92, 246, 0.14);
   border: 1px solid rgba(139, 92, 246, 0.3);
   border-radius: 999px;
@@ -1077,7 +1077,7 @@ onMounted(async () => {
   border-radius: 6px;
   border: 1px solid rgba(139, 92, 246, 0.45);
   background: rgba(139, 92, 246, 0.14);
-  color: #c4b5fd;
+  color: var(--accent);
   cursor: pointer;
 }
 .team-summon:hover {
@@ -1110,11 +1110,11 @@ onMounted(async () => {
 .desk-who {
   font-size: 12px;
   font-weight: 700;
-  color: #c4b5fd;
+  color: var(--accent);
 }
 .desk-role {
   font-size: var(--fs-12);
-  color: #8b93b0;
+  color: var(--t2);
   max-width: 46%;
   white-space: nowrap;
   overflow: hidden;
@@ -1149,7 +1149,7 @@ onMounted(async () => {
 }
 .collab-session-state.running,
 .collab-task-state.running {
-  color: #93c5fd;
+  color: var(--accent);
   border-color: rgba(96, 165, 250, 0.5);
   background: rgba(59, 130, 246, 0.12);
 }
@@ -1175,7 +1175,7 @@ onMounted(async () => {
   gap: 6px;
 }
 .collab-label {
-  color: #93c5fd;
+  color: var(--accent);
   font-size: var(--fs-12);
   font-weight: 700;
 }
@@ -1193,7 +1193,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 .collab-member-chip:hover {
-  border-color: #60a5fa;
+  border-color: var(--accent);
   color: #fff;
 }
 .collab-assignment {
@@ -1222,7 +1222,7 @@ onMounted(async () => {
 }
 .collab-assignment input:focus,
 .collab-session-head select:focus {
-  border-color: #60a5fa;
+  border-color: var(--accent);
 }
 .collab-session {
   display: flex;
@@ -1237,7 +1237,7 @@ onMounted(async () => {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  color: #8b93a7;
+  color: var(--t2);
   font-size: var(--fs-12);
 }
 .collab-session-head strong {
@@ -1354,7 +1354,7 @@ onMounted(async () => {
 }
 .collab-output summary,
 .collab-blackboard summary {
-  color: #93c5fd;
+  color: var(--accent);
   font-size: var(--fs-12);
   cursor: pointer;
 }
@@ -1431,7 +1431,7 @@ onMounted(async () => {
   border-top: 1px solid #232b3a;
 }
 .collab-board-entry > span {
-  color: #8b93a7;
+  color: var(--t2);
   font-size: var(--fs-12);
 }
 .collab-board-entry pre {
@@ -1502,7 +1502,7 @@ onMounted(async () => {
   font-size: var(--fs-12);
 }
 .work-agent {
-  color: #93c5fd;
+  color: var(--accent);
   font-weight: 700;
 }
 .work-item {

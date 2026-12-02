@@ -184,7 +184,7 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
 <style scoped>
 .plugin-manager { padding: 20px; color: #d4d4d4; }
 .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
-.btn-install { background: #007acc; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+.btn-install { background: var(--accent); color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
 .tabs { display: flex; gap: 10px; border-bottom: 1px solid #333; padding-bottom: 10px; margin-bottom: 20px; }
 .tab { cursor: pointer; padding: 6px 12px; border-radius: 4px; }
 .tab:hover { background: #2a2a35; }
@@ -192,10 +192,10 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
 
 .plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
 .plugin-card {
-  background: #1e1e24; border: 1px solid #333; border-radius: 8px; padding: 16px;
+  background: var(--surface-1); border: 1px solid #333; border-radius: 8px; padding: 16px;
   display: flex; gap: 12px; position: relative; transition: 0.2s;
 }
-.plugin-card:hover { border-color: #007acc; }
+.plugin-card:hover { border-color: var(--accent); }
 .icon { font-size: 24px; background: #2a2a35; padding: 10px; border-radius: 8px; }
 .card-right { flex: 1; }
 .title-row { display: flex; gap: 8px; align-items: baseline; }

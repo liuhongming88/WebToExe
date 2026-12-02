@@ -50,7 +50,7 @@ import ExpertPoolPanel from "./ExpertPoolPanel.vue";
   gap: 12px;
 }
 .team-desk {
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, #2a2f45);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--surface-2));
   border-radius: 12px;
   background: color-mix(in srgb, var(--accent) 3%, #12151f);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 6px 24px rgba(0, 0, 0, 0.32);
@@ -68,7 +68,7 @@ import ExpertPoolPanel from "./ExpertPoolPanel.vue";
   border-radius: 12px 12px 0 0;
 }
 .team-desk[open] .team-desk-summary {
-  border-bottom-color: color-mix(in srgb, var(--accent) 26%, #2a2f45);
+  border-bottom-color: color-mix(in srgb, var(--accent) 26%, var(--surface-2));
 }
 .team-desk-summary::-webkit-details-marker {
   display: none;
@@ -76,7 +76,7 @@ import ExpertPoolPanel from "./ExpertPoolPanel.vue";
 .team-desk-caret::after {
   content: "▸";
   font-size: 12px;
-  color: #8b93b0;
+  color: var(--t2);
 }
 .team-desk[open] .team-desk-caret::after {
   content: "▾";
@@ -94,7 +94,7 @@ import ExpertPoolPanel from "./ExpertPoolPanel.vue";
 }
 .team-desk-tip {
   font-size: var(--fs-12);
-  color: #6b7290;
+  color: var(--t3);
   margin-left: auto;
 }
 .team-desk-body {

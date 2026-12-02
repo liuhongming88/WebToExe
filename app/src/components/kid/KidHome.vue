@@ -11,6 +11,12 @@ import { useBuildStore } from "../../stores/build";
 import LineIcon from "../common/LineIcon.vue";
 import KidMathSticks from "./KidMathSticks.vue";
 import KidItem3D from "./KidItem3D.vue";
+import botHappy from "../../assets/assistant/happy.png";
+import botNeutral from "../../assets/assistant/neutral.png";
+import botThinking from "../../assets/assistant/thinking.png";
+import botRunning from "../../assets/assistant/running.png";
+import botExcited from "../../assets/assistant/excited.png";
+import botSad from "../../assets/assistant/sad.png";
 import {
   contrastText,
   KID_PALETTE,
@@ -359,14 +365,26 @@ function trialCountToday(): number {
     return 0;
   }
 }
+/** Escape 按视觉层级只关闭最上层，避免一次按键把整页状态清空。 */
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key !== "Escape") return;
+  if (builtinGameOpen.value) { builtinGameOpen.value = false; return; }
+  if (confirmDel.value) { confirmDel.value = null; return; }
+  if (addTplOpen.value) { addTplOpen.value = false; return; }
+  if (disasmResult.value) { disasmResult.value = null; return; }
+  if (sticksOpen.value) { sticksOpen.value = false; return; }
+  paletteOpen.value = false;
+}
 onMounted(() => {
   trialUsed.value = trialCountToday();
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onGlobalKeydown);
   // 输入框里的点子每 4 秒换一句
   ideaTimer = window.setInterval(() => (ideaIdx.value += 1), 4000);
 });
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onGlobalKeydown);
   window.clearInterval(ideaTimer);
   clearTimers();
   voice.stop(); // 离开儿童面板时停止收音（统一内核，避免残留监听）
@@ -766,7 +784,8 @@ async function onMade() {
   // 先把大厅刷新到最新，再给排第一的新游戏挂「NEW」
   await refreshArtifacts();
   newGamePath.value = artifacts.value[0]?.path ?? "";
-  hallRef.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  hallRef.value?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
 }
 watch(stepNow, (now, prev) => {
   if (now === 4 && prev < 4) {
@@ -795,14 +814,43 @@ const ideaIdx = ref(0);
 let ideaTimer: number | undefined;
 const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 
+/** 小 W 与真实任务状态共用同一套反馈，不用固定图片假装正在工作。 */
+const helperState = computed(() => {
+  if (failed.value) return "failed";
+  if (celebrate.value) return "celebrate";
+  if (listening.value) return "listening";
+  if (making.value || busy.value || repairing.value) return "working";
+  return "idle";
+});
+const kidBotFace = computed(() => {
+  switch (helperState.value) {
+    case "failed": return botSad;
+    case "celebrate": return botExcited;
+    case "working": return stepNow.value <= 1 ? botThinking : botRunning;
+    case "listening": return botNeutral;
+    default: return botHappy;
+  }
+});
+const helperSpeech = computed(() => {
+  switch (helperState.value) {
+    case "failed": return "没关系，我们再试一次！";
+    case "celebrate": return "做好啦，快去玩吧！";
+    case "listening": return "我在认真听，慢慢说～";
+    case "working": return "正在把想法变成游戏…";
+    default: return "我准备好啦！";
+  }
+});
+
 </script>
 
 <template>
   <div class="kid-home" :style="kidStyle">
     <!-- 🎨 魔法换色：全屏闪光层（挥棒瞬间罩一层新色渐变后淡出） -->
     <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
+    <div class="kid-sky" aria-hidden="true"><i class="sky-dot d1"></i><i class="sky-dot d2"></i><i class="sky-cloud c1"></i><i class="sky-cloud c2"></i></div>
 
     <!-- 🧩 拆解结果：左边原图，右边图解 + 说明（走识图 API，页面内出结果，不进网页） -->
+    <Transition :name="'kid-modal'">
     <div v-if="disasmResult" class="disasm-mask" @click.self="disasmResult = null">
       <div class="disasm-card" role="dialog" aria-label="物品拆解结果">
         <div class="disasm-head">
@@ -828,57 +876,74 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         </div>
       </div>
     </div>
+    </Transition>
 
-    <div class="hero">
-      <!-- 右上角：🔊 音效开关 + 🎨 魔法换色。🎁 Token 福利是大人功能，已移出儿童界面 -->
-      <div class="top-actions">
-        <button
-          class="sound-toggle"
-          :title="kid.sound ? '点我把音效关掉' : '点我把音效打开'"
-          :aria-label="kid.sound ? '关闭音效' : '打开音效'"
-          :aria-pressed="kid.sound"
-          @click.stop="kid.setSound(!kid.sound)"
-        >
-          <LineIcon :name="kid.sound ? 'volume' : 'volume-off'" :size="20" />
-        </button>
-        <div class="palette-wrap">
+    <section class="kid-intro">
+      <div class="intro-copy">
+        <div class="kid-eyebrow"><LineIcon name="sparkle" :size="15" />W 星球 · 创造乐园</div>
+        <h1 class="hello">你好呀，小小创造家！👋</h1>
+        <p class="ask" :class="{ done: celebrate || agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
+      </div>
+      <div class="welcome-side">
+        <div class="welcome-note"><strong>今天想创造什么小世界？</strong><span>说出来，小 W 就把它变成能玩的游戏</span></div>
+        <!-- 音效与换色只影响儿童界面；Token 福利是大人功能，已移出儿童界面 -->
+        <div class="top-actions">
           <button
-            class="palette-toggle"
-            :class="{ open: paletteOpen }"
-            title="魔法换色"
-            aria-label="魔法换色"
-            @click.stop="playMagicSfx(); paletteOpen = !paletteOpen"
+            class="sound-toggle"
+            :title="kid.sound ? '点我把音效关掉' : '点我把音效打开'"
+            :aria-label="kid.sound ? '关闭音效' : '打开音效'"
+            :aria-pressed="kid.sound"
+            @click.stop="kid.setSound(!kid.sound)"
           >
-            <LineIcon name="palette" :size="20" />
+            <LineIcon :name="kid.sound ? 'volume' : 'volume-off'" :size="20" />
           </button>
-          <div v-if="paletteOpen" class="palette-panel" @click.stop>
+          <div class="palette-wrap">
             <button
-              v-for="p in palette"
-              :key="p.color"
-              class="swatch"
-              :title="p.hint ? `${p.name} · ${p.hint}` : p.name"
-              :style="{ background: p.color, color: contrastText(p.color) }"
-              @click="applyColor(p.color)"
+              class="palette-toggle"
+              :class="{ open: paletteOpen }"
+              title="魔法换色"
+              aria-label="魔法换色"
+              :aria-expanded="paletteOpen"
+              @click.stop="playMagicSfx(); paletteOpen = !paletteOpen"
             >
-              <span class="swatch-dot" :style="{ background: p.color }"></span>
-              <span class="swatch-name">{{ p.name }}</span>
+              <LineIcon name="palette" :size="20" />
             </button>
-            <!-- 家长专属：任意颜色 -->
-            <label class="swatch custom" title="选任意颜色">
-              <input
-                type="color"
-                :value="themeColor"
-                @input="applyColor(($event.target as HTMLInputElement).value)"
-              />
-              <span class="swatch-dot rainbow"></span>
-              <span class="swatch-name">任意色</span>
-            </label>
+            <Transition :name="'kid-pop'">
+              <div v-if="paletteOpen" class="palette-panel" @click.stop>
+                <button
+                  v-for="p in palette"
+                  :key="p.color"
+                  class="swatch"
+                  :title="p.hint ? `${p.name} · ${p.hint}` : p.name"
+                  :style="{ background: p.color, color: contrastText(p.color) }"
+                  @click="applyColor(p.color)"
+                >
+                  <span class="swatch-dot" :style="{ background: p.color }"></span>
+                  <span class="swatch-name">{{ p.name }}</span>
+                </button>
+                <!-- 家长专属：任意颜色 -->
+                <label class="swatch custom" title="选任意颜色">
+                  <input
+                    type="color"
+                    :value="themeColor"
+                    @input="applyColor(($event.target as HTMLInputElement).value)"
+                  />
+                  <span class="swatch-dot rainbow"></span>
+                  <span class="swatch-name">任意色</span>
+                </label>
+              </div>
+            </Transition>
           </div>
         </div>
       </div>
+    </section>
 
-      <h1 class="hello">你好呀！👋</h1>
-      <p class="ask" :class="{ done: celebrate || agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
+    <div class="hero" :aria-busy="making || busy">
+      <div class="creator-main">
+        <div class="creator-label">
+          <div class="creator-step"><span>01</span><strong>说出你的奇思妙想</strong></div>
+          <span class="creator-hint">打字或说话都可以</span>
+        </div>
 
       <!-- 复合任务告知：为什么没开工，一句话说清楚 -->
       <div v-if="noticeText" class="kid-notice" role="status">
@@ -904,6 +969,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
       <div v-if="making && stepNow < 4" class="kid-status">{{ agent.status || "正在努力想…" }}</div>
 
       <!-- 🖼️ 相机选图预览：可爱缩略图 + 文件名 + ✕ 移除（点「🚀 变出游戏」才真正发给 AI） -->
+      <Transition :name="'kid-pop'">
       <div v-if="pendingImage" class="photo-preview">
         <img :src="pendingImage.url" class="photo-thumb" alt="已选照片预览" />
         <div class="photo-meta">
@@ -912,18 +978,22 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         </div>
         <button class="photo-remove" title="移除这张照片" @click="clearPhoto"><LineIcon name="close" :size="14" /></button>
       </div>
+      </Transition>
 
       <textarea
         v-model="draft"
         class="big-input"
         rows="3"
+        aria-label="告诉小 W 你想做什么游戏"
+        aria-describedby="kid-composer-hint"
         spellcheck="false"
         :placeholder="placeholderText"
         :disabled="busy || repairing"
         @keydown.enter.exact.prevent="dispatch"
       />
 
-      <!-- 🚀 主按钮独占一行，最大最亮；其余是三个白色果冻小按钮 -->
+      <!-- 主按钮与辅助工具同层排列：主要动作最大，工具保持可点面积 -->
+      <div class="action-shelf">
       <div class="big-actions">
         <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
           {{ busy ? (sending ? "⏳ 正在准备…" : "⏳ 制作中…") : "🚀 变出游戏" }}
@@ -977,6 +1047,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
           {{ trialBusy ? "⏳ 生成中" : "🎁 体验点我" }}
         </button>
       </div>
+      </div>
 
       <!-- 😕 没做出来：一句话 + 再试一次，不露报错 -->
       <div v-if="failed && !busy" class="fail-row" role="status">
@@ -984,9 +1055,25 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         <button class="kid-retry" @click="retry"><LineIcon name="refresh" :size="16" /> 再试一次</button>
       </div>
 
-      <p v-if="interimText" class="interim-hint">
-        🎙️ 听到你说：<em>{{ interimText }}</em>（说完点一下按钮就会自动停下）
-      </p>
+      <Transition :name="'kid-pop'">
+        <p v-if="interimText" class="interim-hint" role="status" aria-live="polite">
+          🎙️ 听到你说：<em>{{ interimText }}</em>（说完点一下按钮就会自动停下）
+        </p>
+      </Transition>
+      <div id="kid-composer-hint" class="creator-foot">
+        <span>不用写代码，一句话就能开始创造</span>
+        <span class="creator-safe"><LineIcon name="shield" :size="13" />儿童安全模式已开启</span>
+      </div>
+      </div>
+      <aside class="helper" :class="helperState">
+        <div class="helper-speech" role="status" aria-live="polite">{{ helperSpeech }}</div>
+        <div class="helper-orbit">
+          <img :src="kidBotFace" alt="小 W 机器人" />
+          <span class="helper-star" aria-hidden="true"><LineIcon name="sparkle" :size="14" /></span>
+        </div>
+        <div class="helper-name">你的创造伙伴 · 小 W</div>
+        <div class="helper-sub">会听、会看，也会一起想办法</div>
+      </aside>
     </div>
 
     <!-- 🎊 做好了：彩纸（纯 CSS，一小会儿就散） -->
@@ -995,12 +1082,15 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
     </div>
 
     <div class="templates">
-      <p class="sec-title">不知道做什么？点一个试试！</p>
+      <div class="sec-title"><span class="sec-heading"><LineIcon name="sparkle" :size="17" />不知道做什么？<small>点一张灵感卡试试</small></span><span class="sec-side">灵感会自动填入输入框</span></div>
       <div class="cards">
         <button
-          v-for="t in TEMPLATES"
+          v-for="(t, i) in TEMPLATES"
           :key="t.title"
           class="tpl-card"
+          :class="{ selected: draft.trim() === t.prompt }"
+          :style="{ '--stagger': i }"
+          :aria-pressed="draft.trim() === t.prompt"
           :disabled="busy || repairing"
           @click="playMagicSfx(); draft = t.prompt"
         >
@@ -1019,9 +1109,12 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         </button>
         <!-- 🧩 自定义模板：孩子/家长自建，渲染在预设卡后面，支持删除 -->
         <button
-          v-for="t in customTemplates"
+          v-for="(t, i) in customTemplates"
           :key="t.id"
           class="tpl-card custom"
+          :class="{ selected: draft.trim() === t.prompt }"
+          :style="{ '--stagger': i + 1 }"
+          :aria-pressed="draft.trim() === t.prompt"
           :disabled="busy || repairing"
           :title="t.prompt"
           @click="useCustomTemplate(t)"
@@ -1045,6 +1138,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
     </div>
 
     <!-- 🧩 添加自定义模板弹窗 -->
+    <Transition :name="'kid-modal'">
     <div v-if="addTplOpen" class="tpl-modal" @click.self="addTplOpen = false">
       <div class="tpl-modal-card" role="dialog" aria-modal="true" aria-label="添加我的模板">
         <h3 class="tpl-modal-title">🧩 保存我的模板</h3>
@@ -1081,7 +1175,9 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
       </div>
     </div>
 
+    </Transition>
     <!-- 🗑 删除确认：游戏和自定义模板共用 -->
+    <Transition :name="'kid-modal'">
     <div v-if="confirmDel" class="tpl-modal" @click.self="confirmDel = null">
       <div class="tpl-modal-card confirm" role="dialog" aria-modal="true" aria-label="确认删除">
         <h3 class="tpl-modal-title">{{ confirmDel.kind === "game" ? "🗑 真的要和这个游戏说再见吗？" : "🗑 真的要删掉这个模板吗？" }}</h3>
@@ -1095,58 +1191,72 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
       </div>
     </div>
 
+    </Transition>
     <div ref="hallRef" class="hall">
-      <p class="sec-title">🎮 游戏大厅</p>
+      <div class="sec-title"><span class="sec-heading">🎮 游戏大厅<small>{{ artifacts.length + 1 }} 个游戏</small></span><span class="sec-side">新作品会自动出现在这里</span></div>
       <div class="games">
         <!-- 🏰 内置游戏：文件在安装后由平台自动释放到用户数据区，不放代码目录 -->
-        <div class="game-card builtin">
+        <div class="game-card builtin" style="--stagger: 0">
           <span class="g-icon">🏰</span>
-          <span class="g-name">数学王国大冒险</span>
-          <span class="g-sub">口算闯关 · 平台内置</span>
-          <div class="g-actions">
-            <button
-              class="g-btn play"
-              title="开始玩"
-              aria-label="开始玩数学王国大冒险"
-              :disabled="builtinBusy"
-              @click.stop="openBuiltinGame"
-            >
-              <LineIcon v-if="!builtinBusy" name="play" :size="18" /><template v-else>⏳</template>
-            </button>
-            <button
-              class="g-btn open"
-              title="打开游戏文件所在的产物目录"
-              aria-label="打开内置游戏产物目录"
-              @click.stop="revealGamesDir"
-            >
-              <LineIcon name="folder" :size="18" />
-            </button>
+          <div class="g-copy">
+            <span class="g-name">数学王国大冒险</span>
+            <span class="g-sub">口算闯关 · 平台内置</span>
+            <div class="g-actions">
+              <button
+                class="g-btn play"
+                title="开始玩"
+                aria-label="开始玩数学王国大冒险"
+                :aria-busy="builtinBusy"
+                :disabled="builtinBusy"
+                @click.stop="openBuiltinGame"
+              >
+                <LineIcon v-if="!builtinBusy" name="play" :size="18" /><template v-else>⏳</template><span>{{ builtinBusy ? "打开中" : "开始玩" }}</span>
+              </button>
+              <button
+                class="g-btn open"
+                title="打开游戏文件所在的产物目录"
+                aria-label="打开内置游戏产物目录"
+                @click.stop="revealGamesDir"
+              >
+                <LineIcon name="folder" :size="18" />
+              </button>
+            </div>
           </div>
         </div>
-        <div v-for="a in artifacts" :key="a.path" class="game-card" :class="{ fresh: a.path === newGamePath }">
+        <div
+          v-for="(a, i) in artifacts"
+          :key="a.path"
+          class="game-card"
+          :class="{ fresh: a.path === newGamePath }"
+          :style="{ '--stagger': i + 1 }"
+        >
           <span v-if="a.path === newGamePath" class="g-new" aria-label="刚做好的">NEW</span>
           <span class="g-icon">🎮</span>
-          <span class="g-name" :title="a.name">{{ a.name.replace(/\.exe$/i, "") }}</span>
-          <!-- 两个按钮：开始玩(▶，占卡片主体) / 打开文件夹(📂)；删除在右上角，离「开始玩」远一点 -->
-          <div class="g-actions">
-            <button
-              class="g-btn play"
-              title="开始玩"
-              aria-label="开始玩"
-              :disabled="Boolean(launching)"
-              @click.stop="play(a)"
-            >
-              <LineIcon v-if="launching !== a.path" name="play" :size="18" /><template v-else>⏳</template>
-            </button>
-            <button
-              class="g-btn open"
-              title="打开所在文件夹"
-              aria-label="打开所在文件夹"
-              :disabled="Boolean(launching)"
-              @click.stop="reveal(a)"
-            >
-              <LineIcon name="folder" :size="18" />
-            </button>
+          <div class="g-copy">
+            <span class="g-name" :title="a.name">{{ a.name.replace(/\.exe$/i, "") }}</span>
+            <span class="g-sub">我的作品 · 独立游戏</span>
+            <!-- 开始玩与打开文件夹并列，删除远离主操作 -->
+            <div class="g-actions">
+              <button
+                class="g-btn play"
+                title="开始玩"
+                aria-label="开始玩"
+                :aria-busy="launching === a.path"
+                :disabled="Boolean(launching)"
+                @click.stop="play(a)"
+              >
+                <LineIcon v-if="launching !== a.path" name="play" :size="18" /><template v-else>⏳</template><span>{{ launching === a.path ? "打开中" : "开始玩" }}</span>
+              </button>
+              <button
+                class="g-btn open"
+                title="打开所在文件夹"
+                aria-label="打开所在文件夹"
+                :disabled="Boolean(launching)"
+                @click.stop="reveal(a)"
+              >
+                <LineIcon name="folder" :size="18" />
+              </button>
+            </div>
           </div>
           <button
             class="g-btn del"
@@ -1164,7 +1274,8 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
     <KidMathSticks :visible="sticksOpen" @close="sticksOpen = false" />
 
     <!-- 🏰 内置游戏内嵌弹窗：数学王国大冒险全屏玩（不跳出系统浏览器） -->
-    <div v-if="builtinGameOpen" class="builtin-game-mask" role="dialog" aria-label="数学王国大冒险">
+    <Transition :name="'kid-modal'">
+    <div v-if="builtinGameOpen" class="builtin-game-mask" role="dialog" aria-modal="true" aria-label="数学王国大冒险">
       <div class="builtin-game-frame">
         <div class="builtin-game-bar">
           <span class="builtin-game-title">🏰 数学王国大冒险 · 小学算术闯关</span>
@@ -1180,6 +1291,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         />
       </div>
     </div>
+    </Transition>
   </div>
 </template>
 
@@ -1635,6 +1747,275 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 /* —— 第5批：功能控件的 emoji 换成线性图标后，按钮内是 svg，用弹性居中对齐 —— */
 .sound-toggle, .palette-toggle, .photo-remove, .g-btn, .t-icon { display: inline-flex; align-items: center; justify-content: center; }
 .photo-name, .kid-retry { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ===== W 星球 · 创造乐园：高保真儿童主题与完整状态动效 ===== */
+.kid-home {
+  --kid-ink: #44364d;
+  --kid-muted: #8b7f93;
+  --kid-border: #edd9e5;
+  min-height: 100%;
+  padding: 24px 32px 38px;
+  color: var(--kid-ink);
+  background:
+    radial-gradient(circle at 8% 7%, var(--kid-primary-light) 0, transparent 25%),
+    radial-gradient(circle at 96% 88%, rgba(213, 236, 255, 0.56) 0, transparent 28%),
+    linear-gradient(145deg, #fffafd 0%, #fff9fc 54%, #f8fcff 100%);
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+}
+.kid-sky { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.sky-dot { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: #f2c35e; opacity: 0.55; }
+.sky-dot.d1 { left: 4%; top: 29%; box-shadow: 22px 18px 0 #9ed9ed, 7px 45px 0 var(--kid-primary); }
+.sky-dot.d2 { right: 5%; top: 18%; box-shadow: -18px 24px 0 #f2c35e, 9px 43px 0 #b9a3df; }
+.sky-cloud { position: absolute; width: 110px; height: 28px; border-radius: 999px; background: rgba(255, 255, 255, 0.72); }
+.sky-cloud::before, .sky-cloud::after { content: ""; position: absolute; border-radius: 50%; background: inherit; }
+.sky-cloud::before { width: 48px; height: 48px; left: 20px; bottom: 0; }
+.sky-cloud::after { width: 38px; height: 38px; right: 15px; bottom: 0; }
+.sky-cloud.c1 { left: -45px; top: 48%; }
+.sky-cloud.c2 { right: -30px; bottom: 3%; transform: scale(0.8); }
+.kid-intro, .hero, .templates, .hall { position: relative; z-index: 1; }
+.kid-intro {
+  min-height: 88px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 0 4px;
+  animation: kid-section-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.intro-copy { min-width: 0; }
+.kid-eyebrow { display: flex; align-items: center; gap: 7px; color: var(--kid-primary-deep); font-size: var(--fs-12); font-weight: 700; letter-spacing: 1px; }
+.hello { margin: 6px 0 0; color: var(--kid-ink); font-size: 32px; line-height: 1.2; letter-spacing: -0.5px; }
+.ask { margin: 7px 0 0; color: #78677e; font-size: var(--fs-14); font-weight: 400; line-height: 1.5; }
+.ask.done { color: #37895d; }
+.welcome-side { margin-left: auto; display: flex; align-items: center; gap: 18px; flex: 0 0 auto; }
+.welcome-note { text-align: right; color: #9a8b9e; font-size: var(--fs-12); line-height: 1.6; }
+.welcome-note strong { display: block; color: #6c5a72; font-size: var(--fs-14); }
+.welcome-note span { display: block; }
+.top-actions { position: static; display: flex; align-items: center; gap: 9px; }
+.sound-toggle, .palette-toggle {
+  width: 38px; height: 38px; padding: 0; border-radius: 50%;
+  border: 2px solid var(--kid-primary-light); background: #fff; color: var(--kid-primary-deep);
+  box-shadow: 0 3px 9px rgba(80, 50, 70, 0.06);
+  transition: transform 0.18s ease, border-color 0.2s ease, background 0.2s ease;
+}
+.palette-toggle { background: var(--kid-primary); color: var(--kid-on-primary); }
+.sound-toggle:hover, .palette-toggle:hover { transform: translateY(-2px) rotate(-4deg); border-color: var(--kid-primary); }
+.sound-toggle:active, .palette-toggle:active { transform: scale(0.92); }
+.palette-panel { top: 46px; z-index: 30; width: 300px; padding: 12px; border-radius: 16px; border: 2px solid var(--kid-primary-light); animation: none; }
+.swatch { border-radius: 16px; }
+.swatch:focus-visible { outline: 2px solid var(--kid-primary-deep); outline-offset: 2px; }
+
+.hero {
+  display: flex;
+  gap: 18px;
+  width: 100%;
+  margin: 14px 0 0;
+  padding: 20px;
+  text-align: left;
+  border: 2px solid var(--kid-primary-light);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 10px 28px rgba(109, 58, 90, 0.055), 0 4px 0 rgba(238, 211, 227, 0.7);
+  animation: kid-section-in 0.46s 0.06s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.creator-main { flex: 1 1 auto; min-width: 0; }
+.creator-label { height: 26px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.creator-step { display: flex; align-items: center; gap: 9px; font-size: var(--fs-14); }
+.creator-step > span { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 16px; background: var(--kid-primary); color: var(--kid-on-primary); font-size: var(--fs-12); font-weight: 800; }
+.creator-hint { color: #a08e9f; font-size: var(--fs-12); }
+.big-input {
+  display: block;
+  min-height: 88px;
+  max-height: 150px;
+  padding: 14px 18px;
+  border: 2px solid var(--kid-border);
+  border-radius: 16px;
+  background: #fffbfd;
+  color: #55415e;
+  box-shadow: none;
+  font-size: var(--fs-17);
+  line-height: 1.55;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+.big-input:hover:not(:disabled) { border-color: var(--kid-primary-light); background: #fff; }
+.big-input:focus { border-color: var(--kid-primary); background: #fff; box-shadow: 0 0 0 4px var(--kid-primary-light); }
+.big-input::placeholder { color: #b5a5b8; }
+.action-shelf { display: flex; align-items: stretch; gap: 12px; margin-top: 13px; }
+.big-actions { flex: 0 0 188px; margin: 0; }
+.small-actions { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: nowrap; gap: 9px; margin: 0; }
+.big-btn { min-width: 0; font-family: inherit; }
+.big-btn.go {
+  width: 100%; height: 54px; padding: 11px 18px; border: 0; border-radius: 999px;
+  background: var(--kid-primary); color: var(--kid-on-primary);
+  box-shadow: 0 4px 0 var(--kid-primary-deep), 0 8px 16px var(--kid-primary-light);
+  font-size: var(--fs-20); letter-spacing: 0.5px;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.2s ease;
+}
+.big-btn.go:not(:disabled) { animation: none; }
+.big-btn.go:hover:not(:disabled) { transform: translateY(-2px); filter: saturate(1.06); box-shadow: 0 6px 0 var(--kid-primary-deep), 0 11px 20px var(--kid-primary-light); }
+.big-btn.go:active:not(:disabled) { transform: translateY(3px) scale(0.98); box-shadow: 0 1px 0 var(--kid-primary-deep); }
+.big-btn.jelly {
+  flex: 1 1 0; height: 52px; min-width: 0; padding: 9px 11px;
+  border: 2px solid var(--kid-border); border-radius: 999px;
+  background: #fff; color: #746477; box-shadow: none;
+  font-size: var(--fs-13); font-weight: 700; white-space: nowrap;
+  transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+.big-btn.jelly:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kid-primary); background: var(--kid-primary-bg); }
+.big-btn.jelly:active:not(:disabled) { transform: scale(0.95); }
+.big-btn.jelly.picked, .big-btn.jelly.active { border-color: var(--kid-primary); background: var(--kid-primary); color: var(--kid-on-primary); }
+.big-btn.jelly.active { animation: kid-soft-pulse 1.8s ease-in-out infinite; }
+.big-btn.jelly.voice.recording { border-color: #e03131; background: #ff6b6b; color: #fff; animation: kid-record-pulse 1.25s ease-in-out infinite; }
+.creator-foot { min-height: 22px; margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #978698; font-size: var(--fs-12); }
+.creator-safe { display: inline-flex; align-items: center; gap: 5px; color: #668b74; }
+.helper {
+  position: relative; flex: 0 0 158px; margin-left: 2px; padding-left: 17px;
+  border-left: 1px dashed #e6d6e2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center;
+}
+.helper-speech { min-height: 32px; padding: 7px 10px; border: 1px solid #eadde7; border-radius: 16px; background: #fff; color: #806d83; font-size: var(--fs-12); box-shadow: 0 3px 10px rgba(83, 56, 87, 0.06); }
+.helper-orbit { position: relative; width: 112px; height: 112px; margin-top: 12px; display: grid; place-items: center; border: 1px solid #e4e4f1; border-radius: 50%; background: linear-gradient(145deg, #f3f7ff, var(--kid-primary-bg)); }
+.helper-orbit::before { content: ""; position: absolute; inset: -7px; border: 1px dashed #d9d3e7; border-radius: 50%; animation: kid-orbit 14s linear infinite; }
+.helper-orbit img { width: 94px; height: 94px; border-radius: 50%; object-fit: cover; animation: kid-helper-float 3.2s ease-in-out infinite; }
+.helper-star { position: absolute; right: -3px; top: 8px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: #fff3c9; color: #c58b22; box-shadow: 0 3px 8px rgba(110, 76, 39, 0.1); }
+.helper-name { margin-top: 13px; color: #5e4c66; font-size: var(--fs-13); font-weight: 800; }
+.helper-sub { margin-top: 4px; color: #9c8c9e; font-size: var(--fs-12); line-height: 1.45; }
+.helper.working .helper-orbit img { animation: kid-helper-work 0.85s ease-in-out infinite; }
+.helper.working .helper-star { animation: kid-soft-pulse 1s ease-in-out infinite; }
+.helper.listening .helper-orbit { box-shadow: 0 0 0 6px rgba(90, 141, 225, 0.1); }
+.helper.listening .helper-orbit::before { border-color: #74a7eb; animation-duration: 3s; }
+.helper.celebrate .helper-orbit img { animation: kid-helper-celebrate 0.7s ease-in-out 3; }
+.helper.failed .helper-orbit { filter: saturate(0.72); }
+
+.kid-notice { max-width: none; margin: 0 0 10px; border-radius: 16px; border-width: 2px; font-size: var(--fs-13); animation: kid-pop-in 0.24s ease both; }
+.kid-progress { justify-content: flex-start; margin: 0 0 10px; padding: 9px 12px; border-radius: 16px; background: #fffafc; animation: kid-pop-in 0.26s ease both; }
+.kid-mascot { display: inline-block; font-size: 26px; }
+.kid-step { font-size: var(--fs-12); }
+.kid-status { max-width: none; margin: 0 0 8px; text-align: left; font-size: var(--fs-12); }
+.photo-preview { margin: 0 0 10px; border-width: 2px; border-radius: 16px; box-shadow: none; }
+.photo-thumb { border-radius: 16px; }
+.photo-remove { border-radius: 50%; }
+.fail-row { justify-content: flex-start; margin-top: 11px; color: #b34b55; font-size: var(--fs-14); animation: kid-pop-in 0.24s ease both; }
+.kid-retry { border-radius: 999px; }
+.interim-hint { max-width: none; margin: 10px 0 0; border-radius: 16px; background: #eef6ff; text-align: left; font-size: var(--fs-13); }
+
+.templates { margin-top: 20px; animation: kid-section-in 0.46s 0.12s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.sec-title { min-height: 28px; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #67536f; font-size: var(--fs-17); }
+.sec-heading { display: inline-flex; align-items: center; gap: 8px; }
+.sec-heading > .line-ico { color: var(--kid-primary-deep); }
+.sec-heading small { margin-left: 4px; padding: 3px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.72); color: #9b8c9d; font-size: var(--fs-12); font-weight: 400; }
+.sec-side { color: #a18e9f; font-size: var(--fs-12); font-weight: 400; }
+.cards { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.tpl-card {
+  position: relative; min-width: 0; height: 106px; padding: 13px; gap: 8px;
+  align-items: flex-start; justify-content: space-between;
+  border: 2px solid transparent; border-radius: 16px; background: #fff;
+  box-shadow: 0 4px 12px rgba(80, 50, 70, 0.04);
+  animation: kid-card-in 0.34s calc(var(--stagger, 0) * 45ms) both;
+  transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.tpl-card:nth-child(6n + 1) { background: #fff0f7; color: #c74683; }
+.tpl-card:nth-child(6n + 2) { background: #eef6ff; color: #557fbd; }
+.tpl-card:nth-child(6n + 3) { background: #effaf3; color: #4f9270; }
+.tpl-card:nth-child(6n + 4) { background: #fff8e8; color: #a97926; }
+.tpl-card:nth-child(6n + 5) { background: #f5f1ff; color: #7964af; }
+.tpl-card:nth-child(6n) { background: #f9f3f8; color: #92738e; }
+.tpl-card:hover:not(:disabled) { transform: translateY(-4px) rotate(-0.5deg); border-color: currentColor; box-shadow: 0 8px 16px rgba(80, 50, 70, 0.08); }
+.tpl-card:active:not(:disabled) { transform: translateY(1px) scale(0.97); }
+.tpl-card.selected { border-color: var(--kid-primary); box-shadow: 0 0 0 3px var(--kid-primary-light); }
+.tpl-card.selected::after { content: "✓"; position: absolute; right: 9px; top: 8px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--kid-primary); color: var(--kid-on-primary); font-size: var(--fs-12); font-weight: 800; animation: kid-pop-in 0.18s ease both; }
+.t-icon { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 16px; background: rgba(255, 255, 255, 0.74); color: currentColor; font-size: 24px; box-shadow: 0 3px 8px rgba(80, 50, 70, 0.04); }
+.t-title { color: currentColor; font-size: var(--fs-14); text-align: left; }
+.tpl-card.tpl-add { border: 2px dashed #d9c2d4; background: #fff; color: #99849a; box-shadow: none; }
+.tpl-card.tpl-add .t-title { color: currentColor; }
+.tpl-del { top: 5px; right: 5px; width: 26px; height: 26px; border-radius: 50%; }
+
+.hall { margin-top: 20px; scroll-margin-top: 16px; animation: kid-section-in 0.46s 0.18s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.games { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.game-card {
+  min-width: 0; min-height: 148px; padding: 13px; gap: 13px;
+  flex-direction: row; align-items: stretch;
+  border: 2px solid #eee1ea; border-radius: 16px; background: #fff;
+  box-shadow: 0 5px 16px rgba(82, 54, 80, 0.035);
+  animation: kid-card-in 0.34s calc(var(--stagger, 0) * 55ms) both;
+  transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.game-card:hover { transform: translateY(-3px); border-color: var(--kid-primary-light); box-shadow: 0 9px 20px rgba(82, 54, 80, 0.07); }
+.game-card.builtin { border-style: solid; background: linear-gradient(145deg, #f7f2ff, #fff); }
+.game-card.fresh { border-color: var(--kid-primary); box-shadow: 0 0 0 3px var(--kid-primary-light); }
+.g-icon { flex: 0 0 92px; min-height: 120px; display: grid; place-items: center; align-self: stretch; border-radius: 16px; background: #eee8ff; font-size: 40px; }
+.game-card:nth-child(3n + 2) .g-icon { background: #e5f4ff; }
+.game-card:nth-child(3n) .g-icon { background: #e9f8ef; }
+.g-copy { flex: 1 1 auto; min-width: 0; padding: 3px 0 0; display: flex; flex-direction: column; align-items: flex-start; }
+.g-name { max-width: 100%; color: #51415a; font-size: var(--fs-15); text-align: left; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+.g-sub { margin-top: 5px; color: #9b8c9d; font-size: var(--fs-12); font-weight: 400; text-align: left; }
+.g-actions { width: 100%; gap: 8px; margin-top: auto; padding-top: 12px; }
+.g-btn { gap: 6px; border-radius: 999px; }
+.g-btn.play { height: 38px; padding: 0 14px; color: var(--kid-on-primary); background: var(--kid-primary); box-shadow: none; font-size: var(--fs-14); }
+.g-btn.play span { font-size: var(--fs-12); }
+.g-btn.open { width: 38px; height: 38px; background: #f6f1f6; color: #8b7f93; }
+.g-btn.del { top: 7px; right: 7px; width: 28px; height: 28px; background: rgba(255, 255, 255, 0.82); color: #b9848c; opacity: 0.72; }
+.g-btn.del:hover { opacity: 1; }
+.g-new { left: auto; right: 10px; top: -9px; transform: rotate(4deg); border-radius: 999px; background: var(--kid-primary); color: var(--kid-on-primary); box-shadow: 0 3px 8px var(--kid-primary-light); animation: kid-new-pop 1.5s ease-in-out infinite; }
+
+/* 条件内容的进入/退出共享同一节奏，避免状态切换时闪跳。 */
+.kid-pop-enter-active, .kid-pop-leave-active { transition: opacity 0.18s ease, transform 0.2s ease; transform-origin: top right; }
+.kid-pop-enter-from, .kid-pop-leave-to { opacity: 0; transform: translateY(-6px) scale(0.97); }
+.kid-modal-enter-active, .kid-modal-leave-active { transition: opacity 0.2s ease; }
+.kid-modal-enter-active > *, .kid-modal-leave-active > * { transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease; }
+.kid-modal-enter-from, .kid-modal-leave-to { opacity: 0; }
+.kid-modal-enter-from > *, .kid-modal-leave-to > * { opacity: 0; transform: translateY(12px) scale(0.96); }
+.kid-home button:focus-visible, .kid-home [role="button"]:focus-visible, .kid-home input:focus-visible, .kid-home textarea:focus-visible { outline: 3px solid var(--kid-primary-deep); outline-offset: 3px; }
+.kid-home .big-input:focus-visible { outline: none; }
+
+@keyframes kid-section-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes kid-card-in { from { opacity: 0; transform: translateY(9px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes kid-pop-in { from { opacity: 0; transform: translateY(-5px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes kid-soft-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--kid-primary-light); } 50% { box-shadow: 0 0 0 6px transparent; } }
+@keyframes kid-record-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(224, 49, 49, 0.28); } 50% { box-shadow: 0 0 0 7px rgba(224, 49, 49, 0.06); } }
+@keyframes kid-orbit { to { transform: rotate(360deg); } }
+@keyframes kid-helper-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@keyframes kid-helper-work { 0%, 100% { transform: translateX(-2px) rotate(-2deg); } 50% { transform: translateX(2px) rotate(2deg); } }
+@keyframes kid-helper-celebrate { 0%, 100% { transform: translateY(0) rotate(0); } 45% { transform: translateY(-10px) rotate(-5deg); } }
+@keyframes kid-new-pop { 0%, 100% { transform: rotate(4deg) scale(1); } 50% { transform: rotate(-3deg) scale(1.07); } }
+
+@media (max-width: 1180px) {
+  .welcome-note { display: none; }
+  .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .games { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1100px) {
+  .helper { display: none; }
+  .hero { padding: 17px; }
+  .action-shelf { flex-direction: column; }
+  .big-actions { flex-basis: auto; }
+  .big-btn.go { width: 100%; }
+  .small-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .kid-home { padding: 18px 16px 28px; }
+  .kid-intro { align-items: flex-start; }
+  .hello { font-size: 26px; }
+  .ask { font-size: var(--fs-13); }
+  .creator-hint, .sec-side, .creator-foot > span:first-child { display: none; }
+  .small-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards, .games { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game-card { flex-direction: column; }
+  .g-icon { flex-basis: 76px; min-height: 76px; }
+  .kid-steps { flex-wrap: wrap; }
+  .palette-panel { width: 260px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kid-home { scroll-behavior: auto; }
+  .kid-home *, .kid-home *::before, .kid-home *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .magic-flash, .kid-confetti { display: none !important; }
+}
  </style>
 
 <style>

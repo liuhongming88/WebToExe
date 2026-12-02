@@ -111,6 +111,8 @@ class VoiceKernel {
 
     let finalText = "";
     rec.onresult = (e) => {
+      // 旧会话即使晚到结果，也不能再改写任何调用方草稿
+      if (this.recognition !== rec) return;
       let finalAdd = "";
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -127,11 +129,15 @@ class VoiceKernel {
       }
     };
     rec.onend = () => {
+      // abort 后旧实例仍可能异步触发 onend；只有当前实例才能结束当前会话
+      if (this.recognition !== rec) return;
       this.recognition = null;
       this.setListening(false);
       // 未产出任何最终文本且静默结束（如误触）——不报错，交给调用方决定
     };
     rec.onerror = (e) => {
+      // 被替换实例的 aborted / error 只属于旧会话，不打扰新调用方
+      if (this.recognition !== rec) return;
       const code = e.error;
       if (code === "not-allowed" || code === "audio-capture") {
         opts.onError?.("麦克风被拒绝：请在 系统设置 → 隐私 → 麦克风 允许「桌面应用访问麦克风」后重试", code);

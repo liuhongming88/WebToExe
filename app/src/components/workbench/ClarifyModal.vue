@@ -337,7 +337,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 }
 .echo-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .echo-label { flex-shrink: 0; font-size: var(--fs-12); color: #7fb3ff; }
-.echo-text { flex: 1; min-width: 180px; font-size: 12px; line-height: 1.6; color: #e8f1ff; word-break: break-all; }
+.echo-text { flex: 1; min-width: 180px; font-size: 12px; line-height: 1.6; color: var(--t1); word-break: break-all; }
 .echo-ok {
   flex-shrink: 0; padding: 4px 10px;
   border-radius: 6px; border: 1px solid rgba(64, 158, 255, 0.5);

@@ -350,7 +350,7 @@ onBeforeUnmount(() => {
 }
 .hd-bolt {
   font-size: 24px;
-  color: #00f3ff;
+  color: var(--accent);
   text-shadow: 0 0 16px rgba(0, 243, 255, 0.7);
 }
 .hd-name {
@@ -460,15 +460,15 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #34f5c5;
+  color: var(--accent);
   margin-left: 4px;
 }
 .hd-live-note i {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #34f5c5;
-  box-shadow: 0 0 8px #34f5c5;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
   animation: hdBlink 1.4s ease-in-out infinite;
 }
 @keyframes hdBlink {
@@ -530,7 +530,7 @@ onBeforeUnmount(() => {
 .hd-progress-bar i {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, #00f3ff, #e879f9);
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   transition: width 0.35s ease;
 }
 .hd-progress-txt {

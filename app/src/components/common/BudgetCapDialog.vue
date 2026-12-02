@@ -105,7 +105,7 @@ async function decide(approved: boolean) {
   animation: bcPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes bcPop { from { transform: scale(0.92) translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
-:global(:root[data-theme="light"]) .bc-card { background: #fff; }
+:global(:root[data-theme="light"] .bc-card) { background: #fff; }
 
 .bc-head { display: flex; align-items: center; gap: 10px; }
 .bc-icon { font-size: 24px; line-height: 1.2; }
@@ -135,5 +135,5 @@ async function decide(approved: boolean) {
 .bc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .bc-btn.stop { border: 1px solid #6b6b6b; background: #2a2a2a; color: #ddd; }
 .bc-btn.go { border: 1px solid #f5a623; background: #f5a623; color: #1a1408; }
-:global(:root[data-theme="light"]) .bc-btn.stop { background: #eee; color: #333; }
+:global(:root[data-theme="light"] .bc-btn.stop) { background: #eee; color: #333; }
 </style>
