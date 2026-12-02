@@ -3434,10 +3434,19 @@ where
     if req.is_empty() {
         return Err(AppError::new("API_FALLBACK_EMPTY", "需求为空，无法调用外脑网关"));
     }
-    let system = match language {
-        "python" => DEV_SYSTEM_PY,
-        "html" => DEV_SYSTEM_HTML,
-        _ => DEV_SYSTEM_CPP,
+    // 纯对话轮（stage="chat"）：不套 16384 max_tokens + 全套写码系统提示。
+    // 一句「你好」也背上巨型 prefill，慢网关首 token 能等几十秒（真机 42s）。
+    // 对话轮只保留意图防呆 + 岗位人设，max_tokens 收到 4096。
+    let chat_stage = stage == Some("chat");
+    let gen_max_tokens = if chat_stage { 4096 } else { MAX_TOKENS_GENERATION };
+    let system = if chat_stage {
+        String::new()
+    } else {
+        match language {
+            "python" => DEV_SYSTEM_PY.to_string(),
+            "html" => DEV_SYSTEM_HTML.to_string(),
+            _ => DEV_SYSTEM_CPP.to_string(),
+        }
     };
     // 意图识别防呆：闲聊 / 问候 / 知识问答直接纯文本回复，只有明确的开发需求才输出代码块
     let system = format!("{DEV_INTENT_GUARD}{system}");
@@ -3459,7 +3468,7 @@ where
             &cfg,
             system,
             req,
-            MAX_TOKENS_GENERATION,
+            gen_max_tokens,
             stage,
             None,
             &mut on_delta,
