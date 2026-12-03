@@ -4,6 +4,7 @@ mod anthropic;
 mod builder;
 mod brain;
 mod bootstrap;
+mod capability;
 mod clipboard_watch;
 mod commands;
 mod crash_diag;
