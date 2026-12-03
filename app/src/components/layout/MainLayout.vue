@@ -66,14 +66,6 @@ import { useVideoPluginStore } from "../../stores/videoPlugin";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
-// 悬浮助手表情：科技蓝机器人五态（256px，压缩后共约 570KB）
-import botHappy from "../../assets/assistant/happy.png";
-import botNeutral from "../../assets/assistant/neutral.png";
-import botThinking from "../../assets/assistant/thinking.png";
-import botRunning from "../../assets/assistant/running.png";
-import botExcited from "../../assets/assistant/excited.png";
-import botAngry from "../../assets/assistant/angry.png";
-import botSad from "../../assets/assistant/sad.png";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -101,23 +93,6 @@ const videoPlugin = useVideoPluginStore();
 // ===== 3D 助手情绪系统（统一状态源：stores/assistantPhase）=====
 // 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
 const assistant = useAssistantPhaseStore();
-/** 悬浮球表情：待机微笑 / 思考托腮 / 执行带速度线 / 成功欢呼 / 失败生气 / 主动中止难过 */
-const botFace = computed(() => {
-  switch (assistant.phase) {
-    case "error":
-      return orchestrator.phase === "aborted" ? botSad : botAngry;
-    case "success":
-      return botExcited;
-    case "working":
-      return botRunning;
-    case "thinking":
-      // 聆听 / 播报也归在 thinking 相位，保持平静；真正拆解任务时才托腮
-      return assistant.listening || assistant.speaking ? botNeutral : botThinking;
-    default:
-      return botHappy;
-  }
-});
-/** 右下角挂件是否收起（点 × 收成角落小圆钮，点圆钮再展开） */
 
 // ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
 const voiceStore = useVoiceStore();
@@ -1756,7 +1731,15 @@ onBeforeUnmount(() => {
               <div class="brain-body">
                 <!-- 左栏 3D 助手卡片：与右栏对话日志共用 assistantPhase 状态源，底部四个快捷钮 -->
                 <div class="brain-assistant" v-show="brainModeEff !== 0">
-                  <Assistant3D :phase="assistant.phase" :height="132" :show-badge="true" />
+                  <!-- 🤖 助手头像 = 功能入口：单击直接语音对话 / 右键弹出设置·播报菜单。
+                       右下角重复浮球已删除，助手功能统一收进对话框里的这个头像。 -->
+                  <Assistant3D
+                    :phase="assistant.phase"
+                    :height="132"
+                    :show-badge="true"
+                    @click="startAssistantTalk"
+                    @contextmenu="openAssistantMenu"
+                  />
                   <div class="quick-row">
                     <button class="quick-btn" title="语音输入" @click="toggleMic">🎤<span>语音</span></button>
                     <button class="quick-btn" :title="agent.auto ? '停止自动编译' : '开启自动编译'" @click="toggleAutoCompile">⚙️<span>编译</span></button>
@@ -1997,23 +1980,6 @@ onBeforeUnmount(() => {
     <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
-    <!-- 🤖 助手悬浮球（右下角，直径 20mm，科技蓝机器人五态表情）：
-         单击 = 直接语音对话；右键 = 设置 / 播报开关 -->
-    <div class="assistant-float" @contextmenu="openAssistantMenu">
-      <button
-        class="assistant-mini"
-        :class="assistant.phase"
-        :title="`单击：语音对话 · 右键：菜单（${assistant.emotion.label}）`"
-        :aria-label="`单击：语音对话 · 右键：菜单（${assistant.emotion.label}）`"
-        @click="startAssistantTalk"
-      >
-        <img class="assistant-bot" :src="botFace" alt="" draggable="false" />
-      </button>
-      <transition name="fade">
-        <div v-if="assistantHint" class="assistant-hint">{{ assistantHint }}</div>
-      </transition>
-    </div>
-
     <!-- 3D 助手右键菜单（点开设置 / 收起展开 / 语音播报开关 / 切换形象） -->
     <template v-if="assistantMenu">
       <div class="assistant-menu-backdrop" @click="closeAssistantMenu" @contextmenu.prevent="closeAssistantMenu" />
@@ -2717,98 +2683,7 @@ onBeforeUnmount(() => {
   user-select: text;
 }
 
-/* ===== 3D 助手挂件（右下角浮动，接入中枢总控 Agent）===== */
-.assistant-float {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 900; /* 高于内容与坞，但低于弹窗/Toast（ExtensionHub/Modal z-index 更高） */
-  width: auto;
-}
-/* 悬浮球：直径 20mm（按界面缩放折算，保证物理尺寸稳定），圆底用主题深色 */
-.assistant-mini {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: calc(2cm / var(--ui-scale, 1));
-  height: calc(2cm / var(--ui-scale, 1));
-  margin-left: auto;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: var(--surface-2);
-  line-height: 1;
-  cursor: pointer;
-  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5));
-  transition: transform 0.18s ease, filter 0.18s ease;
-}
-.assistant-bot {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  object-fit: cover;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-.assistant-mini:hover {
-  transform: translateY(-2px) scale(1.04);
-  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.55));
-}
-.assistant-mini:active {
-  transform: scale(0.97);
-}
-.assistant-mini:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-/* 执行中：青色呼吸光，表示球在干活；出错：红色光提示 */
-.assistant-mini.working {
-  animation: bot-breathe 2.2s ease-in-out infinite;
-}
-.assistant-mini.error {
-  filter: drop-shadow(0 0 14px rgba(255, 107, 107, 0.55));
-}
-@keyframes bot-breathe {
-  0%, 100% { filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)); }
-  50% { filter: drop-shadow(0 0 16px rgba(34, 211, 238, 0.6)); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .assistant-mini.working { animation: none; }
-}
-/* 挂件内短暂提示（聆听中/已派发/出错） */
-.assistant-hint {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
-  transform: translateX(-50%);
-  z-index: 3;
-  max-width: 190px;
-  padding: 4px 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  color: var(--t2);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.4;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  pointer-events: none;
-  box-shadow: var(--shadow-panel);
-}
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
-/* ===== 3D 助手右键菜单 ===== */
+/* ===== 3D 助手右键菜单（原右下角悬浮球已删除，功能收进对话框助手头像）===== */
 .assistant-menu-backdrop {
   position: fixed;
   inset: 0;

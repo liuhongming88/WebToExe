@@ -21,8 +21,10 @@ const props = withDefaults(
     clickable?: boolean;
     /** 可右键（弹出菜单） */
     contextMenu?: boolean;
+    /** 是否支持鼠标按住拖动自由移动（专业 / 开发者模式助手） */
+    draggable?: boolean;
   }>(),
-  { phase: "idle", height: 320, showBadge: true, settleMs: 2600, clickable: true, contextMenu: true },
+  { phase: "idle", height: 320, showBadge: true, settleMs: 2600, clickable: true, contextMenu: true, draggable: true },
 );
 
 const emit = defineEmits<{
@@ -66,6 +68,11 @@ function applyPhase(next: AssistantPhase) {
 }
 
 function onClick() {
+  // 拖动刚结束时浏览器仍会补发 click，这里吞掉，避免「拖完助手又触发语音」
+  if (didDrag) {
+    didDrag = false;
+    return;
+  }
   if (!props.clickable) return;
   emit("click");
 }
@@ -73,6 +80,38 @@ function onContext(e: MouseEvent) {
   if (!props.contextMenu) return;
   e.preventDefault();
   emit("contextmenu", e);
+}
+
+// ===== 鼠标按住拖动（专业 / 开发者模式：助手可自由拖到任意位置）=====
+const pos = ref({ x: 0, y: 0 });
+const dragging = ref(false);
+let dragStart: { px: number; py: number; x: number; y: number } | null = null;
+let didDrag = false;
+
+function onStagePointerDown(e: PointerEvent) {
+  if (!props.draggable) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  dragging.value = true;
+  didDrag = false;
+  dragStart = { px: e.clientX, py: e.clientY, x: pos.value.x, y: pos.value.y };
+  try {
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  } catch {
+    /* 某些环境不支持指针捕获，忽略即可 */
+  }
+}
+function onStagePointerMove(e: PointerEvent) {
+  if (!dragging.value || !dragStart) return;
+  const dx = e.clientX - dragStart.px;
+  const dy = e.clientY - dragStart.py;
+  // 位移超过阈值才算拖动，避免手抖把「点击」误判成「拖动」
+  if (!didDrag && Math.hypot(dx, dy) < 5) return;
+  didDrag = true;
+  pos.value = { x: dragStart.x - dx, y: dragStart.y - dy };
+}
+function endDrag() {
+  dragging.value = false;
+  dragStart = null;
 }
 
 onMounted(() => {
@@ -92,6 +131,7 @@ onBeforeUnmount(() => {
   settleTimer = null;
   if (pulseTimer) clearInterval(pulseTimer);
   pulseTimer = null;
+  endDrag();
   ro?.disconnect();
   ro = null;
   geek?.dispose();
@@ -118,8 +158,19 @@ defineExpose({ setPulseGetter });
 </script>
 
 <template>
-  <div class="a3d" :style="{ height: props.height + 'px' }">
-    <div ref="host" class="a3d-stage">
+  <div
+    class="a3d"
+    :class="{ 'a3d-draggable': draggable, 'a3d-dragging': dragging }"
+    :style="{ height: props.height + 'px', transform: `translate(${pos.x}px, ${pos.y}px)` }"
+  >
+    <div
+      ref="host"
+      class="a3d-stage"
+      @pointerdown="onStagePointerDown"
+      @pointermove="onStagePointerMove"
+      @pointerup="endDrag"
+      @pointercancel="endDrag"
+    >
       <canvas
         ref="canvas"
         class="a3d-canvas"
@@ -159,7 +210,13 @@ defineExpose({ setPulseGetter });
 .a3d-stage {
   position: absolute;
   inset: 0;
+  /* 拖动助手时禁止浏览器把指针动作当成滚动/缩放手势 */
+  touch-action: none;
 }
+/* 可拖动：悬停抓手光标；拖动中：闭合抓手 + 轻微抬起阴影 */
+.a3d-draggable .a3d-stage { cursor: grab; }
+.a3d-dragging .a3d-stage { cursor: grabbing; }
+.a3d-dragging { filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.45)); }
 .a3d-canvas {
   display: block;
   width: 100%;

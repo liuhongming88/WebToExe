@@ -1706,6 +1706,9 @@ const helperSpeech = computed(() => {
 
 .palette-panel {
   position: absolute; right: 0; top: 54px;
+  /* 🎨 魔法换色弹窗：必须最顶层 —— z-index 从 30 提到 9999，确保对话框/对话窗口
+     及助手浮层之上都不被盖住（对话窗口同层 HTML 靠 z-index 压得死是常态） */
+  z-index: 9999;
   display: flex; flex-wrap: wrap; gap: 10px;
   padding: 14px; border-radius: var(--r-lg);
   background: #ffffff; border: 2px solid var(--kid-primary-light);
@@ -1816,7 +1819,7 @@ const helperSpeech = computed(() => {
 .palette-toggle { background: var(--kid-primary); color: var(--kid-on-primary); }
 .sound-toggle:hover, .palette-toggle:hover { transform: translateY(-2px) rotate(-4deg); border-color: var(--kid-primary); }
 .sound-toggle:active, .palette-toggle:active { transform: scale(0.92); }
-.palette-panel { top: 46px; z-index: 30; width: 300px; padding: 12px; border-radius: 16px; border: 2px solid var(--kid-primary-light); animation: none; }
+.palette-panel { top: 46px; z-index: 9999; width: 300px; padding: 12px; border-radius: 16px; border: 2px solid var(--kid-primary-light); animation: none; }
 .swatch { border-radius: 16px; }
 .swatch:focus-visible { outline: 2px solid var(--kid-primary-deep); outline-offset: 2px; }
 
