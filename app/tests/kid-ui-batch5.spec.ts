@@ -76,3 +76,21 @@ describe("儿童首页 · 高保真布局回归", () => {
     expect(layout).toMatch(/\.kid-center\s*\{[^}]*min-height:\s*0;/);
   });
 });
+
+describe("儿童模式浮层 · 不被原生网页压住", () => {
+  it("任一浮层打开都调用 setOverlay 隐藏网页，关闭后恢复", () => {
+    // 原生子 Webview 永远盖在 HTML 之上，只靠 z-index 挡不住
+    expect(KID).toContain("anyKidOverlay");
+    expect(KID).toContain("webchat.setOverlay(open)");
+    for (const k of [
+      "paletteOpen",
+      "sticksOpen",
+      "builtinGameOpen",
+      "addTplOpen",
+      "confirmDel",
+      "disasmResult",
+    ]) {
+      expect(KID).toContain(k);
+    }
+  });
+});

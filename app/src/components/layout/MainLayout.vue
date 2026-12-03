@@ -251,6 +251,8 @@ function onBootFinished() {
   // 不再无条件强制「build + 开发者终端」——需求明确「正常启动进入专业模式」。
   // 仅当用户上次确实停在编程（build）才落开发者终端；否则保持专业（chat，网页 AI 露出）。
   if (mode.isBuild && !dev.enabled) dev.setEnabled(true);
+  // 启动层已收尾（或本次不播）：此时才允许首启功能引导弹出，避免两层叠加。
+  flushPendingGuide();
 }
 /**
  * 🎁 打开扩展中心并直达【Token 福利】Tab（来源按当前模式标注）。
@@ -303,12 +305,17 @@ const newProjBtn = ref<HTMLElement | null>(null);
 // 功能引导：首次启动（已登录且没看过）自动弹一次；之后从控制坞「更多」或设置页进入
 const LS_GUIDE_SEEN = "webtoexe.feature_guide.seen";
 const showGuide = ref(false);
-if (
+// 首启引导不立刻弹：等开机启动层收起后再显示。
+// 否则启动动画（z-index 3000）还在播时引导就冒出来，从全局设置切回主界面会看到
+// 「启动画面 + 功能引导」两层叠加、引导被启动层截断，界面显示完全乱套。
+let guidePending =
   localStorage.getItem(LS_GUIDE_SEEN) !== "1" &&
-  localStorage.getItem("webtoexe.has_logged_in") === "1"
-) {
-  showGuide.value = true;
+  localStorage.getItem("webtoexe.has_logged_in") === "1";
+function flushPendingGuide() {
+  if (!guidePending) return;
+  guidePending = false;
   localStorage.setItem(LS_GUIDE_SEEN, "1");
+  showGuide.value = true;
 }
 
 // 右栏不能停留在「代码预览关闭」的死状态：真到这一步就没有任何入口能把它撑开

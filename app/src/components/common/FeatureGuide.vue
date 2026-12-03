@@ -378,7 +378,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .fg-mask {
-  position: fixed; inset: 0; z-index: 2600;
+  position: fixed; inset: 0; z-index: 3200;
   display: flex; align-items: center; justify-content: center;
   padding: 24px;
   background: rgba(6, 8, 12, 0.62);

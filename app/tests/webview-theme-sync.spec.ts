@@ -187,6 +187,21 @@ describe("web_ai_bridge 宿主主题同步", () => {
     expect(clicks()).toBe(0);
   });
 
+  it("站点自己已是深色 → 不再叠加强制 CSS，只保留滚动条（防灰雾压住文字）", () => {
+    const apply = loadThemeModule();
+    siteRenders("dark"); // 用户在站点设置里已切深色
+    apply("dark");
+    // 不再把整站背景强制改成 #1e1e24：站点自己的深色配色与半透明遮罩保持原样
+    expect(styleText()).not.toContain("background-color:#1e1e24 !important");
+    expect(styleText()).toContain("::-webkit-scrollbar");
+  });
+
+  it("渐变/图片遮罩容器不覆盖背景色（避免半透明渐变叠成灰雾）", () => {
+    const src = themeModuleSource();
+    expect(src).toContain('bgImg !== "none"');
+    expect(src).toContain("if (bgImg && bgImg !== \"none\") continue");
+  });
+
   it("探测不出方向（底色全透明）→ 宁可不点，也不冒险点反", () => {
     const apply = loadThemeModule();
     const { clicks } = plantThemeButton();

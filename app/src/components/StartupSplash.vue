@@ -142,6 +142,12 @@ const onVideoEnded = () => {
 
 onMounted(() => {
   playedThisLaunch = true;
+  // 本次进程已经播过（如从全局设置返回主界面）：不再播放，立即通知外层收尾，
+  // 否则外层会一直等 @finished，导致首启功能引导被无限期推迟。
+  if (!visible.value) {
+    emit("finished");
+    return;
+  }
   // 视频自带音轨（splash-cyber.mp4）：尊重持久化偏好（muted 则默认无声），否则取消静音并拉满音量。
   const v = videoRef.value;
   if (v) {

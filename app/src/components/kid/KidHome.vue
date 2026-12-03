@@ -555,6 +555,21 @@ function removeCustomTemplate(id: string) {
 const confirmDel = ref<{ kind: "game"; artifact: Artifact } | { kind: "tpl"; id: string } | null>(
   null,
 );
+/**
+ * 儿童模式浮层（调色盘 / 小棒 / 内置游戏 / 模板 / 删除确认 / 拆解结果）打开期间，
+ * 必须临时隐藏右侧原生子 Webview：原生层永远盖在 HTML 之上，只靠 z-index 挡不住，
+ * 不隐藏就会出现「色块弹窗被网页/对话框压住、只露出一角」。
+ */
+const anyKidOverlay = computed(
+  () =>
+    paletteOpen.value ||
+    sticksOpen.value ||
+    builtinGameOpen.value ||
+    addTplOpen.value ||
+    !!confirmDel.value ||
+    !!disasmResult.value,
+);
+watch(anyKidOverlay, (open) => void webchat.setOverlay(open));
 function askRemoveGame(a: Artifact) {
   playMagicSfx();
   confirmDel.value = { kind: "game", artifact: a };

@@ -365,13 +365,17 @@
       try { rect = el.getBoundingClientRect(); } catch (e) { continue; }
       if (!rect.width || !rect.height) continue;
       if (rect.width * rect.height < minArea) continue;
-      var bg = "", fgc = "", fgDark = false;
+      var bg = "", fgc = "", fgDark = false, bgImg = "none";
       try {
         var cs = getComputedStyle(el);
         bg = cs.backgroundColor;
         fgc = cs.color;
+        bgImg = cs.backgroundImage || "none";
         fgDark = wfFgNeedsBrighten(fgc);
       } catch (e) { continue; }
+      // 渐变/图片背景层（站点自己的淡出遮罩、封面图）绝不覆盖背景色：
+      // 它下面再垫一层深色，半透明渐变会叠成灰雾，文字直接看不清。
+      if (bgImg && bgImg !== "none") continue;
       var isWhite = wfIsWhiteish(bg);
       var isTransparent = bg === "rgba(0, 0, 0, 0)" || bg === "transparent";
       // 白底大块 → 压深；透明底大块上的深色文字 → 转浅。
@@ -421,6 +425,8 @@
         if (!wfFgNeedsBrighten(tcs.color)) continue;    // 字本身不暗 → 不动
         var tbg = tcs.backgroundColor;
         if (!(tbg === "rgba(0, 0, 0, 0)" || tbg === "transparent")) continue; // 字自带底色 → 容器层管
+        // 字压在站点自己的渐变/图片遮罩上：翻浅会落进灰雾，跳过
+        if (tcs.backgroundImage && tcs.backgroundImage !== "none") continue;
         var eb = wfEffectiveBg(te);
         if (!eb) continue;
         if (wfRelLum(eb[0], eb[1], eb[2]) >= 0.5) continue; // 有效背景仍浅 → 不动（浅底深字可读）
@@ -557,6 +563,15 @@
     var dark = mode === "dark";
     // 0) 探测站点当前真实方向（趁强制 CSS 还没落地，读的是站点自己的状态）
     var siteDark = probeSiteThemeFull();
+    // 0.5) 站点自己已经是深色（用户就在网页设置里切了深色）：信任站点原生配色，
+    //      只同步滚动条与原生开关，绝不再叠加强制 CSS / inline 覆盖。
+    //      否则「强制深色背景 + 站点浅色半透明渐变遮罩」会叠成灰雾，把文字压到看不清。
+    if (dark && siteDark === true) {
+      wfTeardown();
+      setThemeStyle(scrollbarCss(mode));
+      nativeApply(true);
+      return;
+    }
     // 1) 立刻注入强制 CSS：不等验证、不等按钮，视觉瞬间对齐（只改底色/文字色）
     setThemeStyle(scrollbarCss(mode) + forcedCss(mode));
     // 2) 拨站点原生开关（html.dark / data-theme / color-scheme / 站点主题 localStorage）
