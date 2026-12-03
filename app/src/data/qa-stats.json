@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 10:02",
+  "generatedAt": "2026-12-03 10:05",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2623,
-  "specFiles": 241,
+  "frontendTests": 2634,
+  "specFiles": 242,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225851,
-  "frontendLines": 111038,
+  "codeLines": 225872,
+  "frontendLines": 111059,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 987,
-  "commitsLast7d": 217,
-  "commitsToday": 8,
+  "gitCommits": 988,
+  "commitsLast7d": 218,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "2348203",
+      "date": "2026-12-03",
+      "subject": "fix: 全屏弹层统一收起原生网页防遮挡 - 首启引导/红线冻结/预算拍板/命令面板/Diff审阅接入 setOverlay - 新增 11 项弹层遮挡契约测试"
+    },
     {
       "hash": "c937d62",
       "date": "2026-12-03",
@@ -66,11 +71,6 @@
       "hash": "c5a9c8a",
       "date": "2026-12-02",
       "subject": "fix: 修复语音实例竞态与浅色主题，开发者中栏 IDE 化"
-    },
-    {
-      "hash": "f256a71",
-      "date": "2026-12-02",
-      "subject": "fix(mobile): 修复手机直连链路 8 个 bug（断线重连/artifact id/心跳死代码/隧道存活轮询等）"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 8
+      "n": 9
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 394 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 395 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 22,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（241 个 spec）",
+    "frontend": "vitest list --json（242 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
