@@ -3902,14 +3902,21 @@ where
     // 仍存在的边界：上游不返回 usage（免费池 / 未实现 stream_options 的网关）时按 0 记，
     // 账本如实显示「未计量」，不做字符数估算。Anthropic 原生 SSE 的用量暂未解析。
     let kcfg = crate::kernel::config::load();
-    // 判停 / 记账 / 升级阶梯全部交给内核驱动器（唯一权威）：这里不再手写 tick_round / charge。
-    let mut kdrv: Option<crate::kernel::Driver> =
-        kcfg.enabled
-            .then(|| crate::kernel::Driver::new(kcfg.limits, kcfg.reflect, cancel.clone()));
+    // Capability Pod「执行层」收敛：预算判停 / usage 记账 / 反射阶梯全部交给
+    // TaskRunner → 内建 loop capability 统一编排（唯一权威的执行路径），
+    // 这里只负责注册 capability + 接入账本，不再手写 tick_round / charge / begin_round。
+    let task_runner = crate::capability::TaskRunner::new();
+    task_runner.register(Box::new(crate::capability::LoopCapability::new(
+        kcfg.limits,
+        kcfg.reflect,
+        cancel.clone(),
+    )));
     // 账本计量器：**即使 L6 关闭也持续记账**（只统计、不判停）。
-    // 这是「预算关着、账本永远空」的根因修复：L6 开关只控制“是否强制执行预算/反思”，
-    // 不应该控制“是否留下消耗记录”。上游回传 usage 时照记 Token/金额。
+    // 这是「预算关着、账本永远空」的根因修复：L6 开关只控制"是否强制执行预算/反思"，
+    // 不应该控制"是否留下消耗记录"。上游回传 usage 时照记 Token/金额。
     let mut meter = crate::kernel::budget::TaskBudget::new(kcfg.limits);
+    // L6 开关：开 → 走 Capability Pod 执行编排；关 → 账本记账、行为与旧版逐字一致。
+    let l6_on = kcfg.enabled;
     // —— L6 经济路由：任务难度打分 → 三档模型（Cheap/Mid/Strong）——
     // 本地零成本，不调模型；Strong 在未授权付费时被 tier_for 压回 Mid（付费红线）。
     // 当前档位用于记账与日志归因，并随反射阶梯升档（升档同样走付费红线）。
@@ -3936,12 +3943,9 @@ where
     let mut tool_err_streak = 0usize;
 
     // L6 开启时：首轮也要走轮前判停，否则账本轮次会少 1（首轮在 loop 外调用模型）。
-    if let Some(d) = kdrv.as_mut() {
-        if let Err(sig) = d.begin_round() {
-            ledger_write(&ledger, &kcfg, req, root, false, sig.reason.as_str());
-            return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
-        }
-        ledger_note(&ledger, ktier, Some(d.snapshot()));
+    // 编排整体经 Capability Pod（TaskRunner → loop）执行，与后续轮次收敛到同一路径。
+    if l6_on {
+        l6_begin_round(&task_runner, &ledger, &kcfg, req, root, ktier, cancel.clone())?;
     }
 
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
@@ -3957,7 +3961,7 @@ where
             &mut on_event,
         )
         .await?;
-        kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+        kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
         t
     };
 
@@ -3968,20 +3972,10 @@ where
                 return Err(AppError::new("ORCH_CANCELED", "主脑任务已取消"));
             }
         }
-        if let Some(d) = kdrv.as_mut() {
-            // 轮前判停（轮次 / 墙钟 / 金额 / 取消）由内核统一裁决，不再各处手写
-            if let Err(sig) = d.begin_round() {
-                ledger_write(
-                    &ledger,
-                    &kcfg,
-                    req,
-                    root,
-                    false,
-                    sig.reason.as_str(),
-                );
-                return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
-            }
-            ledger_note(&ledger, ktier, Some(d.snapshot()));
+        if l6_on {
+            // 轮前判停（轮次 / 墙钟 / 金额 / 取消）由内核统一裁决，经 Capability Pod（TaskRunner → loop）执行，
+            // 不再各处手写 begin_round；L6 关闭时保持旧的 turns 上限兜底。
+            l6_begin_round(&task_runner, &ledger, &kcfg, req, root, ktier, cancel.clone())?;
         } else if turns >= max_turns {
             return Err(AppError::new(
                 "ORCH_MAX_TURNS",
@@ -4101,7 +4095,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4142,7 +4136,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4197,7 +4191,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4265,7 +4259,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4305,7 +4299,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4387,7 +4381,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4440,7 +4434,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4492,7 +4486,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4555,7 +4549,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4674,7 +4668,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4711,7 +4705,7 @@ where
                         crate::orchestrator::build_brain_user_prompt(req, None)
                     );
                     let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-                    kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+                    kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
                     text = t;
                     continue;
                 }
@@ -4742,7 +4736,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
             text = t;
             continue;
         }
@@ -4779,7 +4773,7 @@ where
                     crate::orchestrator::build_brain_user_prompt(req, None)
                 );
                 let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-                kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+                kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
                 text = t;
                 continue;
             }
@@ -4790,10 +4784,12 @@ where
             log.push(line.clone());
             on_event("log", path, line);
             // L6：成功即阶梯清零 + 记一条账本（关闭时函数内部直接 return）
-            if let Some(d) = kdrv.as_mut() {
-                d.on_working();
+            if l6_on {
+                task_runner.on_working(crate::capability::LOOP_CAPABILITY_ID);
+                ledger_note(&ledger, ktier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
+            } else {
+                ledger_note(&ledger, ktier, None);
             }
-            ledger_note(&ledger, ktier, kdrv.as_ref().map(|d| d.snapshot()));
             ledger_write(&ledger, &kcfg, req, root, true, "finished");
             return Ok(BrainProtocolOutcome {
                 success: true,
@@ -4836,10 +4832,12 @@ where
             log.push(line.clone());
             on_event("log", path, line);
             // L6：编译通过 = 真进展，阶梯清零 + 记账本
-            if let Some(d) = kdrv.as_mut() {
-                d.on_working();
+            if l6_on {
+                task_runner.on_working(crate::capability::LOOP_CAPABILITY_ID);
+                ledger_note(&ledger, ktier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
+            } else {
+                ledger_note(&ledger, ktier, None);
             }
-            ledger_note(&ledger, ktier, kdrv.as_ref().map(|d| d.snapshot()));
             ledger_write(&ledger, &kcfg, req, root, true, "finished");
             return Ok(BrainProtocolOutcome {
                 success: true,
@@ -4852,15 +4850,21 @@ where
         // 编译失败：L6 开启 → 反思升级阶梯（换策略→升档→拆任务→上报）；
         // 关闭 → 旧 Guardian 连续同一报错 2 次直接熔断（逐字保留，行为不变）。
         let feedback = crate::orchestrator::clean_stderr(&outcome.stderr);
-        if let Some(d) = kdrv.as_mut() {
+        if l6_on {
+            // L6 开启：编译失败 → 反思升级阶梯（换策略→升档→拆任务→上报），经 Capability Pod 执行。
             let key = crate::orchestrator::guardian_compile_key(&outcome.stderr);
-            match d.on_failure(crate::kernel::reflect::ErrorClass::Compile, &key, &feedback) {
+            match task_runner.on_failure(
+                crate::capability::LOOP_CAPABILITY_ID,
+                crate::kernel::reflect::ErrorClass::Compile,
+                &key,
+                &feedback,
+            ) {
                 Err(sig) => {
                     // 阶梯走到头（GiveUp）：内核给理由，宿主落账本 + 上报用户
                     let line = format!("[主脑动作] {verb} {path} -> [L6 上报] {}", sig.message);
                     log.push(line.clone());
                     on_event("log", path, line);
-                    ledger_note(&ledger, ktier, Some(d.snapshot()));
+                    ledger_note(&ledger, ktier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
                     ledger_write(&ledger, &kcfg, req, root, false, sig.reason.as_str());
                     return Err(AppError::new("ORCH_L6_GIVEUP", sig.message));
                 }
@@ -4933,7 +4937,7 @@ where
             &mut on_event,
         )
         .await?;
-        kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+        kernel_charge(&task_runner, &mut meter, usage, &kcfg, req, root, ktier, &ledger, cancel.clone())?;
         text = t;
     }
 }
@@ -4958,10 +4962,40 @@ fn escalation_hint_for(
     }
 }
 
-/// L6 轮后记账 + 触顶判停：统一走内核驱动器（唯一权威），不再各处手写 charge。
-/// 关掉 L6（`kdrv = None`）时直接放行，逐字保持旧行为。
+/// L6 轮前编排（cancel / 预算判停）经 Capability Pod（TaskRunner → loop）执行。
+/// 预算耗尽 / 用户取消 → 落账终止；正常 → 记账快照供后续轮次沿用。
+fn l6_begin_round(
+    task_runner: &crate::capability::TaskRunner,
+    ledger: &LedgerCell,
+    kcfg: &crate::kernel::config::KernelConfig,
+    req: &str,
+    root: &std::path::Path,
+    tier: crate::route::complexity::ModelTier,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<(), AppError> {
+    let ctx = crate::capability::CapabilityContext {
+        task_id: req.to_string(),
+        capability_id: crate::capability::LOOP_CAPABILITY_ID.to_string(),
+        payload: serde_json::Value::Null,
+        cancel,
+        usage: None,
+        phase: crate::capability::RoundPhase::Begin,
+    };
+    let out = task_runner
+        .run(crate::capability::LOOP_CAPABILITY_ID, &ctx)
+        .ok_or_else(|| AppError::new("ORCH_L6_CAPABILITY_UNAVAILABLE", "Capability Pod 未注册 loop 能力"))?;
+    if let Some(sig) = out.stop {
+        ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
+        return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
+    }
+    ledger_note(ledger, tier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
+    Ok(())
+}
+
+/// L6 轮后收口：经 Capability Pod（TaskRunner → loop）执行 usage 记账 + 触顶判停 + 人类拍板。
+/// 关掉 L6（`kcfg.enabled = false`）时直接放行，逐字保持旧行为。
 fn kernel_charge(
-    kdrv: &mut Option<crate::kernel::Driver>,
+    task_runner: &crate::capability::TaskRunner,
     meter: &mut crate::kernel::budget::TaskBudget,
     usage: Option<crate::kernel::budget::Usage>,
     kcfg: &crate::kernel::config::KernelConfig,
@@ -4969,43 +5003,59 @@ fn kernel_charge(
     root: &std::path::Path,
     tier: crate::route::complexity::ModelTier,
     ledger: &LedgerCell,
+    cancel: Option<Arc<AtomicBool>>,
 ) -> Result<(), AppError> {
-    if let Some(d) = kdrv.as_mut() {
-        // L6 开启：轮次由 begin_round 计，这里只记 usage + 判停
-        let Some(sig) = d.on_usage(usage) else {
-            ledger_note(ledger, tier, Some(d.snapshot()));
-            return Ok(());
-        };
-        // —— L7 防线二 · 任务级 Budget Cap（挂起 + 人类确认，HITL）——
-        // 仅 Token 维度走「挂起询问」：这是**可协商**的资源红线（达上限不是静默停，
-        // 而是等人类拍板「老板，该任务已消耗 X Token，是否继续？」）。
-        // 人类点「继续」→ 上调 Token 上限放行；点「停止」/ 超时 → 落账终止。
-        // 其余维度（轮次/墙钟/金额）保持原样硬停——它们不是"烧钱预算"的拍板问题。
-        if sig.exhausted == Some(crate::kernel::budget::ExhaustedDim::Tokens) {
-            let used = d.snapshot().spent.total_tokens();
-            let cap = d.budget().limits().max_tokens;
-            diag(&format!("[l7] 任务 Token 达上限 {cap}，挂起等待人类确认（已用 {used}）"));
-            if crate::security::budget_cap::suspend_and_await(used, cap) {
-                d.add_token_budget(crate::security::budget_cap::DEFAULT_IDLE_BUDGET_CAP);
-                diag("[l7] 人类拍板「继续」，上调 Token 上限后继续任务");
-                ledger_note(ledger, tier, Some(d.snapshot()));
-                return Ok(());
-            }
-            diag("[l7] 人类拍板「停止」或超时，任务终止");
+    if !kcfg.enabled {
+        // L6 关闭：仍然持续记账（只统计，不判停）。轮次 = 实际模型调用次数。
+        let _ = meter.tick_round();
+        if let Some(u) = usage {
+            let _ = meter.charge(u);
         }
-        diag(&format!("[l6] 停止：{}", sig.message));
-        ledger_note(ledger, tier, Some(d.snapshot()));
-        ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
-        return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
+        ledger_note(ledger, tier, Some(meter.snapshot()));
+        return Ok(());
     }
-
-    // L6 关闭：仍然持续记账（只统计，不判停）。轮次 = 实际模型调用次数。
-    let _ = meter.tick_round();
-    if let Some(u) = usage {
-        let _ = meter.charge(u);
+    // L6 开启：经 Capability Pod（TaskRunner → loop）执行「轮后」编排：usage 记账 + 触顶判停。
+    let out = task_runner
+        .run(
+            crate::capability::LOOP_CAPABILITY_ID,
+            &crate::capability::CapabilityContext {
+                task_id: req.to_string(),
+                capability_id: crate::capability::LOOP_CAPABILITY_ID.to_string(),
+                payload: serde_json::Value::Null,
+                cancel,
+                usage,
+                phase: crate::capability::RoundPhase::Settle,
+            },
+        )
+        .ok_or_else(|| AppError::new("ORCH_L6_CAPABILITY_UNAVAILABLE", "Capability Pod 未注册 loop 能力"))?;
+    let Some(sig) = out.stop else {
+        ledger_note(ledger, tier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
+        return Ok(());
+    };
+    // —— L7 防线二 · 任务级 Budget Cap（挂起 + 人类确认，HITL）——
+    // 仅 Token 维度走「挂起询问」：这是**可协商**的资源红线（达上限不是静默停，
+    // 而是等人类拍板「老板，该任务已消耗 X Token，是否继续？」）。
+    // 人类点「继续」→ 上调 Token 上限放行；点「停止」/ 超时 → 落账终止。
+    // 其余维度（轮次/墙钟/金额）保持原样硬停——它们不是"烧钱预算"的拍板问题。
+    if sig.exhausted == Some(crate::kernel::budget::ExhaustedDim::Tokens) {
+        let snap = task_runner
+            .snapshot(crate::capability::LOOP_CAPABILITY_ID)
+            .expect("loop capability 必须提供预算快照");
+        let used = snap.spent.total_tokens();
+        let cap = snap.limits.max_tokens;
+        diag(&format!("[l7] 任务 Token 达上限 {cap}，挂起等待人类确认（已用 {used}）"));
+        if crate::security::budget_cap::suspend_and_await(used, cap) {
+            task_runner.approve_token_budget(crate::capability::LOOP_CAPABILITY_ID, crate::security::budget_cap::DEFAULT_IDLE_BUDGET_CAP);
+            diag("[l7] 人类拍板「继续」，上调 Token 上限后继续任务");
+            ledger_note(ledger, tier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
+            return Ok(());
+        }
+        diag("[l7] 人类拍板「停止」或超时，任务终止");
     }
-    ledger_note(ledger, tier, Some(meter.snapshot()));
-    Ok(())
+    diag(&format!("[l6] 停止：{}", sig.message));
+    ledger_note(ledger, tier, task_runner.snapshot(crate::capability::LOOP_CAPABILITY_ID));
+    ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
+    return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
 }
 
 /// 唯一落账口的状态：档位 + 最后一次预算快照 + 本任务是否已落账。
@@ -7529,7 +7579,8 @@ pub struct ReviewOutcome {
 }
 
 /// 把过长源码压成「头 + 尾」，保留错误所在区域。
-fn squeeze_code(code: &str) -> String {
+/// roundtable.rs 也复用这份（之前各有一份、参数还不同），故改为 pub。
+pub fn squeeze_code(code: &str) -> String {
     const HEAD: usize = 6_000;
     const TAIL: usize = 16_000;
     if code.chars().count() <= HEAD + TAIL {

@@ -7,5 +7,5 @@
 pub mod capability;
 pub mod task_runner;
 
-pub use capability::{Capability, CapabilityContext, CapabilityOutcome};
+pub use capability::{Capability, CapabilityContext, CapabilityOutcome, LoopCapability, RoundPhase, LOOP_CAPABILITY_ID};
 pub use task_runner::TaskRunner;
