@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 09:21",
+  "generatedAt": "2026-12-03 09:53",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2609,
-  "specFiles": 238,
+  "frontendTests": 2615,
+  "specFiles": 239,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225743,
-  "frontendLines": 110930,
+  "codeLines": 225771,
+  "frontendLines": 110958,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 981,
-  "commitsLast7d": 211,
-  "commitsToday": 2,
+  "gitCommits": 983,
+  "commitsLast7d": 213,
+  "commitsToday": 4,
   "recentCommits": [
+    {
+      "hash": "4aeaa4e",
+      "date": "2026-12-03",
+      "subject": "fix: 修复网页深色灰雾、儿童浮层被压与引导层级乱套"
+    },
+    {
+      "hash": "b435e73",
+      "date": "2026-12-03",
+      "subject": "chore: 同步 9.2.0 发版构建后的 QA 统计"
+    },
     {
       "hash": "b2acf6c",
       "date": "2026-12-03",
@@ -61,16 +71,6 @@
       "hash": "f57dc70",
       "date": "2026-12-02",
       "subject": "perf(bundle): 移除 KayKit Knight/Mage glb 形态——默认程序化极客不用，省 6.9MB 安装包体积"
-    },
-    {
-      "hash": "795d367",
-      "date": "2026-12-02",
-      "subject": "perf(dev): 纯对话轮走轻请求——stage=chat 不套 16k max_tokens/写码系统提示，首 token 提速"
-    },
-    {
-      "hash": "e4cf60b",
-      "date": "2026-12-02",
-      "subject": "fix(dev): 开发者模式直走 API——意图理解只问副脑(brainOnly)，不再降级免费池/网页AI"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 2
+      "n": 4
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 388 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 390 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 22,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（238 个 spec）",
+    "frontend": "vitest list --json（239 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

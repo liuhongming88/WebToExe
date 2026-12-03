@@ -90,6 +90,25 @@ import {
 } from "./devStreamBuffer";
 export { planStepStates } from "./devStreamBuffer";
 
+const WANTS_DELIVERABLE_RE =
+  /(生成|写|做|实现|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/;
+/** 「关键实现 / 实现思路 / 实现方式…」是分析对象，不是交付指令 */
+const IMPLEMENT_AS_NOUN_RE =
+  /(关键实现|核心实现|具体实现|主要实现|整体实现|实现思路|实现方式|实现原理|实现细节|实现逻辑|实现方案|实现机制|如何实现|怎么实现)/;
+/**
+ * 分析请求里是否真的要求产出产物。
+ * 「请分析项目结构，说明关键实现和可改进点」虽然含「实现」，但那是被分析的名词，
+ * 不能据此判成交付意图——否则纯分析请求会被送进代码生成链路（真机实测）。
+ */
+export function wantsDeliverableInAnalysis(body: string): boolean {
+  const t = String(body || "");
+  if (!WANTS_DELIVERABLE_RE.test(t)) return false;
+  // 只有「实现」这一个软动词、且它落在「关键实现 / 实现思路」这类名词短语里时，不算交付
+  const otherVerbs = /(生成|写|做(?!法)|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/.test(t);
+  return !(IMPLEMENT_AS_NOUN_RE.test(t) && !otherVerbs);
+}
+
+
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
 
@@ -1903,8 +1922,7 @@ export const useDevmodeStore = defineStore("devmode", {
         /(分析|理解|总结|梳理|研究|评估|检查|审查|诊断|解读|看看|看一下|了解|摸清|盘点|走查|摸底)/.test(
           body,
         );
-      const wantsDeliverable =
-        /(生成|写|做|实现|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/.test(body);
+      const wantsDeliverable = wantsDeliverableInAnalysis(body);
       // 纯分析（目标只读）与「先分析、再生成」必须分开：
       // 前者走只读工具闭环；后者读目标源码后另开项目生成，绝不动目标目录。
       const targetedAnalysis = wantsAnalysis && !wantsDeliverable;
