@@ -38,4 +38,8 @@ describe("主界面引导层级与弹出顺序", () => {
   it("启动层本次不播时立即通知外层，别把引导永久卡住", () => {
     expect(SPLASH).toMatch(/if \(!visible\.value\)\s*\{\s*emit\("finished"\)/);
   });
+
+  it("开机视频默认取消：打开软件不再播放", () => {
+    expect(SPLASH).toMatch(/let playedThisLaunch = true;/);
+  });
 });

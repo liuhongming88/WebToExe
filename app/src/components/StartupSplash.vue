@@ -69,8 +69,10 @@ const emit = defineEmits<{ (e: "ready"): void; (e: "finished"): void }>();
 const props = withDefaults(defineProps<{ bottomInset?: number }>(), { bottomInset: 0 });
 
 /** 本次进程是否已播过开机动画：模块级变量，路由切换（如全局设置→返回工作台）
- *  重建组件实例时仍然保留 → 只有软件启动那一次播放，返回工作台不再重播。 */
-let playedThisLaunch = false;
+ *  重建组件实例时仍然保留 → 只有软件启动那一次播放，返回工作台不再重播。
+ *  V9.2 起默认取消开机视频：初值直接为 true，打开软件不再播放；
+ *  如需恢复，把这里改回 false 即可。 */
+let playedThisLaunch = true;
 
 const visible = ref(!playedThisLaunch);
 const videoRef = ref<HTMLVideoElement | null>(null);

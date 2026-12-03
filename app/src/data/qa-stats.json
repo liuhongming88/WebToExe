@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 09:55",
+  "generatedAt": "2026-12-03 09:57",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2618,
-  "specFiles": 240,
+  "frontendTests": 2620,
+  "specFiles": 241,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225789,
-  "frontendLines": 110976,
+  "codeLines": 225796,
+  "frontendLines": 110983,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 984,
-  "commitsLast7d": 214,
-  "commitsToday": 5,
+  "gitCommits": 985,
+  "commitsLast7d": 215,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "726bcd9",
+      "date": "2026-12-03",
+      "subject": "fix: 代码预览同步中栏生成代码并修复保存按钮失灵 - AI 整份写入时切回预览模型不再被旧文件标签守卫拦截 - 无磁盘文件时保存按钮回退为保存并编译 - 补"
+    },
     {
       "hash": "85dc5da",
       "date": "2026-12-03",
@@ -66,11 +71,6 @@
       "hash": "e577bb0",
       "date": "2026-12-02",
       "subject": "chore: 提交 qa-stats、P0-7 交接文档、mobile 第三方署名 NOTICE"
-    },
-    {
-      "hash": "4d4f14a",
-      "date": "2026-12-02",
-      "subject": "perf(engine): WTE 引擎内核替换为 dasher(MIT) 自研构建——75.7MB→6.9MB，安装包再省约 15MB"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 5
+      "n": 6
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 391 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 392 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 22,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（240 个 spec）",
+    "frontend": "vitest list --json（241 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
