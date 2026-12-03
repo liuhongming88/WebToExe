@@ -50,7 +50,27 @@ function latinRun(tokens: string[]): string {
   return best.length >= 3 ? best : "";
 }
 
+const NAMING_ANALYZE_RE =
+  /(分析|理解|总结|梳理|研究|评估|检查|审查|诊断|解读|看看|看一下|了解|摸清|盘点|走查|摸底)/;
+const NAMING_DELIVERABLE_RE = /(生成|写|做|实现|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/;
+const NAMING_IMPLEMENT_AS_NOUN_RE =
+  /(关键实现|核心实现|具体实现|主要实现|整体实现|实现思路|实现方式|实现原理|实现细节|实现逻辑|实现方案|实现机制|如何实现|怎么实现)/;
+
+/**
+ * 命名专用：只读分析不是产物需求，绝不能拿分析句里的名词给项目/EXE 起名。
+ * 「请分析项目结构，说明关键实现和可改进点」曾因此被命名为「和可改进点_时间戳」。
+ * 「分析项目并生成大屏」仍是交付需求，不受此隔离影响。
+ */
+export function isReadOnlyAnalysisRequest(requirement: string): boolean {
+  const text = String(requirement || "").trim();
+  if (!text || !NAMING_ANALYZE_RE.test(text)) return false;
+  if (!NAMING_DELIVERABLE_RE.test(text)) return true;
+  const otherVerbs = /(生成|写|做(?!法)|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/.test(text);
+  return NAMING_IMPLEMENT_AS_NOUN_RE.test(text) && !otherVerbs;
+}
+
 export function extractProjectHint(requirement: string): string {
+  if (isReadOnlyAnalysisRequest(requirement)) return "";
   const cleaned = String(requirement || "")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(HINT_STOP, " ")

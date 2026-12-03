@@ -2467,7 +2467,11 @@ rl.on('line', (line) => {{
         let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plugin_pool_for_test();
         let mut dirs = Vec::new();
-        // 依次调用 4 个不同插件：池上限 3 → 第 4 个应淘汰最久未用的 poolA
+        // 依次调用 4 个不同插件：池上限 3 → 第 4 个应淘汰最久未用的 poolA。
+        // LRU 按 last_used（run_method_loop 成功返回时写入）排序，而 node 子进程
+        // 的握手/响应是异步的：高负载下后调用的进程可能先完成、先入池，导致
+        // last_used 与调用顺序错位，A 反而比 B 新 → 误淘汰 B（flaky）。
+        // 每次调用后显式等待，让 last_used 严格按调用顺序递增，消除完成顺序竞争。
         for tag in ["poolA", "poolB", "poolC", "poolD"] {
             let dir = write_fake_plugin(tag);
             dirs.push(dir.clone());
@@ -2479,6 +2483,7 @@ rl.on('line', (line) => {{
                 stream_event: None,
             };
             call_impl(p, &dir).expect("调用应成功");
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         assert_eq!(plugin_pool_len(), 3, "池应保持上限 3（防炸内存）");
         assert!(

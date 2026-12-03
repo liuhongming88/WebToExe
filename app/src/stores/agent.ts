@@ -94,7 +94,7 @@ import { useEvoMetricsStore } from "./evoMetrics";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
 import { useLogStore } from "./log";
-import { extractProjectHint, useProjectStore } from "./project";
+import { extractProjectHint, isReadOnlyAnalysisRequest, useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { loadImageData, solveSliderGap, type SliderGeom } from "../utils/captchaSolver";
 import { useRuntimeStore } from "./runtime";
@@ -1626,6 +1626,8 @@ export const useAgentStore = defineStore("agent", {
       const root = useProjectStore().root;
       const req = requirement.trim();
       if (!root || !req) return;
+      // 只读分析没有产物：不能拿「可改进点 / 贪吃蛇 / snake.exe」等分析对象改项目名。
+      if (isReadOnlyAnalysisRequest(req)) return;
       if (/改成|修改|修复|加上|增加|调整|优化|换个|更新|迭代|删除|去掉|重命名/i.test(req)) return;
       const product = extractWantedProduct(req);
       const title = extractWantedCnTitle(req) || extractProjectHint(req);

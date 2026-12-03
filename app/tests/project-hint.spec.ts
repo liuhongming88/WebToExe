@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractProjectHint } from "../src/stores/project";
+import { extractProjectHint, isReadOnlyAnalysisRequest } from "../src/stores/project";
 
 /**
  * 项目名/产物名提取（2026-11-18 实测回归）
@@ -32,5 +32,24 @@ describe("extractProjectHint", () => {
   it("空需求返回空串", () => {
     expect(extractProjectHint("")).toBe("");
     expect(extractProjectHint("帮我做一个")).toBe("");
+  });
+
+  it("只读分析不参与项目命名，分析对象也不会变成产物名", () => {
+    const requests = [
+      "请分析当前项目结构，说明关键实现和可改进点",
+      "总结一下当前项目结构",
+      "分析贪吃蛇项目为什么无法启动",
+    ];
+    for (const req of requests) {
+      expect(isReadOnlyAnalysisRequest(req)).toBe(true);
+      expect(extractProjectHint(req)).toBe("");
+    }
+  });
+
+  it("分析后明确要求交付时，仍按交付物正常命名", () => {
+    const req = "分析这个项目并生成一个销售数据大屏";
+    expect(isReadOnlyAnalysisRequest(req)).toBe(false);
+    expect(extractProjectHint(req)).toContain("大屏");
+    expect(isReadOnlyAnalysisRequest("先分析项目，然后写个登录页")).toBe(false);
   });
 });

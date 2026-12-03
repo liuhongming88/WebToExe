@@ -1,0 +1,11 @@
+{
+  "version": "9.2.0",
+  "notes": "V9.2 补丁版：工程闭环、插件安全、可选视频与界面口径同步；含修复移动端8项直连链路 bug 与版本口径统一。",
+  "pub_date": "2026-12-04T00:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTVZeFJhMXlLNm5ZT3dKOXJpbWIzTTlOaFh3ZEpTQTM0Ni9pWlhqaFdnbkdhNVNveFlzdUExbHpISm83RFpTTzZqUi8yczN2Qm4xZGEwY0R0R2JxWFFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzM4ODAzCWZpbGU6V2ViVG9FeGVMaG1fOS4yLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuMi4wCjdTTmtGeG9wQ2M3MEdlU2FEcS81bDFaZkk1allGWVFRK0VzUFE2N0M3Ky9JQTR6T2lRQnZCaXNyUFJDUzVzTHVtOFlzcFdMZ1NONVYyNUZpNG54WkFBPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v9.2.0/WebToExeLhm_9.2.0_x64-setup.exe"
+    }
+  }
+}

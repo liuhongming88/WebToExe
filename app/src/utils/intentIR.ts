@@ -14,10 +14,8 @@
 import {
   type SlotId,
   type IntentEcho,
-  normalizeIntentText,
-  resolveContrast,
-  resolveAnaphora,
 } from "./intentUnderstanding";
+import { normalizeForIntent } from "./intentNormalize";
 
 /** 统一动作口径（与 classifyUserIntent 的 UserIntent 对齐） */
 export type IRAction = "CREATE" | "MODIFY" | "BUILD" | "ANALYZE" | "CHAT";
@@ -118,13 +116,17 @@ export interface BuildUnifiedIRInput {
  */
 export function buildUnifiedIntentIR(input: BuildUnifiedIRInput): UnifiedIntentIR {
   const raw = String(input.raw ?? "");
-  const normalizedBase = normalizeIntentText(raw);
-  const contrast = resolveContrast(normalizedBase);
-  const normalized = resolveAnaphora(contrast.text, input.recent ?? []);
+  // P0-3：统一走 intentNormalize 入口（对比归约 + 指代消解 + 否定作用域标记），
+  // 让「明确排除」同时收对比被否项（不是 A 的 A）与否定作用域（别用 C++ 的 C++），
+  // 不再由 IR 自己拼三步规则——归一化唯一来源。
+  const norm = normalizeForIntent(raw, input.recent ?? []);
+  const normalized = norm.text;
 
   const agent = input.agent ?? null;
   const echo = input.echo ?? null;
-  const excluded = Array.from(new Set([...(contrast.excluded ?? []), ...(agent?.non_goals ?? [])]));
+  const excluded = Array.from(
+    new Set([...norm.excluded, ...(agent?.non_goals ?? [])]),
+  );
 
   const action = toIRAction(input.action || agent?.action, input.intentType || (agent ? "code" : undefined));
 

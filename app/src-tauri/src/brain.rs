@@ -6623,9 +6623,13 @@ constraints 只写用户明说的约束（离线/单文件/免安装/深色/响�
 只用于消歧义（如『刚才那个方案』『和上次一样』）与避免重犯同样的错，最终判定以「本次需求」为准，\
 绝不让历史需求覆盖当前意图。\
 12) clarify_question：信息不足以动手、需要追问一个关键问题（如交付形态/目标文件）时，给 ≤60 字追问；信息足够时留 \"\"。\
-13) tasks 仅用于真实多步骤需求：最多 8 步，每步必须有非空 title/goal 和可独立验收的 acceptance；\
+13) 输出优先级：先保证核心字段（intent_type/action/goal/language/ui_type/domain/features/non_goals/confidence）完整，\
+再考虑 tasks。tasks 是可选增强，不是必填——宁可 tasks=[] 也不要为了凑步骤把 JSON 写长导致被截断。\
+真实多步骤需求才填 tasks：最多 8 步，每步必须有非空 title/goal 和可独立验收的 acceptance；\
 dependsOn 只引用前面步骤的 id（无依赖为 []，避免循环依赖），inputs/outputs 写本步输入与产物；\
-普通单步、闲聊或步骤无法独立验收时不要硬拆，tasks=[]。";
+普通单步、闲聊或步骤无法独立验收时不要硬拆，tasks=[]。\
+14) 严禁输出被截断的半截 JSON：如果内容太长，优先缩短 tasks 和 goal，保证整个对象以 } 完整闭合。\
+流式截断会导致整条理解链降级，完整的核心字段远胜于残缺的十几个字段。";
 
 /// 意图路由：副脑优先，断网/未启用/解析失败回退本地关键词。永不抛错。
 /// `context`：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」），
@@ -7101,6 +7105,33 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
     let mut missing_slots = normalize_slots(reply.missing_slots);
     if language.is_empty() && !missing_slots.iter().any(|s| s == "deliverable") {
         missing_slots.push("deliverable".to_string());
+    }
+    // P2：意图层 → Capability Pod 编排桥梁。副脑输出的多步骤 tasks 转成拓扑序
+    // 编排计划，写 trace 让「理解→执行→验收」同源可解释；循环/悬空依赖在此暴露，
+    // 不让坏计划悄悄流进执行层。零侵入：不改变 IntentOutcome 结构与调用签名。
+    if !reply.tasks.is_empty() {
+        let plan_tasks: Vec<crate::capability::PlanTask> = reply
+            .tasks
+            .iter()
+            .map(|t| crate::capability::PlanTask {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                goal: t.goal.clone(),
+                action: t.action.clone(),
+                depends_on: t.depends_on.clone(),
+                acceptance: t.acceptance.clone(),
+            })
+            .collect();
+        let plan = crate::capability::build_task_plan(&plan_tasks);
+        diag(&format!(
+            "[intent-plan] 步骤 {} / 顺序 {:?} / 验收 {} 项 / 可执行 {} / 循环 {:?} / 悬空 {:?}",
+            plan.steps.len(),
+            plan.order,
+            plan.acceptance.len(),
+            plan.is_executable(),
+            plan.cycles,
+            plan.dangling,
+        ));
     }
     Some(IntentOutcome {
         ok: true,

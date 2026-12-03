@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-03 19:14",
-  "rustTests": 1265,
+  "generatedAt": "2026-12-04 06:46",
+  "rustTests": 1273,
   "rustIgnored": 33,
-  "frontendTests": 2640,
-  "specFiles": 243,
+  "frontendTests": 2680,
+  "specFiles": 248,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 226276,
-  "frontendLines": 111205,
-  "rustLines": 115071,
+  "codeLines": 227371,
+  "frontendLines": 111860,
+  "rustLines": 115511,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 994,
-  "commitsLast7d": 224,
-  "commitsToday": 15,
+  "gitCommits": 997,
+  "commitsLast7d": 184,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "2f7d5de",
+      "date": "2026-12-04",
+      "subject": "docs(v9.2): 智能对齐优化报告——4 项修复、6 条线收敛、全量测试与后续方向"
+    },
+    {
+      "hash": "f7a5c55",
+      "date": "2026-12-04",
+      "subject": "chore(v9.2): 收敛工作区 6 条并行线 + 智能对齐 4 项修复 + 超时口径校准"
+    },
+    {
+      "hash": "91eb3f5",
+      "date": "2026-12-03",
+      "subject": "fix(ui): 儿童换色弹窗置顶 + 助手功能收进对话框头像 + 助手可拖动"
+    },
     {
       "hash": "a235728",
       "date": "2026-12-03",
@@ -56,31 +71,12 @@
       "hash": "2348203",
       "date": "2026-12-03",
       "subject": "fix: 全屏弹层统一收起原生网页防遮挡 - 首启引导/红线冻结/预算拍板/命令面板/Diff审阅接入 setOverlay - 新增 11 项弹层遮挡契约测试"
-    },
-    {
-      "hash": "c937d62",
-      "date": "2026-12-03",
-      "subject": "fix: 复制与保存链路不再静默失败 - 中间栏代码复制失败给出提示并 execCommand 兜底 - 代码预览新增一键复制按钮 - 保存/历史/图标的前置失"
-    },
-    {
-      "hash": "801a46e",
-      "date": "2026-12-03",
-      "subject": "feat: 默认取消开机视频 - 打开软件与从全局设置返回都不再播放启动动画 - 保留代码开关可随时恢复 - 补 1 项默认值契约测试"
-    },
-    {
-      "hash": "726bcd9",
-      "date": "2026-12-03",
-      "subject": "fix: 代码预览同步中栏生成代码并修复保存按钮失灵 - AI 整份写入时切回预览模型不再被旧文件标签守卫拦截 - 无磁盘文件时保存按钮回退为保存并编译 - 补"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-20",
-      "n": 21
-    },
-    {
       "date": "11-21",
-      "n": 104
+      "n": 100
     },
     {
       "date": "11-22",
@@ -128,14 +124,18 @@
     },
     {
       "date": "12-03",
-      "n": 15
+      "n": 16
+    },
+    {
+      "date": "12-04",
+      "n": 2
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
-      "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 401 次提交",
+      "date": "2026-12-04",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 404 次提交",
       "untagged": true
     },
     {
@@ -179,13 +179,13 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 150,
+  "rustFiles": 151,
   "stores": 103,
   "components": 95,
   "apiModules": 22,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（150 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（243 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（151 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（248 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

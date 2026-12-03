@@ -5,7 +5,9 @@
 //! 为深模块边界；复杂实现藏在 capability 内部。
 
 pub mod capability;
+pub mod task_plan;
 pub mod task_runner;
 
 pub use capability::{Capability, CapabilityContext, CapabilityOutcome, LoopCapability, RoundPhase, LOOP_CAPABILITY_ID};
+pub use task_plan::{build_task_plan, PlanTask, TaskPlan};
 pub use task_runner::TaskRunner;
