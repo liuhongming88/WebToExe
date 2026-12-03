@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 09:53",
+  "generatedAt": "2026-12-03 09:55",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2615,
-  "specFiles": 239,
+  "frontendTests": 2618,
+  "specFiles": 240,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225771,
-  "frontendLines": 110958,
+  "codeLines": 225789,
+  "frontendLines": 110976,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 983,
-  "commitsLast7d": 213,
-  "commitsToday": 4,
+  "gitCommits": 984,
+  "commitsLast7d": 214,
+  "commitsToday": 5,
   "recentCommits": [
+    {
+      "hash": "85dc5da",
+      "date": "2026-12-03",
+      "subject": "fix: 分析项目请求不再被误送进代码生成链路 - 关键实现是分析对象不再判成交付动词 - 纯分析请求正确走只读 analyzeWithTools - 补 3 "
+    },
     {
       "hash": "4aeaa4e",
       "date": "2026-12-03",
@@ -66,11 +71,6 @@
       "hash": "4d4f14a",
       "date": "2026-12-02",
       "subject": "perf(engine): WTE 引擎内核替换为 dasher(MIT) 自研构建——75.7MB→6.9MB，安装包再省约 15MB"
-    },
-    {
-      "hash": "f57dc70",
-      "date": "2026-12-02",
-      "subject": "perf(bundle): 移除 KayKit Knight/Mage glb 形态——默认程序化极客不用，省 6.9MB 安装包体积"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 4
+      "n": 5
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 390 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 391 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 22,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（239 个 spec）",
+    "frontend": "vitest list --json（240 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

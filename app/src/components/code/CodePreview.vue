@@ -341,7 +341,10 @@ async function saveCurrentFile() {
   if (!editor || savingFile.value) return;
   const path = activeModelPath;
   if (!path) {
-    toast.push("当前是 AI 预览态，没有可保存的文件；请从文件树打开一个文件", 3200);
+    // AI 预览态没有独立磁盘文件：直接拒绝会让「保存」按钮看起来完全失灵。
+    // 回退到「保存并编译」——写进项目主文件并立即编译，保证按钮有实际结果。
+    toast.push("AI 预览态：已转为「保存并编译」，写入项目主文件", 2600);
+    await saveAndBuild();
     return;
   }
   if (!project.root) {
@@ -612,6 +615,10 @@ watch(() => preview.code, (code) => {
   setValueTimer = setTimeout(() => {
     setValueTimer = null;
     if (!editor) return;
+    // preview.set() 会清空 activePath，表示「本轮 AI 整份写入」：
+    // 此时必须切回 AI 预览模型。否则编辑器还停在上一轮打开的文件标签上，
+    // 下面两条串台守卫会直接 return，中栏刚生成的代码永远显示不出来（真机反馈）。
+    if (!preview.activePath && activeModelPath) switchToPreview();
     // 多标签串台守卫：正在看具体文件时，外部预览内容不得覆盖该文件模型
     if (activeModelPath && modelKey(preview.activePath) !== modelKey(activeModelPath)) return;
     if (!activeModelPath && preview.activePath) return;
