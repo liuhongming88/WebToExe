@@ -58,6 +58,7 @@ vi.mock("../src/api/invoke", () => ({
 
 import { runModelToolLoop, type ModelChatFn } from "../src/stores/toolLoop";
 import { executeTool, toolSchemasForModel } from "../src/stores/toolRegistry";
+import { useRunStateStore } from "../src/stores/runState";
 import { createPinia, setActivePinia } from "pinia";
 
 interface Reply {
@@ -130,6 +131,26 @@ describe("runModelToolLoop · 工具闭环", () => {
     expect((patch.result.data as { entryPath: string }).entryPath).toBe("src/main.cpp");
     // 工具结果按 OpenAI tool 消息回灌
     expect(r.messages.some((m) => m.role === "tool" && m.name === "read_file")).toBe(true);
+  });
+
+  it("工具步骤统一经 runState store 留痕，并只在里程碑提交快照", async () => {
+    setActivePinia(createPinia());
+    useDevmodeStore().enabled = true;
+    const rs = useRunStateStore();
+    rs.create("读取项目源码", "code");
+    const save = vi.spyOn(rs, "save").mockResolvedValue(null);
+    const chat = scripted([
+      { calls: [{ name: "list_dir", args: {} }] },
+      { calls: [{ name: "read_file", args: { path: "src/main.cpp" } }] },
+      { calls: [{ name: "grep", args: { pattern: "main" } }] },
+      { calls: [{ name: "finish", args: { summary: "读完了" } }] },
+    ]);
+
+    const result = await runModelToolLoop({ system: "sys", user: "读取入口", root: "D:/proj", chat });
+
+    expect(result.ok).toBe(true);
+    expect(rs.current?.steps.map((step) => step.action)).toEqual(["list_dir", "read_file", "grep", "finish"]);
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("apply_patch 支持 SEARCH/REPLACE 补丁（唯一锚点 + 落盘）", async () => {

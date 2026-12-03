@@ -26,7 +26,8 @@ fn parse_task_id(task_id: &str) -> Result<uuid::Uuid, String> {
     uuid::Uuid::parse_str(task_id.trim()).map_err(|e| format!("非法 taskId：{e}"))
 }
 
-/// 写入一份全状态快照（原子落盘 + 索引 + 锚点清理）。
+/// 接收前端 `stores/runState` 提交的全状态快照（原子落盘 + 索引 + 锚点清理）。
+/// 后端不在这里或 brain 中创建第二份任务状态；只承担 camelCase DTO 校验与磁盘持久化。
 #[tauri::command]
 pub fn run_state_save(mut state: RunState) -> Result<SaveOutcome, String> {
     checkpoint_manager()?.save(&mut state)

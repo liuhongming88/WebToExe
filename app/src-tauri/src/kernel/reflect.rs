@@ -11,8 +11,6 @@
 //! 但不再返回 bool 熔断，而是返回结构化升级指令 + 一条反思记录。
 //!
 //! 本模块纯逻辑，不依赖 Tauri / 网络，可单测。
-#![allow(dead_code)]
-
 use crate::route::complexity::ModelTier;
 use serde::{Deserialize, Serialize};
 
@@ -22,16 +20,6 @@ use serde::{Deserialize, Serialize};
 pub enum ErrorClass {
     /// 编译失败（g++ 报错）
     Compile,
-    /// 补丁失败（SEARCH 片段找不到 / 不唯一）
-    Patch,
-    /// 协议失败（模型没输出合法 JSON）
-    Protocol,
-    /// 工具失败（路径不存在、权限、进程启动失败）
-    Tool,
-    /// 模型调用失败（超时、限流、空回复）
-    Model,
-    /// 执行超时
-    Timeout,
 }
 
 /// 升级阶梯阈值（默认 2 / 3 / 4 / 5）
@@ -121,14 +109,12 @@ impl Reflector {
         }
     }
 
-    pub fn thresholds(&self) -> ReflectThresholds {
-        self.thresholds
-    }
-
+    #[cfg(test)]
     pub fn streak(&self) -> u32 {
         self.streak
     }
 
+    #[cfg(test)]
     pub fn reflections(&self) -> &[Reflection] {
         &self.reflections
     }
@@ -189,17 +175,6 @@ fn strategy_hint(class: ErrorClass) -> String {
         ErrorClass::Compile => {
             "不要再改同一处。先 read_file 读完整文件确认类型/头文件/命名空间，再整体重写出问题的那一个函数。"
         }
-        ErrorClass::Patch => {
-            "SEARCH 片段已失效或不唯一。改用 read_file 取最新内容后 write_file 整文件写入，不要继续猜片段。"
-        }
-        ErrorClass::Protocol => {
-            "上一轮输出不是合法单 JSON。本轮只输出一个 JSON 对象，不要解释文字、不要代码块围栏。"
-        }
-        ErrorClass::Tool => {
-            "同一工具连续失败，换工具或换路径；不要重复同一个参数。"
-        }
-        ErrorClass::Model => "上游调用异常，本轮缩短输出（只写一个函数），减少超时概率。",
-        ErrorClass::Timeout => "本轮缩小范围：只改一个文件的一个函数，先拿到可编译的最小产物。",
     }
     .to_string()
 }
@@ -209,22 +184,12 @@ fn split_hint(class: ErrorClass) -> String {
     let base = "把当前目标拆成可独立验证的小步：先只保证能编译通过的空实现，再逐个函数补全，每步单独编译验证。";
     match class {
         ErrorClass::Compile => format!("{base} 当前编译错误涉及多处，先修第一处，其它先注释或留桩。"),
-        ErrorClass::Patch => format!("{base} 补丁类失败不要跨文件连环改，一次只改一个文件。"),
-        ErrorClass::Protocol => format!("{base} 协议类失败说明输出太长，拆成「先出骨架，再逐个补洞」。"),
-        ErrorClass::Tool => format!("{base} 工具类失败说明环境缺东西，先把环境补齐再说功能。"),
-        ErrorClass::Model => format!("{base} 模型类失败说明单轮负担过重，拆成多次小请求。"),
-        ErrorClass::Timeout => format!("{base} 超时说明单轮工作量过大，拆成多次小步。"),
     }
 }
 
 fn hypothesis(class: ErrorClass) -> &'static str {
     match class {
         ErrorClass::Compile => "多半是上下文不足（只看到局部代码）或改动点选错，不是模型完全不会。",
-        ErrorClass::Patch => "多半是 SEARCH 片段基于过期内容生成，文件已被上一轮改过。",
-        ErrorClass::Protocol => "多半是模型输出过长导致 JSON 被截断或夹带解释文字。",
-        ErrorClass::Tool => "多半是路径/参数错误或环境缺依赖。",
-        ErrorClass::Model => "多半是上游限流、超时或返回空。",
-        ErrorClass::Timeout => "多半是单轮任务粒度过大。",
     }
 }
 
@@ -304,8 +269,8 @@ mod tests {
     #[test]
     fn reflection_carries_diagnosis() {
         let mut r = Reflector::new(ReflectThresholds::default());
-        let (_, refl) = r.on_failure(ErrorClass::Patch, "k", &"x".repeat(300));
-        assert!(refl.diagnosis.contains("Patch"));
+        let (_, refl) = r.on_failure(ErrorClass::Compile, "k", &"x".repeat(300));
+        assert!(refl.diagnosis.contains("Compile"));
         assert!(refl.diagnosis.chars().count() < 200, "反馈必须截断");
         assert!(!refl.next_step.is_empty());
     }

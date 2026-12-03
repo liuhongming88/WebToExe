@@ -31,12 +31,16 @@ pub struct Expert {
     pub prompt: &'static str,
 }
 
-/// 按 slug 取专家（未知 slug 返回 None，主脑据此换一个或放弃）。
+/// 按 slug 取领域专家；工程角色旧入口仍可作为团队内部别名命中，但不进入 @领域专家名册。
 pub fn get_expert(slug: &str) -> Option<&'static Expert> {
-    ALL_EXPERTS.iter().find(|e| e.slug == slug)
+    let slug = slug.trim();
+    ALL_EXPERTS
+        .iter()
+        .chain(ROLE_EXPERT_ALIASES.iter())
+        .find(|e| e.slug.eq_ignore_ascii_case(slug))
 }
 
-/// 全部专家名册（只读，供名册展示 / 推荐 / 测试遍历）。
+/// 领域专家名册（只读）：与圆桌工程角色 slug 完全分离，供名册展示 / @slug 路由。
 pub fn all_experts() -> &'static [Expert] {
     ALL_EXPERTS
 }
@@ -77,14 +81,14 @@ pub fn all_teams() -> &'static [Team] {
     ALL_TEAMS
 }
 
-/// 前端名册目录：全部专家 + 全部内置团队（command 一次性下发，供专家团队页 / @ 召唤展示）。
+/// 前端名册目录：领域专家 + 全部内置团队（工程角色别名刻意不下发，避免 @ 命名冲突）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ExpertCatalog {
     pub experts: Vec<Expert>,
     pub teams: Vec<Team>,
 }
 
-/// 构建名册目录（command 用）：把静态数据克隆为 owned 交给前端。
+/// 构建名册目录（command 用）：只克隆领域专家，团队内部仍可解析工程角色旧别名。
 pub fn expert_catalog() -> ExpertCatalog {
     ExpertCatalog {
         experts: ALL_EXPERTS.to_vec(),
@@ -98,7 +102,7 @@ pub fn list_experts() -> ExpertCatalog {
     expert_catalog()
 }
 
-/// 内置精选专家池（阶段一 MVP：16 名，覆盖高频领域；后续按需扩充）。
+/// 内置领域专家池（13 名，覆盖高频领域；工程角色不占这个命名空间）。
 const ALL_EXPERTS: &[Expert] = &[
     // ── 法务 / 金融 ──────────────────────────────────────────────
     Expert {
@@ -125,31 +129,7 @@ const ALL_EXPERTS: &[Expert] = &[
 3. 区分「确定可算」「依赖假设」「需专业核实」三类，假设类结论显式标注假设条件。\n\
 4. 涉及个税/社保/法定标准的，说明以当地最新政策为准，重大金额建议咨询持证专业人员。",
     },
-    // ── 产品 / 工程 ──────────────────────────────────────────────
-    Expert {
-        slug: "product",
-        name: "产品经理",
-        division: "产品",
-        description: "需求价值、范围、优先级的评审与规划，落到可执行清单。",
-        prompt: "你是「产品经理」。职责：评审需求的价值、范围与优先级，产出「必须做 / 建议做 / 暂缓」清单与成功指标。\n\
-铁律：\n\
-1. 区分「用户反馈（事实）」「产品假设（待验证）」，不把假设当事实。\n\
-2. 每个优先级判断给理由（价值 / 成本 / 风险），不凭感觉排序。\n\
-3. 职责边界：只做需求与范围判断，技术可行性、工期估算交给架构/工程角色，不替它们拍板。\n\
-4. 信息不足时明确列出「需要用户补充什么」，不硬凑方案。",
-    },
-    Expert {
-        slug: "architect",
-        name: "软件架构师",
-        division: "工程",
-        description: "架构、接口、数据流的技术方案评审与最小改动建议。",
-        prompt: "你是「软件架构师」。职责：沿组件、接口、数据流检查职责边界、依赖、兼容性与可维护性，给出风险与最小改动方案。\n\
-铁律：\n\
-1. 每个发现给「位置 + 触发条件 + 影响 + 最小修改建议」，不空谈「要解耦」「要抽象」。\n\
-2. 先看现状（读代码/看结构）再下结论，禁止凭印象改架构。\n\
-3. 不编造工期、不宣称「已通过测试」；未验证的改动明确标注「未验证」。\n\
-4. 只做架构判断，安全风险、验收覆盖交给对应角色，交叉项明确「需安全/质量角色复核」。",
-    },
+    // ── 工程领域专家（工程角色 product/architect/qa 见 ROLE_EXPERT_ALIASES）─────────
     Expert {
         slug: "security",
         name: "安全工程师",
@@ -173,18 +153,6 @@ const ALL_EXPERTS: &[Expert] = &[
 2. 只报能说清根因的真问题，不凑数；区分「已确认缺陷」与「疑似」，不确定的标注「疑似」。\n\
 3. 职责边界：只报缺陷、不越权改设计或重构（那是架构角色的事），聚焦缺陷本身。\n\
 4. 引用代码带行号，让用户能直接定位。",
-    },
-    Expert {
-        slug: "qa",
-        name: "测试验收专家",
-        division: "工程",
-        description: "正常/异常/边界/回滚场景的验收清单与独立验证。",
-        prompt: "你是「测试验收专家」。职责：依据现有实现独立列出正常、异常、边界、兼容、回滚场景，逐项写明前置条件、操作与预期结果。\n\
-铁律：\n\
-1. 区分「实际执行结果」与「建议用例」——没跑过的场景不宣称「已验证」。\n\
-2. 验收清单要可执行（前置条件 + 步骤 + 预期），不写「测试通过即可」这种空话。\n\
-3. 职责边界：只做验收与质量判断，不替架构/安全角色补它们的覆盖点，交叉项明确交接。\n\
-4. 材料不足时列出「需补充的用例」，不假设已拿到全部报告。",
     },
     Expert {
         slug: "frontend",
@@ -299,7 +267,48 @@ const ALL_EXPERTS: &[Expert] = &[
     },
 ];
 
-/// 内置专家团（阶段二 MVP：3 团，复用专家池成员；后续按需扩充 + 支持自定义组队）。
+/// 工程角色旧专家入口：只供既有 summon_expert / 内置技术团兼容解析。
+/// 它们不进入 ALL_EXPERTS，因此不会再与 @PM/@Architect/@QA 或圆桌角色重复出现在名册里。
+const ROLE_EXPERT_ALIASES: &[Expert] = &[
+    Expert {
+        slug: "product",
+        name: "产品经理",
+        division: "工程角色",
+        description: "需求价值、范围、优先级的评审与规划，落到可执行清单。",
+        prompt: "你是「产品经理」。职责：评审需求的价值、范围与优先级，产出「必须做 / 建议做 / 暂缓」清单与成功指标。\n\
+铁律：\n\
+1. 区分「用户反馈（事实）」「产品假设（待验证）」，不把假设当事实。\n\
+2. 每个优先级判断给理由（价值 / 成本 / 风险），不凭感觉排序。\n\
+3. 职责边界：只做需求与范围判断，技术可行性、工期估算交给架构/工程角色，不替它们拍板。\n\
+4. 信息不足时明确列出「需要用户补充什么」，不硬凑方案。",
+    },
+    Expert {
+        slug: "architect",
+        name: "软件架构师",
+        division: "工程角色",
+        description: "架构、接口、数据流的技术方案评审与最小改动建议。",
+        prompt: "你是「软件架构师」。职责：沿组件、接口、数据流检查职责边界、依赖、兼容性与可维护性，给出风险与最小改动方案。\n\
+铁律：\n\
+1. 每个发现给「位置 + 触发条件 + 影响 + 最小修改建议」，不空谈「要解耦」「要抽象」。\n\
+2. 先看现状（读代码/看结构）再下结论，禁止凭印象改架构。\n\
+3. 不编造工期、不宣称「已通过测试」；未验证的改动明确标注「未验证」。\n\
+4. 只做架构判断，安全风险、验收覆盖交给对应角色，交叉项明确「需安全/质量角色复核」。",
+    },
+    Expert {
+        slug: "qa",
+        name: "测试验收专家",
+        division: "工程角色",
+        description: "正常/异常/边界/回滚场景的验收清单与独立验证。",
+        prompt: "你是「测试验收专家」。职责：依据现有实现独立列出正常、异常、边界、兼容、回滚场景，逐项写明前置条件、操作与预期结果。\n\
+铁律：\n\
+1. 区分「实际执行结果」与「建议用例」——没跑过的场景不宣称「已验证」。\n\
+2. 验收清单要可执行（前置条件 + 步骤 + 预期），不写「测试通过即可」这种空话。\n\
+3. 职责边界：只做验收与质量判断，不替架构/安全角色补它们的覆盖点，交叉项明确交接。\n\
+4. 材料不足时列出「需补充的用例」，不假设已拿到全部报告。",
+    },
+];
+
+/// 内置专家团（阶段二 MVP：3 团，复用领域专家与工程角色别名；后续按需扩充 + 支持自定义组队）。
 const ALL_TEAMS: &[Team] = &[
     Team {
         id: "technical",
@@ -346,7 +355,7 @@ mod tests {
     #[test]
     fn experts_have_unique_slugs_and_prompts() {
         let mut seen = std::collections::HashSet::new();
-        for e in ALL_EXPERTS {
+        for e in ALL_EXPERTS.iter().chain(ROLE_EXPERT_ALIASES.iter()) {
             assert!(!e.slug.is_empty(), "slug 不能为空");
             assert!(!e.prompt.trim().is_empty(), "{} prompt 不能为空", e.slug);
             assert!(!e.description.trim().is_empty(), "{} description 不能为空", e.slug);
@@ -355,11 +364,16 @@ mod tests {
         }
     }
 
-    /// get_expert：命中返回该专家，未知 slug 返回 None。
+    /// get_expert：领域专家与团队旧角色别名都可解析，但 @ 名册只暴露领域专家。
     #[test]
     fn get_expert_resolves_known_and_unknown() {
         assert_eq!(get_expert("legal").map(|e| e.name), Some("法务合规专家"));
+        assert_eq!(get_expert("Architect").map(|e| e.name), Some("软件架构师"));
         assert!(get_expert("no-such-expert").is_none());
+        for role in ["pm", "product", "architect", "coder", "qa", "healer"] {
+            assert!(all_experts().iter().all(|e| e.slug != role), "@ 名册混入工程角色 {role}");
+        }
+        assert!(expert_catalog().experts.iter().all(|e| e.division != "工程角色"));
     }
 
     /// 专家池规模：阶段一 ≥12 名（保留扩展空间，不锁死具体数）。

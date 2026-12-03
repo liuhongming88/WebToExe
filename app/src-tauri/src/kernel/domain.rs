@@ -12,9 +12,9 @@
 //!
 //! 领域是**角色的补充**，不是第二套调度器：执行仍然只走总控 → 员工。
 
-#![allow(dead_code)]
-
-use super::run_state::{Confidence, RunState};
+use super::run_state::RunState;
+#[cfg(test)]
+use super::run_state::Confidence;
 
 /// 一个领域适配器。
 pub trait DomainProfile: Send + Sync {
@@ -246,6 +246,7 @@ pub fn detect_domain(text: &str) -> &'static dyn DomainProfile {
 }
 
 /// 给新增步骤计算领域置信上限（代码域允许客观证据 100，其余 85）。
+#[cfg(test)]
 pub fn clamp_confidence(domain: &str, mut confidence: Confidence) -> Confidence {
     let cap = profile_for(domain).confidence_ceiling();
     if confidence.ceiling > cap {

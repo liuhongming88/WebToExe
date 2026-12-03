@@ -6,12 +6,12 @@
 //!
 //! 形态：JSONL 追加写（一行一条），不引入 SQLite —— P0 只需要追加与读取最近 N 条，
 //! 引入数据库会把编译依赖和链接风险一起引进来，得不偿失。心智建模阶段再上 SQLite。
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 账本滚动阈值（L6 P1）：超过字节上限才触发一次重写，避免每条 append 都 O(n) 读全文件。
@@ -76,6 +76,7 @@ impl TaskLedger {
         Self { path: path.into() }
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -177,6 +178,7 @@ impl TaskLedger {
     }
 
     /// 某难度桶最近 sample 条的成功率 / 失败率。无数据返回 None（路由侧据此不加分）。
+    #[cfg(test)]
     pub fn fail_rate(&self, bucket: &str, sample: usize) -> Option<f32> {
         let recs = self.recent(sample.max(1));
         let picked: Vec<&TaskRecord> = recs.iter().filter(|r| r.bucket == bucket).collect();

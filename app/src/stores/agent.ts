@@ -5517,9 +5517,9 @@ export const useAgentStore = defineStore("agent", {
           });
           return rpa.trim();
         }
-        // —— V9.0 全自动圆桌会议：@PM/@Architect/@Coder/@QA 多角色自由讨论 ——
+        // —— V9.0 全自动圆桌会议：@PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论 ——
         // 会议替代原「单网关审查员」路径；会议未开成时降级回 reviewCode（不额外消耗成本）。
-        this.status = "⚔️ 圆桌会议进行中（PM→架构师→编码→质检）…";
+        this.status = "⚔️ 圆桌会议进行中（PM→架构师→编码→质检→自愈）…";
         const reqStore = useRequirementStore();
         const recent = reqStore.recentDialogue;
         const requirement = reqStore.spec

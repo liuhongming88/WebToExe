@@ -10,9 +10,8 @@
 //!   orchestrator://code_updated 载荷 { taskId, content }
 //!   orchestrator://done         载荷 { taskId, success, outputPath?, error? }
 //!
-//! 说明：V6.0 骨架阶段，`orchestrator_start` 负责登记任务并发射「主脑接管」起始
-//! 日志，真正的 LLM 驱动循环（write_file / apply_patch / finish → 事件）由后续
-//! 接入 `crate::orchestrator::run_loop` 完成；本命令保证前端骨架的事件通道可通。
+//! 说明：`orchestrator_start` 登记任务并发射「主脑接管」起始日志；
+//! 真正的 LLM 驱动循环统一走 `crate::brain::brain_protocol_build`，不存在第二条同步生产循环。
 use crate::error::AppError;
 use crate::security;
 use serde::Serialize;
@@ -117,7 +116,7 @@ pub fn emit_plan_todo(app: &AppHandle, task_id: &str, payload: &serde_json::Valu
 }
 
 /// 向前端推送完成 / 报错。
-/// 骨架预留：V6.0 主循环接入后由 run_loop 驱动调用。
+/// 保留统一的编排完成事件载荷；生产主循环由 brain 命令层直接收敛结果。
 #[allow(dead_code)]
 pub fn emit_done(
     app: &AppHandle,

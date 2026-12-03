@@ -136,7 +136,7 @@ export const brainApi = {
 /** 多智体辩论：请审查员审查「代码 + 报错」；后端保证不抛错 */
   reviewCode: (code: string, error: string) =>
     invoke<ReviewResult>("review_code", { code, error }),
-/** V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论；
+/** V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论；
    * 后端保证不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。 */
   roundtableConvene: (code: string, error: string, requirement?: string) =>
     invoke<RoundtableResult>("roundtable_convene", {

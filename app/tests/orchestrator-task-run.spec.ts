@@ -201,6 +201,23 @@ describe("orchestrator · 结构化串行 TaskRun", () => {
     expect(saved).not.toContain("messages");
   });
 
+  it("总控统一经 runState store 生成并保存检查点", async () => {
+    useProjectStore().root = "";
+    const rs = useRunStateStore();
+    const save = vi.spyOn(rs, "save").mockResolvedValue(null);
+    const orch = useOrchestratorStore();
+
+    await orch.syncCheckpoint("分析项目并生成报告");
+    orch.noteCheckpoint("generating");
+    const run = createTaskRun({ id: "run-checkpoint-contract", goal: "生成报告", tasks: drafts().slice(0, 1) });
+    await orch.persistTaskRun(run);
+
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(rs.current?.taskId).toBe(orch.runTaskId);
+    expect(rs.current?.blackboard.__taskRun).toContain(run.id);
+    expect(rs.current?.resumeNote).toContain("pending");
+  });
+
   it("显式 @执行 全部步骤 ownerLocked，身份与工具授权进入真实执行上下文", async () => {
     const contexts: TaskExecutionContext[] = [];
     EXECUTE_STEP.mockImplementation(async (context: TaskExecutionContext) => {

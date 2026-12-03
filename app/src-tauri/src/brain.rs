@@ -3802,7 +3802,7 @@ async fn load_tool_manual(tool_id: &str) -> Option<String> {
 
 /// 主脑协议构建闭环（异步版，供 V6.0 IPC 命令层驱动）。
 ///
-/// 与 `orchestrator::brain_build`（同步纯核心）对应，但主脑调用走 `chat_stream`（异步流式）：
+/// 这是唯一的生产主脑循环，主脑调用走 `chat_stream`（异步流式）：
 ///   1. 拼装 `BRAIN_PROTOCOL_SYSTEM`，首轮 User Prompt 只带需求；
 ///   2. 解析主脑 JSON → write_file / apply_patch 落盘 → `gpp_build` 真实 g++ 全量编译；
 ///   3. 编译失败 → `clean_stderr` → 作为下一轮 User Prompt 回传主脑 → 主脑 apply_patch 修复；

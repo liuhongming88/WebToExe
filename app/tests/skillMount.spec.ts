@@ -44,7 +44,9 @@ describe("skillMount · @标签解析", () => {
     expect(parseLeadingTags("把文件发到 @张三 邮箱")).toEqual([]);
   });
 
-  it("@Architect/@Coder/@QA 映射角色，中文别名同认", () => {
+  it("五个圆桌角色与 @标签同口径，旧领域同名项收敛为角色别名", () => {
+    expect(planMount("@PM 澄清需求")).toEqual({ role: "pm", topics: [] });
+    expect(planMount("@product 澄清需求")).toEqual({ role: "pm", topics: [] });
     expect(planMount("@Architect @harmonyos 设计一个插件系统")).toEqual({
       role: "architect",
       topics: ["harmonyos"],
@@ -52,6 +54,8 @@ describe("skillMount · @标签解析", () => {
     expect(planMount("@架构师 出一版分层设计")).toEqual({ role: "architect", topics: [] });
     expect(planMount("@QA 审一下这次改动")).toEqual({ role: "qa", topics: [] });
     expect(planMount("@coder 写个冒泡排序")).toEqual({ role: "coder", topics: [] });
+    expect(planMount("@Healer 修复编译错误")).toEqual({ role: "healer", topics: [] });
+    expect(planMount("@fixer 修复编译错误")).toEqual({ role: "healer", topics: [] });
   });
 
   it("未知标签不认（员工命名空间不能被当成专题）", () => {

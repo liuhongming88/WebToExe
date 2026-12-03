@@ -167,7 +167,7 @@ pub async fn review_code(code: String, error: String) -> brain::ReviewOutcome {
     brain::review_code(&code, &error).await
 }
 
-/// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论；
+/// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论；
 /// 永不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。
 #[tauri::command]
 pub async fn roundtable_convene(

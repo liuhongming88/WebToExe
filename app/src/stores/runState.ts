@@ -2,7 +2,8 @@
 //
 // 职责边界：
 //   - 后端 `kernel::run_state` 是**磁盘权威**：原子写、索引、digest、锚点清理、损坏降级；
-//   - 本 store 只在内存维护「当前任务镜像」，每个关键节点调用 save 落盘；
+//   - 本 store 是 RunState 的唯一生产者：总控与工具循环都经这里创建/变更并提交完整快照；
+//   - 本 store 只在内存维护「当前任务镜像」，每个关键节点调用 save 落盘；brain 不另建快照；
 //   - 预算只是只读镜像，真正的账本仍是 kernel::budget / quota_core，绝不在这里二次记账。
 //
 // 测试 / 浏览器环境（无 Tauri）下：create/revise/step 仍可用，save 静默跳过。

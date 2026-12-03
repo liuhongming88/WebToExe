@@ -21,7 +21,7 @@ mod gitee_tokens;
 /// V9.2 Hindsight 蒸馏：四层记忆内核（事实/经历/观测/心智模型），心智模型固化须人类批准
 mod hindsight;
 pub mod gateway;
-/// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
+/// L6 P0 内核：任务级预算 + 反思升级 + Driver 生产循环判停
 mod kernel;
 /// 内置游戏产物目录：安装后自动在用户数据区创建，绝不写代码目录
 mod kid_games;
@@ -31,7 +31,7 @@ mod orchestrator;
 mod plugin_runtime;
 mod publish;
 mod reports;
-/// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论
+/// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论
 mod roundtable;
 /// L6 P0 路由：任务难度打分 → 模型档位（当前只入库，未接线）
 mod route;
@@ -594,7 +594,7 @@ pub fn run() {
             commands::brain::free_pool_intent,
             commands::brain::select_project_files,
             commands::brain::review_code,
-            // V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论
+            // V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论
             commands::brain::roundtable_convene,
             // L7 支付页首次生成圆桌：Architect → Coder → QA → Healer（落盘前资金链路评审）
             roundtable::roundtable_first_generation,

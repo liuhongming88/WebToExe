@@ -7,17 +7,11 @@
 //!   - 任一维度触顶都独立生效，停的时候带回 `ExhaustedDim`，前端能说清钱花在哪一维。
 //!
 //! 本模块不依赖 Tauri / 网络 / 文件系统，纯逻辑，可直接单测。
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 /// 默认单任务 Token 上限：30 万（约等于免费池 40 轮的中等对话量）
 pub const DEFAULT_MAX_TOKENS: u64 = 300_000;
-/// 后台挂机单任务 Token 上限（防线二 · 任务级 Budget Cap，架构师定调 10 万）。
-/// 与 `DEFAULT_MAX_TOKENS` 分工：前者是常规任务上限，后者是**挂机任务**的硬预算，
-/// 达上限**挂起**任务并弹窗等人类拍板（HITL），拍板「继续」才上调放行。
-pub const DEFAULT_IDLE_BUDGET_CAP: u64 = 100_000;
 /// 默认单任务墙钟上限：15 分钟
 pub const DEFAULT_MAX_WALL_MS: u64 = 900_000;
 /// 默认单任务轮次上限：40（替代原 max_turns=8 / maxTurns=6）
@@ -149,17 +143,8 @@ impl TaskBudget {
         }
     }
 
-    pub fn with_warn_ratio(mut self, ratio: f32) -> Self {
-        self.warn_ratio = ratio.clamp(0.1, 0.99);
-        self
-    }
-
     pub fn limits(&self) -> &BudgetLimits {
         &self.limits
-    }
-
-    pub fn spent(&self) -> &BudgetSpent {
-        &self.spent
     }
 
     /// 每轮开始调用：先判「是否已用满允许轮数」，未满则轮次 +1 并判定其余维度。
@@ -182,7 +167,8 @@ impl TaskBudget {
         self.evaluate()
     }
 
-    /// 金额记账（分）
+    /// 金额记账（分）；当前仅单测覆盖，生产金额由账本计量器记录。
+    #[cfg(test)]
     pub fn charge_cost_cents(&mut self, cents: u64) -> BudgetVerdict {
         self.spent.cost_cents = self.spent.cost_cents.saturating_add(cents);
         self.evaluate()
@@ -193,11 +179,6 @@ impl TaskBudget {
     /// 若再次达上限，会再次挂起等拍板（循环可控，不会无限自动烧钱）。
     pub fn add_token_budget(&mut self, extra: u64) {
         self.limits.max_tokens = self.limits.max_tokens.saturating_add(extra);
-    }
-
-    /// 当前最大维度占用比
-    pub fn ratio(&self) -> f32 {
-        self.ratios().0
     }
 
     pub fn snapshot(&self) -> BudgetSnapshot {
@@ -212,11 +193,6 @@ impl TaskBudget {
             ratio,
             exhausted: if ratio >= 1.0 { Some(dim) } else { None },
         }
-    }
-
-    fn ratios(&self) -> (f32, ExhaustedDim) {
-        let wall_ms = self.started.elapsed().as_millis() as u64;
-        self.ratios_with_wall(wall_ms)
     }
 
     fn ratios_with_wall(&self, wall_ms: u64) -> (f32, ExhaustedDim) {
@@ -393,9 +369,9 @@ mod tests {
             BudgetVerdict::Exhausted(ExhaustedDim::Tokens)
         );
         // 拍板「继续」：上限 +10 万，已用保持不变
-        b.add_token_budget(DEFAULT_IDLE_BUDGET_CAP);
+        b.add_token_budget(100_000);
         assert_eq!(b.limits().max_tokens, 200_000);
-        assert_eq!(b.spent().total_tokens(), 100_000, "已用不得被重置");
+        assert_eq!(b.snapshot().spent.total_tokens(), 100_000, "已用不得被重置");
         // 还能再跑一段，再次触顶时再次挂起
         assert_eq!(
             b.charge(Usage {

@@ -255,6 +255,9 @@ const ROLE_SYNONYMS: Record<string, string> = {
   env: "dep_fetch",
   环境: "dep_fetch",
   bug: "healer_agent",
+  healer: "healer_agent",
+  heal: "healer_agent",
+  fixer: "healer_agent",
   修复: "healer_agent",
   值班: "watch_agent",
   记忆: "memory_agent",
@@ -1034,7 +1037,7 @@ export const useEmployeeStore = defineStore("employee", {
       if (!m.token) return false;
 
       const emp = this.resolve(m.token);
-      // 【工程角色标签优先】@Architect / @Coder / @QA 是技能与编排的角色标签，不是岗位接管：
+      // 【工程角色标签优先】@PM / @Architect / @Coder / @QA / @Healer 与圆桌共用角色命名空间，不是领域专家或岗位接管：
       // 保留整段原文（含标签）直交总控，否则标签被剥掉 → skillMount 挂不到专题资料、
       // managerAgent 也判不出 architect 角色（历史 Bug：@Architect + @harmonyos 丢 harmonyos.md）。
       const roleTag = ROLE_TAGS[m.token.trim().toLowerCase()];

@@ -1,7 +1,7 @@
-//! V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论。
+//! V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论。
 //!
 //! 为什么需要：`brain::review_code` 是「审查员 ↔ 主脑」一对一，`debate.rs` 只是 JSONL 落盘。
-//! 本模块把「一对一审阅」升级为「一次会议 = 顺序召集 4 角色」：
+//! 本模块把「一对一审阅」升级为「一次会议 = 顺序召集 5 角色」：
 //!   - 后发言者可见前序全部观点（自由讨论的合理近似）；
 //!   - 每角色独立可降级（一个角色失败不拖垮会议）；
 //!   - 发言逐条落盘 `debate.jsonl`（source = pm/architect/coder/qa/verdict），前端像看戏回放；
@@ -15,7 +15,7 @@ use crate::brain::{chat_with_usage, load_config};
 use crate::commands::debate::{debate_log_append, DebateRecord};
 use crate::kernel::budget::{BudgetLimits, BudgetVerdict, TaskBudget};
 
-/// 圆桌角色（编译失败：PM → Architect → Coder → QA；支付页首代：Architect → Coder → QA → Healer）。
+/// 圆桌角色（编译失败：PM → Architect → Coder → QA → Healer；支付页首代：Architect → Coder → QA → Healer）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundRole {
     Pm,
@@ -26,12 +26,13 @@ pub enum RoundRole {
 }
 
 impl RoundRole {
-    /// 编译失败会议的发言顺序。
-    pub const ORDER: [RoundRole; 4] = [
+    /// 编译失败会议的发言顺序：Healer 最后汇总可恢复方案与回滚点。
+    pub const ORDER: [RoundRole; 5] = [
         RoundRole::Pm,
         RoundRole::Architect,
         RoundRole::Coder,
         RoundRole::Qa,
+        RoundRole::Healer,
     ];
 
     /// 支付页首次生成会议的发言顺序（架构 → 编码 → 质检 → 自愈修复师）。
@@ -142,7 +143,7 @@ impl RoundRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundSpeech {
-    /// "pm"/"architect"/"coder"/"qa"
+    /// 工程角色 slug："pm"/"architect"/"coder"/"qa"/"healer"
     pub role: String,
     /// "PM 产品经理" 等
     pub title: String,
@@ -311,7 +312,7 @@ fn budget_exceeded_report(speeches: &[RoundSpeech], tokens_total: u64, reason: S
     }
 }
 
-/// 会议主流程：顺序召集 4 角色，观点落盘，聚合最终报告。永不抛错。
+/// 会议主流程：按 ORDER 顺序召集 5 角色，观点落盘，聚合最终报告。永不抛错。
 pub async fn convene_roundtable(code: &str, error: &str, requirement: &str) -> RoundtableReport {
     let cfg = load_config();
     if !cfg.enabled {
@@ -647,12 +648,12 @@ fn aggregate(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
 
     let verdict = verdict_of(speeches);
 
-    // 共识修改方案：Coder > Architect > PM 的第一个有实质内容观点。
+    // 共识修改方案：Healer 最后汇总修复/回滚，优先于 Coder > Architect > PM。
     // 裁决「通过」= 无需改写 → 不产出修改方案（主脑不重写，直接重试编译）。
     let agreed_fix = if verdict == "通过" {
         String::new()
     } else {
-        ["coder", "architect", "pm"]
+        ["healer", "coder", "architect", "pm"]
             .iter()
             .find_map(|id| {
                 by_role(id).and_then(|s| {
@@ -698,7 +699,27 @@ mod tests {
         assert_eq!(RoundRole::Qa.title(), "质检");
         assert_eq!(RoundRole::Healer.id(), "healer");
         assert_eq!(RoundRole::Healer.title(), "自愈修复师");
-        assert_eq!(RoundRole::ORDER.len(), 4);
+        let ids: Vec<&str> = RoundRole::ORDER.iter().map(|r| r.id()).collect();
+        assert_eq!(ids, vec!["pm", "architect", "coder", "qa", "healer"]);
+        for role in RoundRole::ORDER {
+            assert!(!role.system().is_empty(), "{:?} 缺编译失败提示词", role.id());
+        }
+    }
+
+    /// 编译失败聚合必须采用末位 Healer 的最小修复与回滚方案，不能发言后丢弃。
+    #[test]
+    fn compile_failure_aggregate_prefers_healer_fix() {
+        let speeches = vec![
+            speech("pm", "PM 产品经理", "影响核心需求", "需重写"),
+            speech("architect", "架构师", "结构根因", "需重写"),
+            speech("coder", "编码工程师", "【修改点 1】补分号", "需重写"),
+            speech("qa", "质检", "回归编译与运行", "需重写"),
+            speech("healer", "自愈修复师", "【修复】补分号\n【回滚】撤销本轮补丁", "需重写"),
+        ];
+        let r = aggregate(&speeches, 50);
+        assert_eq!(r.verdict, "需重写");
+        assert!(r.agreed_fix.contains("回滚"));
+        assert!(r.risks.contains("回归编译"));
     }
 
     /// 支付页首代顺序必须是 架构 → 编码 → 质检 → 自愈，且不含 PM。

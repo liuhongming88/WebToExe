@@ -4,7 +4,7 @@
 // 平台原来的 read_skill 只读入口、读不到子文件，注入进去等于只给了一张目录。
 //
 // 本模块的边界（刻意做窄）：
-//   `@Architect` / `@Coder` / `@QA`（含中文别名）→ 挂角色资料；
+//   `@PM` / `@Architect` / `@Coder` / `@QA` / `@Healer`（含中文别名）→ 挂角色资料；
 //   `@专题`（harmonyos / miniprogram / java / review …）→ 挂对应 reference；
 //   没有任何标签 → 返回空块，行为与接入前完全一致（零回归风险）。
 //
@@ -17,23 +17,32 @@ import { matchSkillRoute } from "./skillRoute";
 export const EXPERT_SKILL = "dev-expert-pro";
 export const EXPERT_SKILL_EXT = "ext__dev-expert-pro";
 
-export type EngineerRole = "architect" | "coder" | "qa";
+// 与 roundtable.rs 共用同一组工程角色 slug；领域专家 slug 是另一套独立命名空间。
+export type EngineerRole = "pm" | "architect" | "coder" | "qa" | "healer";
 
 /** 角色 → 优先资料（都在包里真实存在；读不到就跳过，不阻断任务） */
 export const ROLE_ASSETS: Record<EngineerRole, string[]> = {
+  pm: [],
   architect: ["references/karpathy-coding-guidelines.md", "references/architecture-decision.md"],
   coder: ["references/code-generation.md", "references/execution-safety.md"],
   qa: ["references/code-review.md", "references/test-generation.md"],
+  healer: ["references/bug-diagnosis.md", "references/root-cause-debugging.md"],
 };
 
 export const ROLE_LABELS: Record<EngineerRole, string> = {
+  pm: "产品经理",
   architect: "架构师",
   coder: "码农",
   qa: "质检员",
+  healer: "自愈修复师",
 };
 
-/** @标签 → 角色（大小写不敏感，中英文都认） */
+/** @标签 → 工程角色（大小写不敏感；product/fixer 是旧入口的兼容别名） */
 export const ROLE_TAGS: Record<string, EngineerRole> = {
+  pm: "pm",
+  product: "pm",
+  "产品": "pm",
+  "产品经理": "pm",
   architect: "architect",
   "架构师": "architect",
   "架构": "architect",
@@ -43,6 +52,11 @@ export const ROLE_TAGS: Record<string, EngineerRole> = {
   qa: "qa",
   "质检": "qa",
   "质检员": "qa",
+  healer: "healer",
+  heal: "healer",
+  fixer: "healer",
+  "自愈": "healer",
+  "修复师": "healer",
 };
 
 /** @专题 → 包内资料路径（只登记包里确认存在的文件，未知专题一律不认） */

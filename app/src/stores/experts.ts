@@ -1,6 +1,6 @@
 // 领域专家池（后端 experts.rs 下发）：专家团队页展示 + 对话框 @ 召唤候选。
 // 与 employee（岗位人设 / 组织架构）是两个维度：这里是「领域专家视角」（法务/金融/安全/网文…），
-// 召唤后由主脑 summor_expert / summon_expert_team / summon_experts 注入人格视角。
+// 召唤后由主脑 summon_expert / summon_expert_team / summon_experts 注入人格视角。
 import { defineStore } from "pinia";
 import { api } from "../api/invoke";
 import type { ExpertMeta, ExpertTeam } from "../api/types";

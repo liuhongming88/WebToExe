@@ -8,14 +8,11 @@
 //! 本模块负责：
 //!   1. 从大模型返回文本中提取 JSON 动作（容忍 ```json 代码块 / 前后夹带文字）；
 //!   2. 分派执行：write_file 落盘、apply_patch 走 commands::patch（容忍空格/缩进差异）、finish 结束；
-//!   3. 每次 write_file / apply_patch 后自动触发编译（g++），失败则清洗 stderr 作为下一轮大模型输入；
-//!   4. 轮次上限 max_turns，超过直接熔断报错，防止无限死循环。
+//!   3. 提供 `gpp_build` 真实编译与 stderr 清洗，供生产主循环回传修复依据；
+//!   4. 提供轮次默认值与 Guardian 等护栏原语。
 //!
-//! 编译与主脑调用均以闭包注入（`compiler` / `model`）：
-//!   - 生产环境：`gpp_build` 真实调用 g++ 产出 exe；主脑由 `brain::brain_protocol_build` 异步驱动；
-//!   - 测试环境：注入 Mock 编译器与 Mock 主脑，保证 cargo test 不依赖真实工具链。
-//!
-//! 该模块为纯核心逻辑（不持有 tauri AppHandle），可在无 GUI 环境下单元测试。
+//! 生产主循环只有 `brain::brain_protocol_build`，由 `kernel::Driver` 统一判停、记账与反思；
+//! 本模块不再维护第二套同步循环。核心逻辑不持有 tauri AppHandle，可在无 GUI 环境下单元测试。
 
 use crate::error::AppError;
 use crate::security;
@@ -39,9 +36,7 @@ use tokio::sync::oneshot;
 /// `Guardian`（连续 2 次同一编译错误即熔断）与 `ReadGuard`（同目标连读 3 次熔断），
 /// 放宽轮次不会削弱它们——反复撞同一堵墙早在第 3 轮就被拦下。
 ///
-/// 生产链路（`brain::brain_protocol_build`）也以 8 轮为上限；完整循环 `run_loop` 同样以此作为建议上限。
-/// `#[allow(dead_code)]`：生产走异步主循环，此常量供完整循环接入与单测使用。
-#[allow(dead_code)]
+/// 生产链路 `brain::brain_protocol_build` 的默认轮次上限；L6 开启时由统一预算配置覆盖。
 pub const DEFAULT_MAX_TURNS: usize = 8;
 /// 单轮编译 stderr 清洗后回传主脑的错误行上限（g++ note/caret 很啰嗦，只保留 error: 行）。
 const MAX_FEEDBACK_LINES: usize = 30;
@@ -107,7 +102,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 26. 【专家团召唤铁律】当任务需要「多个领域视角协作评审」（技术方案评审、内容选题策划、网文审稿等）时，用 summon_expert_team 召唤内置专家团（team 用英文 id：technical 技术评审 / content 内容策划 / webnovel 网文审稿）。平台会把团内所有成员的专家视角 + 共同目标 + 交付要求一次性注入，你据此扮演「主理人」综合各方视角、统一汇总成一份结论；成员视角是「辅助判断」，最终由你整合拍板。拿不准 team id 时，召唤后平台会回灌可用团队名册供你修正。
 27. 【极简模式铁律】用户说「少废话 / 极简 / 说人话 / 别啰嗦」时，用 set_minimal_mode（enabled=true）切到极简输出；用户说「详细点 / 展开说 / 恢复正常」时切回（enabled=false）。极简模式下：删开场客套与收尾，最多两句话，先行动后解释，只保留代码、术语、路径等必要信息。
 28. 【自由组队铁律】用户要「让 A/B/C 几个专家一起看」「组个不是内置团的组合」时，用 summon_experts 一次召唤多个专家（experts 用英文 slug 数组，2-8 个；goal 一句话说明共同目标）。平台会把每个专家的视角 + 共同目标一次性注入，你扮演主理人综合各方视角、统一汇总。单个专家用 summon_expert，内置团用 summon_expert_team。
-29. 【@专家点名铁律】用户输入里出现 @slug（如 @legal / @finance / @webnovel / @shortdrama 等专家英文 slug）时，视为点名召唤该领域专家：用 summon_expert 对应 slug 响应，注入该专家视角后继续完成任务。@slug 是「用户主动点名」，优先级高于你自己判断要不要召唤；如果 @ 的 slug 不存在，用召唤后平台回灌的名册修正或直接自己完成。"##;
+29. 【@命名空间铁律】@PM/@Architect/@Coder/@QA/@Healer（含 @product/@fixer 兼容别名）属于工程角色编排，不是领域专家，禁止对它们调用 summon_expert；其余 @slug（如 @legal / @finance / @webnovel / @shortdrama）才是用户主动点名领域专家，用 summon_expert 对应 slug 响应并继续完成任务。未知领域 slug 用召唤后平台回灌的名册修正或直接自己完成。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -530,32 +525,6 @@ pub fn resolve_ask(id: &str, choice: &str) -> bool {
         },
         Err(_) => false,
     }
-}
-
-/// 已执行动作的记录（供上层展示）。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutedAction {
-    /// "write_file" | "apply_patch"
-    pub kind: String,
-    pub path: String,
-}
-
-/// 调度循环的整体结果。
-///
-/// `#[allow(dead_code)]`：`run_loop` 是完整循环的返回类型，供前端驱动接入时使用；
-/// 当前 IPC 单步入口 `orchestrator_step` 返回更轻量的 `StepOutcome`。
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoopOutcome {
-    /// true = 正常结束（finish 或编译通过）；false = 熔断（见 MaxTurnsExceeded）
-    pub finished: bool,
-    /// 实际消耗的轮次（每处理一个动作算一轮）
-    pub turns_used: usize,
-    /// 结束消息（finish.message 或「编译通过」）
-    pub message: String,
-    pub actions: Vec<ExecutedAction>,
 }
 
 /// 一次编译的结果。
@@ -1927,293 +1896,12 @@ fn replace_or_push(args: &mut Vec<String>, prefix: &str, value: String) {
 }
 
 // ---------------------------------------------------------------------------
-// 主调度循环
-// ---------------------------------------------------------------------------
-
-/// 主脑调度循环。
-///
-/// `#[allow(dead_code)]`：生产链路走 `brain::brain_protocol_build`（异步流式、事件推送）；
-/// 本函数是完整的同步自驱动循环（内置轮次计数与熔断），保留供需要整循环语义的接入方与单测使用。
-///
-/// - `first_text`：前端传来的第一轮大模型 API 返回文本；
-/// - `compiler`：编译钩子（生产用 `gpp_build`，测试用 Mock）；
-/// - `model`：下一轮主脑调用（入参为清洗后的 stderr，返回新的 JSON 文本）；
-/// - `max_turns`：轮次上限，超过熔断报 `MaxTurnsExceeded`。
-///
-/// 每执行完 write_file / apply_patch 自动触发一次编译：
-///   - 编译通过 → 立即返回成功；
-///   - 编译失败 → 清洗 stderr，作为下一轮主脑输入继续循环。
-/// finish 动作直接返回成功。
-#[allow(dead_code)]
-pub fn run_loop(
-    root: &Path,
-    first_text: &str,
-    max_turns: usize,
-    compiler: &dyn Fn(&Path) -> CompileOutcome,
-    model: &mut dyn FnMut(&str) -> Result<String, String>,
-) -> Result<LoopOutcome, OrchestratorError> {
-    let mut text = first_text.to_string();
-    let mut actions: Vec<ExecutedAction> = Vec::new();
-    let mut turns = 0usize;
-    // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复撞同一堵墙
-    let mut guardian = Guardian::new(2);
-    // 感知动作连读护栏：连续读同一目标超上限即熔断（防止只看不改的死循环）
-    let mut read_guard = ReadGuard::new(3);
-
-    while turns < max_turns {
-        let action = parse_action(&text)?;
-
-        // 动作名记录（finish 前先记 path 无意义，统一在匹配内推进）
-        match &action {
-            BrainAction::WriteFile { path, .. } | BrainAction::ApplyPatch { path, .. } => {
-                actions.push(ExecutedAction {
-                    kind: action_kind(&action).to_string(),
-                    path: path.clone(),
-                });
-            }
-            BrainAction::EditFiles { edits } => {
-                for e in edits {
-                    let p = match e {
-                        crate::commands::patch::EditOp::Update { path, .. }
-                        | crate::commands::patch::EditOp::Add { path, .. }
-                        | crate::commands::patch::EditOp::Delete { path }
-                        | crate::commands::patch::EditOp::Move { path, .. } => path.clone(),
-                    };
-                    actions.push(ExecutedAction {
-                        kind: action_kind(&action).to_string(),
-                        path: p,
-                    });
-                }
-            }
-            BrainAction::Finish { .. } => {}
-            BrainAction::Compile {} => {}
-            // V6.3：同步 legacy 循环不处理 load_tool / auto_install_exe（应由异步主循环拦截），
-            // 这里仅保证穷举——落到 execute_action 会返回 UnknownAction。
-            BrainAction::LoadTool { .. } => {}
-            BrainAction::AutoInstallExe { .. } => {}
-            BrainAction::ScavengeSkill { .. } => {}
-            // V8.2 核心 MCP：接入 / 运行由异步主循环拦截，legacy 同步循环不处理。
-            BrainAction::InstallMcp { .. } => {}
-            BrainAction::McpRun { .. } => {}
-            // V9.0 MCP Hub 统一路由同样由异步主循环拦截（需要 AppHandle 才能拉起插件进程）。
-            BrainAction::McpTool { .. } => {}
-            // 感知动作：走下方 observe 分支（只读、不触发编译、结果回灌主脑）
-            BrainAction::ListDir { .. }
-            | BrainAction::ReadFile { .. }
-            | BrainAction::SearchCode { .. }
-            | BrainAction::RunTest { .. } => {}
-            // ask_user 需挂起等前端回传，同步 legacy 循环无此上下文：落到 execute_action 报 UnknownAction。
-            BrainAction::AskUser { .. } => {}
-            // update_plan 由异步主循环拦截（归一化 + plan_todo 事件 + 回灌 todo），legacy 同步循环不处理。
-            BrainAction::UpdatePlan { .. } => {}
-            // summon_expert 同样由异步主循环拦截（注入专家视角），legacy 同步循环不处理。
-            BrainAction::SummonExpert { .. } => {}
-            // summon_expert_team 同样由异步主循环拦截（注入全团视角），legacy 同步循环不处理。
-            BrainAction::SummonExpertTeam { .. } => {}
-            // set_minimal_mode 同样由异步主循环拦截（切换极简输出），legacy 同步循环不处理。
-            BrainAction::SetMinimalMode { .. } => {}
-            // summon_experts 同样由异步主循环拦截（注入多专家视角），legacy 同步循环不处理。
-            BrainAction::SummonExperts { .. } => {}
-        }
-
-        // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
-        if is_observe_action(&action) {
-            let observe = observe_action(root, &action)?.unwrap_or_default();
-            let read_key = observe_key(&action);
-            if read_guard.record(&read_key) {
-                return Err(OrchestratorError::ReadGuardTripped(format!(
-                    "主脑连续读取同一目标超过 {} 次，已熔断（可能只看不改）。目标：{read_key}",
-                    read_guard.limit()
-                )));
-            }
-            turns += 1;
-            text = model(&observe).map_err(|e| OrchestratorError::ModelCall(e))?;
-            continue;
-        }
-
-        if let Some(message) = execute_action(root, &action)? {
-            // finish：任务完成
-            return Ok(LoopOutcome {
-                finished: true,
-                turns_used: turns + 1,
-                message,
-                actions,
-            });
-        }
-
-        // write_file / apply_patch 之后：自动触发一次编译
-        let outcome = compiler(root);
-        if outcome.ok {
-            return Ok(LoopOutcome {
-                finished: true,
-                turns_used: turns + 1,
-                message: "编译通过".into(),
-                actions,
-            });
-        }
-
-        // 编译失败：清洗 stderr → 下一轮主脑输入；Guardian 监控连续同一报错熔断
-        let feedback = clean_stderr(&outcome.stderr);
-        if guardian.record_failure(guardian_compile_key(&outcome.stderr)) {
-            return Err(OrchestratorError::GuardianTripped(format!(
-                "主脑连续 {} 次输出同一编译错误，已熔断（可能反复修不好，请换策略）。最近反馈：{}",
-                guardian.threshold(),
-                feedback.chars().take(160).collect::<String>()
-            )));
-        }
-        text = model(&feedback).map_err(|e| OrchestratorError::ModelCall(e))?;
-        turns += 1;
-    }
-
-    Err(OrchestratorError::MaxTurnsExceeded { turns: max_turns })
-}
-
-// ---------------------------------------------------------------------------
-// 主脑协议构建循环（真实 g++，产出 exe + 逐动作日志）
-// ---------------------------------------------------------------------------
-
-/// 主脑协议构建的结果。
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrainBuildResult {
-    /// 是否最终编译通过
-    pub compile_ok: bool,
-    /// 编译通过时 exe 的绝对路径
-    pub exe_path: Option<PathBuf>,
-    /// 逐动作日志：`[主脑动作] 写入 src/main.cpp -> [编译] 成功（...exe）`
-    pub log: Vec<String>,
-    pub actions: Vec<ExecutedAction>,
-    /// 结束消息（finish.message 或「编译通过」）
-    pub message: String,
-}
-
-/// 主脑协议自驱动循环（同步版）：用真实 `gpp_build` 编译，`model` 提供下一轮主脑文本。
-///
-/// 与 `run_loop` 的差异：
-///   1. 编译用 `gpp_build`（产出 exe），而非 `gpp_compile`（仅语法门禁）；
-///   2. 每次「动作 + 编译结果」合成一行日志（`[主脑动作] ... -> [编译] 成功/失败`），
-///      供上层（brain.rs / IPC 命令）推送到前端开发者终端；
-///   3. 返回值携带 `exe_path` 与完整动作记录，供「主脑架构成功」验收。
-///
-/// `model`：入参为清洗后的 stderr（`clean_stderr`），返回下一轮主脑 JSON 文本。
-/// 生产异步侧（brain.rs `chat_stream`）用闭包桥接；测试侧注入 Mock。
-#[allow(dead_code)]
-pub fn brain_build(
-    root: &Path,
-    first_text: &str,
-    max_turns: usize,
-    model: &mut dyn FnMut(&str) -> Result<String, String>,
-) -> Result<BrainBuildResult, OrchestratorError> {
-    let mut text = first_text.to_string();
-    let mut actions: Vec<ExecutedAction> = Vec::new();
-    let mut log: Vec<String> = Vec::new();
-    let mut turns = 0usize;
-    // 感知动作连读护栏（防只看不改的死循环）
-    let mut read_guard = ReadGuard::new(3);
-
-    while turns < max_turns {
-        let action = parse_action(&text)?;
-        let kind = action_kind(&action);
-        let path = match &action {
-            BrainAction::WriteFile { path, .. } | BrainAction::ApplyPatch { path, .. } => {
-                path.clone()
-            }
-            BrainAction::EditFiles { edits } => format!("多文件({}个)", edits.len()),
-            BrainAction::Finish { .. } => String::new(),
-            BrainAction::Compile {} => String::new(),
-            BrainAction::LoadTool { tool_id } => tool_id.clone(),
-            BrainAction::AutoInstallExe { keyword } => keyword.clone(),
-            BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
-            // V8.2 核心 MCP：记录字段放 preset id
-            BrainAction::InstallMcp { preset } => preset.clone(),
-            BrainAction::McpRun { preset, .. } => preset.clone(),
-            // V9.0 MCP Hub：记录字段放工具名
-            BrainAction::McpTool { tool, .. } => tool.clone(),
-            // 感知动作（只读）：path 用作记录字段（目标路径/命令），结果回灌主脑
-            BrainAction::ListDir { path } => path.clone(),
-            BrainAction::ReadFile { path } => path.clone(),
-            BrainAction::SearchCode { path, .. } => path.clone(),
-            BrainAction::RunTest { cmd } => cmd.clone(),
-            // ask_user：记录字段放 question 摘要（path 字段仅作展示用）
-            BrainAction::AskUser { question, .. } => question.clone(),
-            BrainAction::UpdatePlan { steps } => format!("任务清单({}步)", steps.len()),
-            BrainAction::SummonExpert { expert } => expert.clone(),
-            BrainAction::SummonExpertTeam { team } => format!("专家团({})", team),
-            BrainAction::SetMinimalMode { enabled } => format!("极简模式({})", if *enabled { "开" } else { "关" }),
-            BrainAction::SummonExperts { experts, .. } => format!("自由组队({}人)", experts.len()),
-        };
-        actions.push(ExecutedAction {
-            kind: kind.to_string(),
-            path: path.clone(),
-        });
-
-        // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
-        if is_observe_action(&action) {
-            let observe = observe_action(root, &action)?.unwrap_or_default();
-            let read_key = observe_key(&action);
-            if read_guard.record(&read_key) {
-                return Err(OrchestratorError::ReadGuardTripped(format!(
-                    "主脑连续读取同一目标超过 {} 次，已熔断（可能只看不改）。目标：{read_key}",
-                    read_guard.limit()
-                )));
-            }
-            log.push(format!("[主脑动作] {kind} {path} -> [感知] 已回灌主脑"));
-            turns += 1;
-            text = model(&observe).map_err(|e| OrchestratorError::ModelCall(e))?;
-            continue;
-        }
-
-        if let Some(message) = execute_action(root, &action)? {
-            // finish：无编译步骤，直接结束
-            log.push(format!("[主脑动作] {kind} -> [结束] {message}"));
-            return Ok(BrainBuildResult {
-                compile_ok: true,
-                exe_path: None,
-                log,
-                actions,
-                message,
-            });
-        }
-
-        // write_file / apply_patch 之后：真实全量编译（产出 exe）
-        let outcome = gpp_build(root);
-        if outcome.ok {
-            let exe_desc = outcome
-                .exe_path
-                .as_ref()
-                .map(|p| format!("（{}）", p.display()))
-                .unwrap_or_default();
-            log.push(format!(
-                "[主脑动作] {kind} {path} -> [编译] 成功{exe_desc}"
-            ));
-            return Ok(BrainBuildResult {
-                compile_ok: true,
-                exe_path: outcome.exe_path,
-                log,
-                actions,
-                message: "编译通过".into(),
-            });
-        }
-
-        // 编译失败：清洗 stderr → 下一轮主脑输入；记录失败日志
-        let feedback = clean_stderr(&outcome.stderr);
-        log.push(format!("[主脑动作] {kind} {path} -> [编译] 失败"));
-        text = model(&feedback).map_err(|e| OrchestratorError::ModelCall(e))?;
-        turns += 1;
-    }
-
-    Err(OrchestratorError::MaxTurnsExceeded { turns: max_turns })
-}
-
-// ---------------------------------------------------------------------------
 // 单元测试（Mock 数据，不依赖真实 g++ / 网络）
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// 真实 g++ 用例的全局互斥锁（默认并行 `cargo test` 下会和别的真工具链用例互踩：
     /// `commands::abort` 的强杀用例按白名单会把这里的 g++ 打死）。
@@ -2725,16 +2413,6 @@ mod tests {
         );
     }
 
-    /// Mock 编译：固定返回 ok。
-    fn ok_compiler() -> impl Fn(&Path) -> CompileOutcome {
-        |_| CompileOutcome::new(true, "")
-    }
-
-    /// Mock 编译：固定返回失败 + 指定 stderr。
-    fn fail_compiler(stderr: &'static str) -> impl Fn(&Path) -> CompileOutcome {
-        move |_| CompileOutcome::new(false, stderr)
-    }
-
     #[test]
     fn parse_write_file_action() {
         let text = r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main(){}"}"#;
@@ -2890,97 +2568,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ---- 完整循环：write_file + 编译通过 ----
-    #[test]
-    fn run_loop_write_then_compile_ok() {
-        let dir = tmp_dir("loop-ok");
-        let text = r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main(){return 0;}"}"#;
-        let compiler = ok_compiler();
-        let mut model = |_fb: &str| -> Result<String, String> { unreachable!("编译通过不应再调主脑") };
-        let outcome = run_loop(&dir, text, DEFAULT_MAX_TURNS, &compiler, &mut model).unwrap();
-        assert!(outcome.finished);
-        assert_eq!(outcome.turns_used, 1);
-        assert_eq!(outcome.actions.len(), 1);
-        assert_eq!(outcome.actions[0].kind, "write_file");
-        assert!(dir.join("src/main.cpp").exists());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- 完整循环：write_file 编译失败 → 主脑补丁 → 编译通过 ----
-    #[test]
-    fn run_loop_fail_then_patch_then_ok() {
-        let dir = tmp_dir("loop-heal");
-        let first = r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main( {\n"}"#;
-        let patch = r#"{"action": "apply_patch", "path": "src/main.cpp", "search": "int main( {", "replace": "int main() {"}"#;
-
-        // 第一轮编译失败，第二轮编译通过（AtomicUsize 使闭包保持 Fn）
-        let calls = AtomicUsize::new(0);
-        let compiler = |_r: &Path| {
-            let n = calls.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                CompileOutcome::new(false, "main.cpp:1:6: error: expected ‘;’ before ‘}’ token\n")
-            } else {
-                CompileOutcome::new(true, "")
-            }
-        };
-        let mut model = move |fb: &str| -> Result<String, String> {
-            assert!(fb.contains("error:"), "清洗后的 stderr 应含 error: 行：{fb}");
-            Ok(patch.to_string())
-        };
-        let outcome = run_loop(&dir, first, DEFAULT_MAX_TURNS, &compiler, &mut model).unwrap();
-        assert!(outcome.finished);
-        assert_eq!(outcome.turns_used, 2);
-        assert_eq!(outcome.actions.len(), 2);
-        assert_eq!(outcome.actions[1].kind, "apply_patch");
-        let after = std::fs::read_to_string(dir.join("src/main.cpp")).unwrap();
-        assert!(after.contains("int main() {"));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- 熔断：max_turns 内一直失败（每轮不同错误，Guardian 不触发）→ MaxTurnsExceeded ----
-    #[test]
-    fn run_loop_max_turns_circuit_breaker() {
-        let dir = tmp_dir("loop-fuse");
-        let text = r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main( {"}"#;
-        // 每轮返回不同的编译错误：Guardian 判定"非同一报错"不熔断，必须走到 max_turns 熔断
-        let calls = AtomicUsize::new(0);
-        let compiler = move |_r: &Path| {
-            let n = calls.fetch_add(1, Ordering::SeqCst);
-            CompileOutcome::new(false, format!("main.cpp:{}:6: error: e{n}", n + 1))
-        };
-        // 主脑每轮都返回 write_file（总能执行成功），编译却持续失败 → 循环必须走到 max_turns 熔断
-        let mut model = |_fb: &str| -> Result<String, String> {
-            Ok(r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main() {"}"#.to_string())
-        };
-        let err = run_loop(&dir, text, 3, &compiler, &mut model).unwrap_err();
-        match err {
-            OrchestratorError::MaxTurnsExceeded { turns } => assert_eq!(turns, 3),
-            other => panic!("应为熔断错误，实际 {other:?}"),
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- Guardian 熔断：连续同一编译报错 2 次直接熔断（不等 max_turns）----
-    #[test]
-    fn run_loop_guardian_trips_on_same_error() {
-        let dir = tmp_dir("loop-guardian");
-        let text = r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main( {"}"#;
-        // 每次编译失败返回**完全相同的** stderr → Guardian 识别为连续同一报错
-        let compiler = fail_compiler("main.cpp:1:6: error: expected ‘;’ before ‘}’ token");
-        let mut model = |_fb: &str| -> Result<String, String> {
-            Ok(r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main() {"}"#.to_string())
-        };
-        // 第 2 轮同一编译错误即熔断，远早于 DEFAULT_MAX_TURNS(8)
-        let err = run_loop(&dir, text, DEFAULT_MAX_TURNS, &compiler, &mut model).unwrap_err();
-        match err {
-            OrchestratorError::GuardianTripped(msg) => {
-                assert!(msg.contains("连续 2 次"), "应提示连续同一报错熔断：{msg}");
-            }
-            other => panic!("应为 Guardian 熔断，实际 {other:?}"),
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
     // ---- Guardian 单元：不同错误不熔断 / record_success 清零 ----
     #[test]
     fn guardian_distinguishes_errors_and_resets() {
@@ -3033,20 +2620,6 @@ mod tests {
         assert!(errors[2].message.contains("missing include"));
     }
 
-    // ---- finish 动作直接结束 ----
-    #[test]
-    fn run_loop_finish_immediately() {
-        let dir = tmp_dir("loop-finish");
-        let text = r#"{"action": "finish", "message": "任务已完成"}"#;
-        let compiler = ok_compiler();
-        let mut model = |_fb: &str| -> Result<String, String> { unreachable!("finish 不应再调主脑") };
-        let outcome = run_loop(&dir, text, DEFAULT_MAX_TURNS, &compiler, &mut model).unwrap();
-        assert!(outcome.finished);
-        assert_eq!(outcome.message, "任务已完成");
-        assert_eq!(outcome.actions.len(), 0);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
     // ---- clean_stderr：只留 error: 行，去掉 note ----
     #[test]
     fn clean_stderr_keeps_errors_drops_notes() {
@@ -3055,27 +2628,6 @@ mod tests {
         assert!(cleaned.contains("error: expected ‘;’"));
         assert!(cleaned.contains("error: undeclared"));
         assert!(!cleaned.contains("note:"));
-    }
-
-    // ---- 循环内轮次计数递增 ----
-    #[test]
-    fn run_loop_turn_counter_increments() {
-        let dir = tmp_dir("loop-count");
-        let first = r#"{"action": "write_file", "path": "src/main.cpp", "content": "x"}"#;
-        let patch = r#"{"action": "apply_patch", "path": "src/main.cpp", "search": "x", "replace": "y"}"#;
-        let counter = AtomicUsize::new(0);
-        let compiler = |_r: &Path| {
-            let n = counter.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                CompileOutcome::new(false, "error: e1")
-            } else {
-                CompileOutcome::new(true, "")
-            }
-        };
-        let mut model = |_fb: &str| -> Result<String, String> { Ok(patch.to_string()) };
-        let outcome = run_loop(&dir, first, DEFAULT_MAX_TURNS, &compiler, &mut model).unwrap();
-        assert_eq!(outcome.turns_used, 2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     // ---- 真实案例：解析用户提供的标准 write_file JSON ----
@@ -3134,48 +2686,6 @@ mod tests {
         // 单引号
         let toks3 = split_quoted(r#"node 'a b.js'"#);
         assert_eq!(toks3, vec!["node", "a b.js"]);
-    }
-
-    // ---- 真实案例集成：写入 src/main.cpp → 真实 g++ 编译 → 产出 exe ----
-    // 这是「主脑架构彻底成功」的验收点：只要本机有 g++，就必须跑通。
-    // 工具链缺失时跳过（CI / 无 MinGW 环境不阻塞 cargo test）。
-    #[test]
-    fn brain_build_real_case_compiles_exe() {
-        let _guard = real_gpp_guard();
-        let Some(_gpp) = find_gpp() else {
-            eprintln!("[skip] 本机无 g++，跳过真实编译集成测试");
-            return;
-        };
-        let dir = tmp_dir("realcase");
-        let text = r##"{"action": "write_file", "path": "src/main.cpp", "content": "#include <iostream>\nint main() { std::cout << \"主脑协议成功\" << std::endl; return 0; }\n"}"##;
-        let mut model = |fb: &str| -> Result<String, String> {
-            // 把真实反馈带进 panic：并行跑时能看到到底是 g++ 报了什么，
-            // 而不是只有一句「编译通过不应再调主脑」。
-            panic!("编译通过不应再调主脑；主脑收到的反馈：{fb}")
-        };
-        let result = brain_build(&dir, text, DEFAULT_MAX_TURNS, &mut model)
-            .expect("真实案例应构建成功");
-        assert!(result.compile_ok);
-        // 源码已写入
-        let written = std::fs::read_to_string(dir.join("src/main.cpp")).unwrap();
-        assert!(written.contains("#include <iostream>"));
-        assert!(written.contains("主脑协议成功"));
-        // exe 已产出
-        let exe = result
-            .exe_path
-            .clone()
-            .expect("编译通过应产出 exe");
-        assert!(exe.is_file(), "exe 应存在：{}", exe.display());
-        // 日志含 [编译] 成功
-        assert!(
-            result.log.iter().any(|l| l.contains("[编译] 成功")),
-            "日志应含 [编译] 成功：{:?}",
-            result.log
-        );
-        // 产物命名符合 product_name 约定
-        let name = crate::builder::product_name(&dir);
-        assert_eq!(exe.file_name().unwrap().to_string_lossy(), format!("{name}.exe"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     // ---- 真实 e2e：task_root（.wte-tasks/<uuid>，无 meta.json）+ 项目根有中文 title ----

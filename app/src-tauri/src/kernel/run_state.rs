@@ -10,10 +10,10 @@
 //!      快照坏了就回退到最近一个能通过 digest 校验的锚点，并标记 `degraded`。
 //!   3. **不新增第二本账**：这里的 `BudgetMirror` 只是内核 `TaskBudget` 的**只读镜像**，
 //!      用于断点恢复后把「已花多少」带到主界面；权威账本仍是 `kernel::budget` / `quota_core`。
+//!   4. **快照只有一个生产者**：前端 `stores/runState` 负责创建与变更 RunState，总控和工具循环
+//!      都经它提交完整 camelCase 快照；本模块及 `brain` 不另建任务状态，只负责校验、原子落盘与恢复。
 //!
 //! 本模块不依赖 Tauri，纯文件 + 逻辑，可直接单测。
-
-#![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -69,6 +69,7 @@ impl Default for Confidence {
 
 impl Confidence {
     /// 推理 / 模型自述：最高 85。
+    #[cfg(test)]
     pub fn inferred(value: u8, basis: impl Into<String>) -> Self {
         let mut c = Self {
             value: value.min(DEFAULT_CONFIDENCE_CEILING),
@@ -81,6 +82,7 @@ impl Confidence {
     }
 
     /// 客观证据（编译 / 测试 / 探针）：允许到 100。
+    #[cfg(test)]
     pub fn objective(value: u8, basis: impl Into<String>) -> Self {
         let mut c = Self {
             value: value.min(OBJECTIVE_CONFIDENCE_CEILING),
@@ -93,6 +95,7 @@ impl Confidence {
     }
 
     /// 重新赋值时按 ceiling 硬封顶（任何调用方都不能绕过）。
+    #[cfg(test)]
     pub fn with_value(mut self, value: u8) -> Self {
         self.value = value.min(self.ceiling);
         self.unknown = self.value == 0;
@@ -120,6 +123,7 @@ pub struct TaskStep {
 }
 
 impl TaskStep {
+    #[cfg(test)]
     pub fn new(
         seq: u64,
         agent_role: impl Into<String>,
@@ -170,6 +174,7 @@ pub struct GoalSpec {
 }
 
 /// 目标差异：用于日志与断点恢复时告诉用户「这次改了什么」。
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalDiff {
@@ -267,12 +272,8 @@ impl Default for RunState {
 }
 
 impl RunState {
-    /// 新建任务状态（时间戳取当前时间）。
-    pub fn new(task_id: Uuid, raw_goal: impl Into<String>) -> Self {
-        Self::new_at(task_id, raw_goal, now_ms())
-    }
-
     /// 新建任务状态（时间戳显式传入，测试可复现）。
+    #[cfg(test)]
     pub fn new_at(task_id: Uuid, raw_goal: impl Into<String>, timestamp: u64) -> Self {
         let raw = raw_goal.into();
         let spec = derive_goal(&raw);
@@ -365,6 +366,7 @@ impl RunState {
     }
 
     /// 追加一步（自动分配 seq），并回写 budget.step_count。
+    #[cfg(test)]
     pub fn push_step(
         &mut self,
         role: impl Into<String>,
@@ -381,6 +383,7 @@ impl RunState {
     }
 
     /// 目标变更：旧步骤全部标记失效（不删除），追加新版本并返回 diff。
+    #[cfg(test)]
     pub fn revise_goal(&mut self, raw: &str, change_note: &str, timestamp: u64) -> GoalDiff {
         let spec = derive_goal(raw);
         let prev = self.current_goal().cloned();
@@ -413,18 +416,11 @@ impl RunState {
     }
 
     /// SHA-256 digest（小写 hex），跨进程可复现。
+    #[cfg(test)]
     pub fn digest(&self) -> String {
         sha256_hex(self.canonical_json().as_bytes())
     }
 
-    /// 当前所有可量化验收 + 歧义数，便于 UI 展示「目标有多明确」。
-    pub fn goal_clarity(&self) -> (usize, usize) {
-        let g = self.current_goal();
-        (
-            g.map(|x| x.quant_acceptance.len()).unwrap_or(0),
-            g.map(|x| x.ambiguity_marks.len()).unwrap_or(0),
-        )
-    }
 }
 
 /// 从原始需求派生：子目标 / 量化验收 / 歧义标记。
@@ -488,6 +484,7 @@ pub fn derive_goal(raw: &str) -> GoalSpec {
 }
 
 /// 对比两版目标。集合类字段排序后输出，保证同一输入 diff 稳定。
+#[cfg(test)]
 pub fn diff_goals(prev: Option<&GoalVersion>, next: &GoalVersion) -> GoalDiff {
     let empty: Vec<String> = Vec::new();
     let prev_sub = prev.map(|g| &g.parsed_subgoals).unwrap_or(&empty);
@@ -549,6 +546,7 @@ pub fn diff_goals(prev: Option<&GoalVersion>, next: &GoalVersion) -> GoalDiff {
     }
 }
 
+#[cfg(test)]
 fn set_diff(prev: &[String], next: &[String]) -> (Vec<String>, Vec<String>) {
     let prev_set: BTreeSet<&String> = prev.iter().collect();
     let next_set: BTreeSet<&String> = next.iter().collect();
@@ -592,17 +590,6 @@ pub struct CheckpointIndex {
     pub latest_seq: u64,
     pub entries: Vec<CheckpointEntry>,
     pub updated_at: u64,
-}
-
-impl CheckpointIndex {
-    pub fn empty(task_id: Uuid) -> Self {
-        Self {
-            task_id,
-            latest_seq: 0,
-            entries: Vec::new(),
-            updated_at: 0,
-        }
-    }
 }
 
 /// 保存结果（IPC 返回给前端）。
@@ -662,10 +649,6 @@ impl CheckpointManager {
     /// 默认目录：`%APPDATA%/WebToExeLhm/checkpoints`。
     pub fn default_manager() -> Option<Self> {
         super::config::app_dir().map(|d| Self::new(d.join("checkpoints")))
-    }
-
-    pub fn base_dir(&self) -> &Path {
-        &self.base_dir
     }
 
     fn task_dir(&self, task_id: Uuid) -> PathBuf {
@@ -1271,6 +1254,21 @@ mod tests {
         let back = serde_json::to_value(&state).unwrap();
         assert!(back.get("schemaVersion").is_some());
         assert!(back.get("domainTag").is_some());
+
+        // 同一份前端快照必须能跨 manager（等价跨进程）保存并恢复；Rust 不改产目标或步骤。
+        let dir = temp_dir("frontend-contract");
+        let mgr = CheckpointManager::new(&dir);
+        let saved = mgr.save(&mut state).expect("前端快照必须可保存");
+        assert_eq!(saved.seq, 1);
+        let loaded = CheckpointManager::new(&dir)
+            .load(state.task_id)
+            .expect("前端快照必须可跨会话恢复");
+        assert_eq!(loaded.seq, saved.seq);
+        assert!(!loaded.degraded);
+        assert_eq!(loaded.state.requirement, "写一部网文，共三章，每章 3000 字");
+        assert!(loaded.state.steps.is_empty());
+        assert_eq!(loaded.state.canonical_json(), state.canonical_json());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
