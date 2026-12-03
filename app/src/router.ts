@@ -33,7 +33,13 @@ router.beforeEach(async (to, from) => {
   if (from.path === "/" && to.path !== "/") {
     try {
       const webchat = useWebchatStore(pinia);
-      await webchat.detach();
+      // detach 是 Tauri IPC：后端繁忙/卡住时这个 Promise 可能永不 settle，
+      // 而 beforeEach 不返回导航就一直挂起，用户看到的就是「全局设置按钮点了没反应」。
+      // 给隐藏动作加 1.5s 上限，超时照常放行；原生层残影由设置页自身的 overlay 逻辑兜底。
+      await Promise.race([
+        webchat.detach(),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
     } catch (e) {
       // 隐藏失败不阻断导航：设置页照常打开，最坏情况是仍有一帧残影（可接受）
       console.error("[WebToExeLhm] 离开工作台隐藏网页失败", e);
