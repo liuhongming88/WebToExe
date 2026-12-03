@@ -151,3 +151,33 @@ describe("网页桥接：限流预检（先探再填）", () => {
     expect(agent).toContain("failoverSite");
   });
 });
+
+// 真机回归（2026-12-03）：看门狗把 "off" 当真值模式，用户选「不干预」或可读性兜底回退后，
+// 仍每 1.5s 重灌 forcedCss → 页面永远白底浅字。必须显式跳过 off 与 _gaveUp。
+describe("网页桥接：主题看门狗不得覆盖 off / 已回退", () => {
+  const bridge = src("src-tauri/scripts/web_ai_bridge.js");
+
+  it("新任务首条需求先新建对话，避免上一轮上下文混进本轮（网页 AI 错乱）", () => {
+    const rust = src("src-tauri/src/commands/app.rs");
+    expect(rust).toContain("__WTE_BRIDGE__.newChat");
+    expect(rust).toContain("fresh.unwrap_or(false)");
+    const agent = src("src/stores/agent.ts");
+    // 首次发送带 fresh=true；修复轮保持同一对话
+    expect(agent).toContain("api.sendWebPrompt(protocol, true)");
+    const repair = agent.slice(agent.indexOf("async sendRepair("), agent.indexOf("async tryHeal("));
+    expect(repair).not.toContain("sendWebPrompt(prompt, true)");
+  });
+
+  it("看门狗入口显式拦截 off 与 _gaveUp", () => {
+    const wd = bridge.slice(bridge.indexOf("window.__WTE_THEME_WD__ = setInterval"));
+    const head = wd.slice(0, wd.indexOf("if (!document.getElementById(\"__wte_theme\"))"));
+    expect(head).toContain('m === "off"');
+    expect(head).toContain("_gaveUp");
+  });
+
+  it("off 分支本身只做拆卸，不再写站点 localStorage", () => {
+    const off = bridge.slice(bridge.indexOf('if (mode === "off") {'));
+    expect(off.slice(0, 900)).toContain("localStorage.removeItem(THEME_KEY)");
+    expect(bridge).not.toContain('localStorage.setItem("theme"');
+  });
+});

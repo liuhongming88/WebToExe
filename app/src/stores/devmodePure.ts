@@ -96,6 +96,54 @@ export function guardEntryFor(language: string | undefined): string {
 }
 
 /**
+ * 【智能对齐 · 修复1】磁盘现状强制注入（根治 V6.4 场景 A'「有代码却当空项目重写覆盖」）。
+ *
+ * 背景：机制上 list_dir/read_file 工具都在、单测全绿，但旧 prompt 写「先 list_dir（可选）」，
+ * 是否感知全凭模型自觉——免费模型一抽风就出现「假设项目无代码 → 从零重写覆盖」。
+ * 本函数把 probe 的客观结果写成不可辩驳的事实块，随首轮 prompt 强制注入，
+ * 让「先看清再动手」从提示词祈祷升级为机制保证。
+ *
+ * 纯函数：只吃结构化字段，便于离线单测，不依赖 Pinia / API。
+ */
+export interface ProjectRealityInput {
+  exists: boolean;
+  sourceFiles: number;
+  topEntries: number;
+  preview: string[];
+  reason?: string;
+}
+
+export function buildProjectRealityBlock(
+  probe: ProjectRealityInput | null | undefined,
+  options: { modifying: boolean; language?: string } = { modifying: false },
+): string {
+  if (!probe) {
+    return [
+      "【磁盘现状 · 强制事实】",
+      "未能获取项目体检信息——禁止假设目录为空；动手前必须先 list_dir 亲眼确认真实文件。",
+    ].join("\n");
+  }
+
+  const files = (probe.preview ?? []).filter(Boolean).slice(0, 30);
+  const hasCode = probe.sourceFiles > 0;
+  const head = hasCode
+    ? `【磁盘现状 · 强制事实】当前项目根目录磁盘上真实存在 ${probe.sourceFiles} 个源码文件、${probe.topEntries} 个顶层条目。`
+    : `【磁盘现状 · 强制事实】当前项目根目录经体检为空（0 个源码文件${probe.reason ? `：${probe.reason}` : ""}）。`;
+
+  const list = hasCode && files.length
+    ? `\n已存在的源码文件（节选，禁止当作空项目重写覆盖）：\n${files.map((f) => `- ${f}`).join("\n")}`
+    : "";
+
+  const rule = hasCode
+    ? options.modifying
+      ? "\n铁律：这是修改任务——以上文件是用户已有代码，必须保留；先 read_file 读取真实内容，再用 apply_patch 做最小改动，禁止 write_file 整份覆盖。"
+      : "\n铁律：磁盘已有代码。若用户要「在现有代码上加东西 / 改一下 / 换个颜色」，先 read_file 读取真实内容再增量修改，禁止推倒重写；只有用户明确要一个全新项目时才可从零新建。"
+    : "\n铁律：确为空项目，可从零新建完整源码。";
+
+  return head + list + rule;
+}
+
+/**
  * 强制状态注入（第 1 条）：每次模型请求前必须带 [Environment: Files=..., Tools=..., OS=...]。
  * 确保环境快照（TTL 5min 缓存），快照失败返回占位不阻断主任务。
  */

@@ -85,6 +85,13 @@ async function restoreSites() {
   await webchat.restoreHiddenSites();
   toast.push("已恢复被隐藏的内置站点");
 }
+
+/** 设为默认网页 AI：之后未手动指定站点时都用它 */
+function setDefault(s: { id: string; name: string }) {
+  if (webchat.defaultSite === s.id) return;
+  webchat.setDefaultSite(s.id);
+  toast.push(`已设为默认网页 AI：${s.name}`);
+}
 </script>
 
 <template>
@@ -107,7 +114,16 @@ async function restoreSites() {
         @click="pickSite(s.id)"
       >
         <span class="sp-name">{{ s.name }}</span>
+        <span v-if="webchat.defaultSite === s.id" class="sp-def">默认</span>
         <span v-if="s.isCustom" class="sp-tag">自定义</span>
+      </button>
+      <button
+        class="sp-star"
+        :class="{ on: webchat.defaultSite === s.id }"
+        :title="webchat.defaultSite === s.id ? `已是默认网页 AI：${s.name}` : `设为默认网页 AI：${s.name}`"
+        @click.stop="setDefault(s)"
+      >
+        {{ webchat.defaultSite === s.id ? "★" : "☆" }}
       </button>
       <button
         class="sp-del"
@@ -212,6 +228,27 @@ async function restoreSites() {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
+.sp-def {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: var(--fs-12);
+  background: color-mix(in srgb, var(--c-ok, #22c55e) 16%, transparent);
+  color: var(--c-ok, #22c55e);
+}
+.sp-star {
+  flex-shrink: 0;
+  width: 24px; height: 24px;
+  display: flex; align-items: center; justify-content: center;
+  border: none; border-radius: 4px;
+  background: transparent;
+  color: #9a9a9a;
+  font-size: 15px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sp-star:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.sp-star.on { color: var(--c-warn, #f59e0b); }
 .sp-del {
   flex-shrink: 0;
   width: 22px; height: 22px;

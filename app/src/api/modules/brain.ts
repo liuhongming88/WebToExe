@@ -115,8 +115,15 @@ export const brainApi = {
       "pick_brain_pack",
     ),
   getBrainConfig: () => invoke<BrainConfig>("get_brain_config"),
-  saveBrainConfig: (config: BrainConfig) =>
-    invoke<BrainConfig>("save_brain_config", { config }),
+  saveBrainConfig: async (config: BrainConfig) => {
+    const saved = await invoke<BrainConfig>("save_brain_config", { config });
+    // 设置页改完通道/模型后，开发者终端的模型芯片与请求必须立刻跟着变。
+    // 之前只有重开开发者模式才会重读配置，用户看到的就是「换不了模型，手动/自动都一样」。
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("wte:brain-config-updated", { detail: saved }));
+    }
+    return saved;
+  },
 /** 测试副大脑连通性：不抛错，用 ok=false + message 表示失败 */
   testBrainConnection: (config: BrainConfig) =>
     invoke<BrainConnection>("test_brain_connection", { config }),

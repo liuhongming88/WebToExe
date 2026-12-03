@@ -567,13 +567,91 @@ function taskDrafts(v: unknown): IntentTaskDraft[] {
   return out.length >= 2 ? out : [];
 }
 
+/**
+ * 修复被截断的意图 JSON（免费模型流式输出常见 `EOF parsing string`）。
+ * 策略：截取第一个 `{` 之后的内容，逐字符扫描括号/引号状态，
+ * 补齐未闭合的字符串与数组/对象，返回可解析的最小完整前缀。
+ * 残缺尾部的字段直接丢弃，绝不猜测内容——宁可少一个字段，不可编造。
+ */
+export function repairTruncatedJson(raw: string): string | null {
+  const text = String(raw ?? "");
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  const body = text.slice(start);
+
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let stringStart = -1;
+  let stringContext: "object-value" | "array-item" | "unknown" = "unknown";
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+        stringStart = -1;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stringStart = i;
+      // 用字符串前的上下文判定它是对象值还是数组元素：
+      // 前面紧邻 `:` → 对象字段值；前面紧邻 `[` 或 `,` 且栈顶是 `]` → 数组元素。
+      const before = body.slice(0, i);
+      stringContext =
+        /:\s*$/.test(before)
+          ? "object-value"
+          : stack.length && stack[stack.length - 1] === "]" && /[\[,]\s*$/.test(before)
+            ? "array-item"
+            : "unknown";
+    } else if (ch === "{" || ch === "[") {
+      stack.push(ch === "{" ? "}" : "]");
+    } else if (ch === "}" || ch === "]") {
+      if (stack.length && stack[stack.length - 1] === ch) stack.pop();
+      // 遇到多余的闭合括号就到此为止（后面是解释文字）
+      else break;
+    }
+  }
+
+  let candidate = body;
+  if (inString && stringStart >= 0) {
+    // 字符串在 EOF 处被截断。区分两种情况：
+    // - 数组元素残片（如「重」本应是「重开」）：补引号会编造内容 → 丢弃该元素；
+    // - 对象字段值（如 goal）：残缺文本本身是可保留的部分事实 → 补引号保留。
+    if (stringContext === "array-item") {
+      const before = body.slice(0, stringStart);
+      const commaMatch = /,\s*$/.exec(before);
+      candidate = commaMatch ? before.slice(0, commaMatch.index) : before;
+    } else {
+      candidate += '"';
+    }
+  }
+  // 回退掉未闭合数组/对象末尾可能残留的逗号，避免 `,}` 非法 JSON
+  while (/,\s*$/.test(candidate)) candidate = candidate.replace(/,\s*$/, "");
+  for (let i = stack.length - 1; i >= 0; i--) candidate += stack[i];
+
+  try {
+    JSON.parse(candidate);
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
 /** 解析意图 Agent 的 JSON：容忍围栏/前后解释；非法语言或结构直接返回 null。 */
 export function parseIntentAgentReply(raw: string): IntentAgentIR | null {
   const m = /\{[\s\S]*\}/.exec(String(raw ?? ""));
-  if (!m) return null;
+  // 完整 JSON 优先；被截断时尝试修复补齐，避免整条语义链因流式截断降级到关键词。
+  const jsonText = m ? m[0] : repairTruncatedJson(raw);
+  if (!jsonText) return null;
   let obj: Record<string, unknown>;
   try {
-    obj = JSON.parse(m[0]) as Record<string, unknown>;
+    obj = JSON.parse(jsonText) as Record<string, unknown>;
   } catch {
     return null;
   }

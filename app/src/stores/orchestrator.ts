@@ -963,7 +963,18 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           }
           return ok;
         }
-        void pending;
+        // 后台执行：结束必须回写总控相位。以前这里 void pending 直接返回，
+        // 分析/生成早已跑完，徽标却永久停在「代码生成中」（真机复现：只读分析完成后仍是生成中）。
+        // 只在相位仍是 generating 时回写，避免覆盖期间新任务已经置上的 analyzing。
+        void pending
+          .then((ok) => {
+            if (this.phase === "generating") this.phase = ok ? "done" : "aborted";
+            this.noteCheckpoint(this.phase, !ok);
+          })
+          .catch(() => {
+            if (this.phase === "generating") this.phase = "aborted";
+            this.noteCheckpoint("aborted", true);
+          });
         this.running = false;
         return true;
       }

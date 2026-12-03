@@ -86,21 +86,43 @@ const RULES: Rule[] = [
  */
 export function buildAcceptance(
   requirement: string,
-  opts: { language?: CodeLanguage } = {},
+  opts: {
+    language?: CodeLanguage;
+    /** 【意图唯一事实源】从 UnifiedIntentIR.features 注入，优先于原话正则 */
+    irFeatures?: string[];
+    /** 【意图唯一事实源】从 UnifiedIntentIR.excluded 注入，转成「禁止生成」验收项 */
+    irExcluded?: string[];
+  } = {},
 ): AcceptanceItem[] {
   const req = String(requirement ?? "");
   const items: AcceptanceItem[] = [
     { id: "build", label: "编译通过并产出可执行文件", kind: "must", check: "build" },
     { id: "runs", label: "产物能启动运行（无崩溃 / 秒退）", kind: "must", check: "runs" },
   ];
+  // 【智能对齐 · 修复4】验收项优先从意图 IR 取值（理解→执行→验收同源），
+  // 原话正则只作 IR 缺失时的兜底，杜绝「副脑抽出 features 但验收还在重扫关键词」。
+  const featureText = (opts.irFeatures ?? []).join("、");
   for (const r of RULES) {
     if (r.check === "chinese" && opts.language === "html") {
       // H5 同样要求中文，只是标签换成页面文案
       items.push({ id: r.check, label: "页面文案为中文，无英文报错", kind: r.kind, check: r.check });
       continue;
     }
-    if (r.req.test(req)) {
+    const hitByIR = featureText && r.req.test(featureText);
+    if (hitByIR || r.req.test(req)) {
       items.push({ id: r.check, label: r.label, kind: r.kind, check: r.check });
+    }
+  }
+  // 明确排除项（「不是网页」）转成验收条目，让「禁止生成什么」也可被核对。
+  for (const ex of (opts.irExcluded ?? []).slice(0, 2)) {
+    const clean = String(ex).trim().slice(0, 24);
+    if (clean) {
+      items.push({
+        id: `excluded-${clean}`,
+        label: `未生成用户排除的内容：${clean}`,
+        kind: "must",
+        check: "no-placeholder",
+      });
     }
   }
   if (opts.language === "html") {

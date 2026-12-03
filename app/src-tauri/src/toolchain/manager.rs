@@ -360,10 +360,9 @@ impl ToolchainManager {
 
         // ---- verifying ----
         prog("verifying", 60, "校验 SHA-256".to_string());
-        let digest = sha256_file(&final_archive).map_err(|_| AppError::download_failed())?;
-        if !digest.eq_ignore_ascii_case(&spec.sha256) {
+        if let Err(e) = verify_sha256(&final_archive, &spec.sha256) {
             let _ = fs::remove_file(&final_archive);
-            return Err(AppError::checksum_mismatch());
+            return Err(e);
         }
 
         // ---- extracting ----
@@ -418,12 +417,12 @@ impl ToolchainManager {
         Ok(())
     }
 
-    async fn download_reqwest(
+    async fn download_reqwest<R: tauri::Runtime>(
         &self,
         url: &str,
         dest: &Path,
         cancel: &Arc<AtomicBool>,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         id: &str,
     ) -> Result<(), AppError> {
         let client = reqwest::Client::builder()
@@ -538,7 +537,7 @@ impl ToolchainManager {
     }
 
     /// 向前端推一条「无字节进度」的说明行（测速 / 切换镜像 / AI 寻址等）
-    fn note(&self, app: &tauri::AppHandle, id: &str, message: String) {
+    fn note<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, id: &str, message: String) {
         crate::events::emit_toolchain(
             app,
             id,
@@ -549,14 +548,14 @@ impl ToolchainManager {
 
     /// 多级降级下载：镜像测速 → 逐源尝试（reqwest → PowerShell）→ AI 动态寻址。
     ///
-    /// 安全红线：本函数只负责「拿到文件」，SHA-256 校验在 install_inner 里统一执行，
-    /// 任何来源（包括 AI 给出的 URL）都必须过同一道哈希闸门，不存在绕过路径。
-    async fn download_with_fallback(
+    /// 安全红线：每个来源（包括 AI 给出的 URL）下载后先独立校验 SHA-256，
+    /// 坏文件直接切换下一地址；install_inner 在重命名后再复核一次作为最终闸门。
+    async fn download_with_fallback<R: tauri::Runtime>(
         &self,
         spec: &ToolchainSpec,
         dest: &Path,
         cancel: &Arc<AtomicBool>,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         id: &str,
     ) -> Result<(), AppError> {
         let candidates = mirror_candidates(&spec.download_url, &spec.fallback_urls);
@@ -581,9 +580,9 @@ impl ToolchainManager {
                 id,
                 format!("镜像 {}/{}：{}", i + 1, fast.len(), host),
             );
-            match self.try_download(url, dest, cancel, app, id, spec.size_bytes).await {
+            match self.try_download(url, dest, cancel, app, id, spec.size_bytes, &spec.sha256).await {
                 Ok(()) => {
-                    self.note(app, id, format!("已从 {} 下载完成，进入哈希校验", host));
+                    self.note(app, id, format!("已从 {} 下载完成并通过哈希校验", host));
                     return Ok(());
                 }
                 Err(e) => {
@@ -604,9 +603,9 @@ impl ToolchainManager {
         match self.ai_locate(spec).await {
             Ok(url) => {
                 self.note(app, id, format!("AI 给出直链：{}", host_of(&url)));
-                match self.try_download(&url, dest, cancel, app, id, spec.size_bytes).await {
+                match self.try_download(&url, dest, cancel, app, id, spec.size_bytes, &spec.sha256).await {
                     Ok(()) => {
-                        self.note(app, id, "AI 寻址下载完成，进入哈希校验".to_string());
+                        self.note(app, id, "AI 寻址下载完成并通过哈希校验".to_string());
                         return Ok(());
                     }
                     Err(e) => {
@@ -629,9 +628,9 @@ impl ToolchainManager {
             }
             let host = host_of(url);
             self.note(app, id, format!("最后兜底：{}", host));
-            match self.try_download(url, dest, cancel, app, id, spec.size_bytes).await {
+            match self.try_download(url, dest, cancel, app, id, spec.size_bytes, &spec.sha256).await {
                 Ok(()) => {
-                    self.note(app, id, format!("已从 {} 下载完成，进入哈希校验", host));
+                    self.note(app, id, format!("已从 {} 下载完成并通过哈希校验", host));
                     return Ok(());
                 }
                 Err(e) => {
@@ -651,26 +650,30 @@ impl ToolchainManager {
 
     /// 单个地址的下载尝试：先用 reqwest 流式下载，失败再交给 PowerShell 兜底
     /// （某些代理环境下 reqwest 会被卡死，系统自带的 Invoke-WebRequest 反而能通）。
-    async fn try_download(
+    /// 每个来源在报告成功前独立过 SHA-256，坏镜像由上层清理并切换下一地址。
+    async fn try_download<R: tauri::Runtime>(
         &self,
         url: &str,
         dest: &Path,
         cancel: &Arc<AtomicBool>,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         id: &str,
         size_hint: u64,
+        expected_sha256: &str,
     ) -> Result<(), AppError> {
-        match self.download_reqwest(url, dest, cancel, app, id).await {
-            Ok(()) => return Ok(()),
+        let downloaded = match self.download_reqwest(url, dest, cancel, app, id).await {
+            Ok(()) => Ok(()),
             Err(e) => {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(AppError::build_canceled());
                 }
                 self.note(app, id, format!("reqwest 下载失败（{}），改用 PowerShell 兜底", err_text(&e)));
                 let _ = fs::remove_file(dest);
+                download_via_powershell(url, dest, cancel, app, id, size_hint).await
             }
-        }
-        download_via_powershell(url, dest, cancel, app, id, size_hint).await
+        };
+        downloaded?;
+        verify_sha256(dest, expected_sha256)
     }
 
     /// AI 动态寻址：所有内置镜像都不可用时，让副大脑给一条 .7z 直链
@@ -843,11 +846,11 @@ async fn probe_mirrors(urls: &[String]) -> (Vec<String>, Vec<String>) {
 /// PowerShell 兜底下载：某些代理环境下 reqwest 会卡死，系统自带的 Invoke-WebRequest 反而能通。
 /// 不适用于非 Windows 平台（直接返回失败，让调用方继续降级）。
 #[cfg(windows)]
-async fn download_via_powershell(
+async fn download_via_powershell<R: tauri::Runtime>(
     url: &str,
     dest: &Path,
     cancel: &Arc<AtomicBool>,
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<R>,
     id: &str,
     size_hint: u64,
 ) -> Result<(), AppError> {
@@ -941,11 +944,11 @@ async fn download_via_powershell(
 }
 
 #[cfg(not(windows))]
-async fn download_via_powershell(
+async fn download_via_powershell<R: tauri::Runtime>(
     _url: &str,
     _dest: &Path,
     _cancel: &Arc<AtomicBool>,
-    _app: &tauri::AppHandle,
+    _app: &tauri::AppHandle<R>,
     _id: &str,
     _size_hint: u64,
 ) -> Result<(), AppError> {
@@ -960,6 +963,15 @@ fn dir_bytes(dir: &Path) -> u64 {
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.len())
         .sum()
+}
+
+fn verify_sha256(path: &Path, expected: &str) -> Result<(), AppError> {
+    let digest = sha256_file(path).map_err(|_| AppError::download_failed())?;
+    if digest.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(AppError::checksum_mismatch())
+    }
 }
 
 fn sha256_file(p: &Path) -> std::io::Result<String> {
@@ -1126,6 +1138,105 @@ mod mirror_tests {
     #[test]
     fn host_of_strips_scheme() {
         assert_eq!(host_of(OFFICIAL), "github.com");
+    }
+
+    /// 最小 HTTP 镜像：各接受一次 HEAD 测速与一次 GET 下载，不访问公网。
+    async fn archive_server(
+        body: &'static [u8],
+        head_delay: std::time::Duration,
+        hits: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定回环镜像");
+        let url = format!("http://{}/archive.7z", listener.local_addr().expect("镜像地址"));
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = [0u8; 1024];
+                let Ok(n) = socket.read(&mut request).await else {
+                    continue;
+                };
+                let is_head = request[..n].starts_with(b"HEAD ");
+                if is_head && !head_delay.is_zero() {
+                    tokio::time::sleep(head_delay).await;
+                }
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                if socket.write_all(headers.as_bytes()).await.is_err() {
+                    continue;
+                }
+                if !is_head {
+                    if socket.write_all(body).await.is_ok() {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn checksum_mismatch_falls_back_to_next_mirror() {
+        let good = b"known-good-archive";
+        let bad_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let good_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (bad_url, bad_server) = archive_server(
+            b"corrupted-archive",
+            std::time::Duration::ZERO,
+            Arc::clone(&bad_hits),
+        )
+        .await;
+        let (good_url, good_server) = archive_server(
+            good,
+            std::time::Duration::from_millis(150),
+            Arc::clone(&good_hits),
+        )
+        .await;
+        let spec = ToolchainSpec {
+            id: "test".into(),
+            display_name: "测试工具链".into(),
+            version: "1".into(),
+            platform: "windows".into(),
+            min_app_version: "0".into(),
+            download_url: bad_url,
+            fallback_urls: vec![good_url],
+            sha256: "be4e1080f3fc16bb607a21de752561f1dc7f53b1f15b86230b272d5676753931".into(),
+            size_bytes: good.len() as u64,
+            archive_type: "7z".into(),
+            install_dir: "toolchains/test".into(),
+            executables: None,
+            bins: vec![],
+            required_files: vec![],
+            env: Default::default(),
+            probe: None,
+        };
+        let dir = std::env::temp_dir().join(format!("wte-mirror-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("创建镜像测试目录");
+        let dest = dir.join("archive.tmp");
+        let manager = ToolchainManager { root: dir.clone() };
+        let app = tauri::test::mock_app();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            manager.download_with_fallback(&spec, &dest, &cancel, app.handle(), "test"),
+        )
+        .await
+        .expect("本地镜像回退必须在有界时间内结束");
+        bad_server.abort();
+        good_server.abort();
+        result.expect("坏首选源必须回退到好备用源");
+        assert_eq!(fs::read(&dest).expect("读取备用源产物"), good);
+        assert_eq!(bad_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(good_hits.load(Ordering::Relaxed), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1218,12 +1218,12 @@ export const useAgentStore = defineStore("agent", {
         const { useOrchestratorStore } = await import("./orchestrator");
         const ok = await useOrchestratorStore().dispatch(finalText);
         if (!ok) {
-          await api.sendWebPrompt(finalText);
+          await api.sendWebPrompt(finalText, true);
           log.push("WEB", "总控未接管，已按原样发送网页输入内容", "warn");
         }
       } catch (e) {
         try {
-          await api.sendWebPrompt(text);
+          await api.sendWebPrompt(text, true);
         } catch {
           /* 网页不可达：保留用户输入，不重复报错 */
         }
@@ -2493,7 +2493,7 @@ export const useAgentStore = defineStore("agent", {
             if (!this.guardWebRequest()) return false;
             this.pendingPrompt = protocol; // 自愈成功后重发用
             this.lastWebStatus = ""; // 发送前重置网页状态，避免上一轮残留影响判定
-            await withTimeout(api.sendWebPrompt(protocol), 15000, `发送需求到 ${name}`);
+            await withTimeout(api.sendWebPrompt(protocol, true), 15000, `发送需求到 ${name}`);
           } catch (e) {
             lastErr = `发送到 ${name} 失败：${errMsg(e)}`;
             log.push("SYS", lastErr, "err");
@@ -4695,7 +4695,12 @@ export const useAgentStore = defineStore("agent", {
           "";
         if (!goal.trim()) return;
         const language = useSkillsStore().language;
-        const items = buildAcceptance(goal, { language });
+        // 【智能对齐 · 修复4】验收从意图唯一事实源取值：理解→执行→验收同源。
+        const items = buildAcceptance(goal, {
+          language,
+          irFeatures: req.intentIR?.features ?? [],
+          irExcluded: req.intentIR?.excluded ?? [],
+        });
         const report = checkAcceptance(items, {
           code: usePreviewStore().code || "",
           language,

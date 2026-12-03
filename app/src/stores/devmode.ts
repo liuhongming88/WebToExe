@@ -61,6 +61,7 @@ import {
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { l6FrontMaxTurns, l6MaxContextChars, refreshContextBudgetFromQuota } from "../utils/l6Limits";
 import { buildIncrementalEditBlock, needsContext } from "../utils/intentUnderstanding";
+import { renderIRBlock } from "../utils/intentIR";
 import { loadSkillMount, loadUiMount, loadMaterialMount, loadLogoMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 // 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
 // 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
@@ -75,7 +76,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK } from "./devmodePure";
 // 流式缓冲（pending/raw/plan 去重/reason）已抽到 devStreamBuffer，这里只消费它的状态与刷新函数
 import {
   STREAM_FLUSH_MS,
@@ -106,6 +107,21 @@ export function wantsDeliverableInAnalysis(body: string): boolean {
   // 只有「实现」这一个软动词、且它落在「关键实现 / 实现思路」这类名词短语里时，不算交付
   const otherVerbs = /(生成|写|做(?!法)|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/.test(t);
   return !(IMPLEMENT_AS_NOUN_RE.test(t) && !otherVerbs);
+}
+
+/**
+ * 分析结论是否只有一句引导开头（「下面给出关键实现与可改进点。」这类）。
+ * 模型偶尔把引导句当最终答案，旧逻辑只校验 `length >= 20` 就报「已完成分析」，
+ * 用户只能看到一句开头（真机复现）。引导句不是结论，必须判为未完成。
+ * 判定口径：结尾停在「引导词 + 输出动词（或空）+ 短宾语 + 句末」上才算只有开头。
+ * 引导词后若跟了逗号从句（「…如下，且各部分职责清晰。」）则是实质结论，不判开头。
+ */
+export function isPrefaceOnlyConclusion(text: string): boolean {
+  const t = String(text || "").trim();
+  if (!t || t.length >= 160) return false;
+  return /(下面|如下|以下|接下来|后续)(给出|列出|展开|说明|介绍|汇报|陈述|详述|阐述|呈现|展示|说说|聊聊|分析)?[^。！？\n，]{0,12}[：:。]?$/.test(
+    t,
+  );
 }
 
 
@@ -360,6 +376,8 @@ export const useDevmodeStore = defineStore("devmode", {
      * onFreePool 派生自它，取代「只看 gateway.baseUrl」的旧口径（自动模式下顶层为空会误判免费池）。
      */
     apiEnabled: false,
+    /** 全局设置为「自动择优」：芯片显示自动，而不是代表通道的具体模型名 */
+    gatewayAuto: false,
     /**
      * 悬浮岛发起、终端消费一次的指令信号（工具已收进底部悬浮岛，跨组件只能走 store）：
      * 每次 +1 表示「请打开一次 ＋ 菜单（本次操作目标 / 清空终端…）」。
@@ -562,6 +580,25 @@ export const useDevmodeStore = defineStore("devmode", {
         this.askUserResolve = null;
         resolve(null);
       }
+    },
+    /** 选择操作目录 = 换项目现场：旧需求 / 旧计划 / 旧队列 / 旧结论一律作废。
+     *  否则上一轮的「贪吃蛇」这类旧需求会随历史与记忆进入下一轮，模型就会答旧题。 */
+    resetProjectForTarget(root: string) {
+      this.clear();
+      this.lastTaskOutcome = null;
+      this.lastRequirement = "";
+      this.circuitBreaker = null;
+      this.currentJob = "";
+      this.reasonSeen = false;
+      this.fallbackUsed = false;
+      this.log("sys", `[TARGET] 已选择项目目录 ${root}；项目会话已重置（历史 / 计划 / 队列 / 旧结论全部清空）`);
+      void import("./orchestrator")
+        .then(({ useOrchestratorStore }) => {
+          const o = useOrchestratorStore();
+          o.running = false;
+          o.phase = "idle";
+        })
+        .catch(() => { /* 单测 / 非 Pinia 环境忽略 */ });
     },
     rememberTurn(user: string, assistant: string) {
       const u = user.trim().slice(0, DEV_HISTORY_USER_CHARS);
@@ -770,6 +807,9 @@ export const useDevmodeStore = defineStore("devmode", {
         const r = resolveBrainGateway(c);
         this.gateway = { baseUrl: r.baseUrl, model: r.model, apiKey: r.apiKey };
         this.apiEnabled = r.apiEnabled;
+        // 自动择优：芯片必须显示「自动择优」，不能显示代表通道的模型名——
+        // 否则手动/自动看起来完全一样（用户看到的「手动、自动都一样」）。
+        this.gatewayAuto = (c.activeProviderId ?? "").trim() === "auto";
       } catch (e) {
         this.log("err", `读取网关配置失败：${errMsg(e)}`);
       }
@@ -1046,6 +1086,14 @@ export const useDevmodeStore = defineStore("devmode", {
     hasStreamedBody(): boolean {
       flushStreamPending(this);
       return this.streamCount > 0;
+    },
+    /** 最近一轮已流式落地的正文：用于判定最终结论是否已经显示过（防「只有开头」） */
+    lastStreamedText(): string {
+      for (let i = this.lines.length - 1; i >= 0; i -= 1) {
+        const l = this.lines[i];
+        if (l.kind === "stream") return (l.text ?? "").trim();
+      }
+      return "";
     },
 
     /**
@@ -1646,7 +1694,6 @@ export const useDevmodeStore = defineStore("devmode", {
           }
         }
 
-        const projectMem = useMemoryStore().projectPromptBlock(analysisRoot);
         const targetHint = target?.kind === "file"
           ? `本次只分析文件 ${target.path}；请用 read_file 读取相对分析根的路径 ${target.path.split(/[\\/]/).pop()}。`
           : `本次只分析目录 ${analysisRoot}；所有 list_dir/read_file/grep 参数均使用相对该根的路径。`;
@@ -1654,12 +1701,14 @@ export const useDevmodeStore = defineStore("devmode", {
         const loop = await runModelToolLoop({
           system: [
             "你是只读源码分析员。必须先用 list_dir / read_file / grep 获取真实代码证据，再给出有依据的分析结论。",
-            "禁止编造文件、符号或问题；禁止写盘、构建、安装、桌面操作和切换项目。没有读取证据就明确报告受阻。",
+            "本轮唯一任务是最后一条 user 消息里的分析请求；历史对话只作背景，严禁执行或续写其中的旧需求（例如写代码/做游戏）。",
+            "只读分析绝不输出代码、绝不创建项目；禁止编造文件、符号或问题；禁止写盘、构建、安装、桌面操作和切换项目。没有读取证据就明确报告受阻。",
             `【只读分析根】${analysisRoot}`,
-            projectMem ? `【该目标的项目记忆】\n${projectMem}` : "",
+            // 不注入项目记忆：记忆里残留的旧需求（如「贪吃蛇」）会被模型当成本轮任务
           ].filter(Boolean).join("\n\n"),
           user: `${req}\n\n${targetHint}${extraContext ? `\n\n${extraContext}` : ""}`,
-          history: structured ? [] : this.history.map((m) => ({ ...m })),
+          // 只读分析不带写码历史：旧需求（贪吃蛇/大屏等）会把弱模型带偏，让它去答旧题
+          history: [],
           root: analysisRoot,
           language: useSkillsStore().language,
           role: "research",
@@ -1680,6 +1729,20 @@ export const useDevmodeStore = defineStore("devmode", {
           onProgress: (m) => this.log("sys", m),
         });
 
+        // 先统计真实读取证据：收口兜底与成败判定都要用
+        const evidence = loop.steps.filter((s) => {
+          if (!s.result.ok) return false;
+          const data = s.result.data as {
+            code?: unknown;
+            files?: unknown[];
+            hits?: unknown[];
+          } | undefined;
+          if (s.call.name === "read_file") return typeof data?.code === "string" && data.code.trim().length > 0;
+          if (s.call.name === "list_dir") return Array.isArray(data?.files) && data.files.length > 0;
+          if (s.call.name === "grep") return Array.isArray(data?.hits) && data.hits.length > 0;
+          return false;
+        });
+
         if (loop.stopReason === "canceled") {
           this.log("warn", "[ANALYZE] 分析已按你的要求取消");
           this.rememberTurn(req, `${loop.content}\n（用户取消）`);
@@ -1687,10 +1750,59 @@ export const useDevmodeStore = defineStore("devmode", {
           return false;
         }
         if (!loop.ok) {
+          // 推理型模型常见：整轮只吐思考、不吐最终内容/工具调用（真机：只剩「已深度思考」）。
+          // 已有真实读取证据时，先用证据做一次「无工具收口」，仍失败才如实中止。
+          let rescued = "";
+          if (evidence.length) {
+            try {
+              const excerpt = evidence
+                .slice(-8)
+                .map((s) => `【${s.call.name}】${JSON.stringify(s.result.data ?? {}).slice(0, 2400)}`)
+                .join("\n\n");
+              this.beginStreamTurn();
+              const rr = await api.devChatWithTools(
+                [
+                  {
+                    role: "system",
+                    content:
+                      "你是只读源码分析员。基于给定的真实读取证据，直接输出完整、成段的分析结论（项目结构 / 关键实现 / 可改进点）。禁止调用工具；禁止只写「下面给出…」这类引导句；不要输出思考过程。",
+                  },
+                  {
+                    role: "user",
+                    content: `分析需求：${req}\n\n只读分析根：${analysisRoot}\n\n已读取的证据：\n${excerpt}\n\n请直接输出完整分析结论。`,
+                  },
+                ],
+                [],
+                4096,
+              );
+              const t = String(rr.content ?? "").trim();
+              if (t.length >= 40 && !isPrefaceOnlyConclusion(t)) rescued = t;
+            } catch (e2) {
+              this.log("warn", `[ANALYZE] 证据收口失败：${errMsg(e2)}`);
+            }
+          }
+          if (rescued) {
+            await this.streamCode(rescued);
+            this.rememberTurn(req, rescued);
+            const compactEvidence = successfulToolEvidence(evidence);
+            if (structured) {
+              this.lastTaskOutcome = {
+                ok: true,
+                summary: compactTaskText(rescued),
+                evidence: compactEvidence,
+                artifacts: [],
+                downstreamInputs: compactEvidence,
+              };
+            }
+            this.log("ok", `[ANALYZE] 首轮未收口，已用 ${evidence.length} 条真实读取证据二次收口完成分析`);
+            return true;
+          }
           const message = loop.stopReason === "no_tool_calling"
             ? "当前模型/网关不支持 Function Calling，无法执行只读源码分析；已停止，未回退纯文本编造结论"
             : `只读源码分析未完成（${loop.stopReason}）：${loop.content.slice(0, 240)}`;
           this.log("err", `[ANALYZE] ${message}`);
+          // 中间栏可见失败原因：err 行只进右侧执行日志，用户看不到「为什么中止」
+          await this.streamCode(`⚠️ ${message}`);
           this.noteRunFailure(req, message);
           this.rememberTurn(req, message);
           if (structured) {
@@ -1704,24 +1816,18 @@ export const useDevmodeStore = defineStore("devmode", {
           return false;
         }
 
-        const evidence = loop.steps.filter((s) => {
-          if (!s.result.ok) return false;
-          const data = s.result.data as {
-            code?: unknown;
-            files?: unknown[];
-            hits?: unknown[];
-          } | undefined;
-          if (s.call.name === "read_file") return typeof data?.code === "string" && data.code.trim().length > 0;
-          if (s.call.name === "list_dir") return Array.isArray(data?.files) && data.files.length > 0;
-          if (s.call.name === "grep") return Array.isArray(data?.hits) && data.hits.length > 0;
-          return false;
-        });
         const text = (loop.content ?? "").trim();
-        if (!evidence.length || text.length < 20) {
+        // 「只有开头」：模型可能停在「下面给出…」这类引导句上；引导句不是结论，不能报完成。
+        const prefaceOnly = isPrefaceOnlyConclusion(text);
+        if (!evidence.length || text.length < 20 || prefaceOnly) {
           const message = !evidence.length
             ? "分析未产生有效的 list_dir/read_file/grep 读取证据，已停止且不把模型自述当作完成"
-            : "分析结论过短或为空，已停止且不把空回答当作完成";
+            : prefaceOnly
+              ? "分析只输出了一句引导开头（停在「下面给出…」），未形成实质结论，已停止且不把开头当作完成"
+              : "分析结论过短或为空，已停止且不把空回答当作完成";
           this.log("err", `[ANALYZE] ${message}`);
+          // 中间栏可见失败原因：err 行只进右侧执行日志，用户看不到「为什么中止」
+          await this.streamCode(`⚠️ ${message}`);
           this.noteRunFailure(req, message);
           this.rememberTurn(req, message);
           if (structured) {
@@ -1734,7 +1840,17 @@ export const useDevmodeStore = defineStore("devmode", {
           }
           return false;
         }
-        if (!this.hasStreamedBody()) await this.streamCode(text);
+        // 结论可见性兜底：finish 的 summary 只经 IPC 回传、不走 SSE 流。
+        // 模型若在调用 finish 前只流出了开头，最终结论会永远看不到（真机：只有开头）。
+        const shown = this.lastStreamedText();
+        if (!shown) {
+          await this.streamCode(text);
+        } else if (text.startsWith(shown)) {
+          const tail = text.slice(shown.length).trim();
+          if (tail) await this.streamCode(tail);
+        } else if (!shown.includes(text.slice(0, Math.min(60, text.length)))) {
+          await this.streamCode(`【分析结论】\n${text}`);
+        }
         this.rememberTurn(req, text);
         const compactEvidence = successfulToolEvidence(evidence);
         if (structured) {
@@ -1911,6 +2027,9 @@ export const useDevmodeStore = defineStore("devmode", {
     ): Promise<boolean> {
       let req = requirement.trim();
       if (!req) return false;
+      // 设置页刚改完模型/通道时，这里必须按最新配置跑（芯片与请求同源），
+      // 不能继续用进入开发者模式时的旧快照，否则「换了模型还是老模型」。
+      await this.loadGateway();
       // 平台附加的「本次操作目标」不是用户需求：意图判定 / 闲聊判定 / 需求理解用 body，
       // 执行链路保留完整 req（目标目录不丢）。否则护栏里的「当前构建项目」会把
       // 「理解项目并生成大屏」误判成 BUILD，直接编译上一轮旧产物。
@@ -2060,6 +2179,9 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
+      // 本轮已进入生成链路：必须立刻把岗位从上一轮的 analysis/chat 改成 code，
+      // 否则右栏空态会一直显示「本次为只读分析，不产出代码」，与新任务自相矛盾。
+      this.currentJob = "code";
       this.reasonSeen = false;
       this.streamSeenText = false; // 开跑即等待模型返回，收到思考或正文后按真实阶段改口
       this.lines = [];
@@ -2268,12 +2390,32 @@ export const useDevmodeStore = defineStore("devmode", {
               .filter(Boolean)
               .join("\n")
           : "";
+
+        // 【智能对齐 · 修复1】首轮强制注入磁盘真实现状（根治 V6.4 场景 A'「有代码却当空项目重写覆盖」）。
+        // 放在 prepareProjectSrc 之后，probe 反映的是清理后的真实磁盘状态。
+        // 纯读探测失败不阻断主任务——块会降级为「禁止假设为空，先 list_dir」的保守指令。
+        const realityProbe = await api.probeProjectRoot(root).catch(() => null);
+        const projectRealityBlock = buildProjectRealityBlock(realityProbe, {
+          modifying,
+          language: skills.language,
+        });
+        if (realityProbe && realityProbe.sourceFiles > 0) {
+          this.log(
+            "sys",
+            `[CTX] 已注入磁盘真实现状：${realityProbe.sourceFiles} 个源码文件 / ${realityProbe.topEntries} 个顶层条目——模型禁止当作空项目重写覆盖`,
+          );
+        }
+
         const user = [
           "【用户原始需求】",
           req,
+          projectRealityBlock,
           failureBlock ? `\n${failureBlock}` : "",
           domainLock,
           brainSemanticBlock,
+          // 【智能对齐 · 修复2】注入意图唯一事实源（含明确排除项），
+          // 根治「不是网页还被判网页」——排除项作为硬约束随 prompt 下发。
+          requirement.intentIR ? renderIRBlock(requirement.intentIR) : "",
           // P1-3：跟进轮（再大一点 / 换个颜色 / 加个计分）强制走增量修改，禁止重写整份
           needsContext(req) ? `\n${buildIncrementalEditBlock(requirement.intentSlotState)}` : "",
           "",
@@ -2292,8 +2434,8 @@ export const useDevmodeStore = defineStore("devmode", {
             ? `【入口源文件】本轮入口源码固定为 src/${wantedNow}.cpp（磁盘上已按需求命名，请直接写这个文件；禁止新建 src/main.cpp）`
             : "",
           modifying
-            ? "请完成修改：先 list_dir / read_file 了解现有实现，保留用户已有代码，优先用 apply_patch 做最小局部修改，再 compile 验证；"
-            : "请完成该需求：先用 list_dir / read_file 了解项目现状（可选），再用 write_file 提交完整可编译源码，然后 compile 本地构建验证；",
+            ? "请完成修改：必须以【磁盘现状 · 强制事实】为准，先 list_dir / read_file 了解现有实现，保留用户已有代码，优先用 apply_patch 做最小局部修改，再 compile 验证；"
+            : "请完成该需求：必须以【磁盘现状 · 强制事实】为准——若磁盘已有代码且用户是「在现有基础上改/加」，先 read_file 读懂真实内容再增量修改，禁止推倒重写；确认后再用 write_file 提交完整可编译源码，然后 compile 本地构建验证；",
           "compile 会等待真实构建终态；失败则按回灌报错继续修复（apply_patch / write_file），成功后再次 compile；只有真实构建成功才能 finish。",
           "每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
         ]

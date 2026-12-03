@@ -2165,13 +2165,17 @@ async fn chat_once(
 // 15s（首字）/ 30s（卡顿）内终止，错误经 BRAIN_STREAM_INTERRUPTED 回传触发重试/熔断。
 const FIRST_TOKEN_TIMEOUT_MS: u64 = 20_000; // 发出请求后 20s 内收不到首字 → 判定超时（上游慢热给足余量）
 const STALL_TIMEOUT_MS: u64 = 45_000; // 已收到首字后，任意 45s 内无新 chunk → 判定卡顿
-/// 本地免 Key 网关（127.0.0.1/localhost，如 8787/DSH）零网络延迟：10s 无新 chunk 即判死，
-/// 快速走降级，避免卡满 30s 拖垮体验。远端网关仍保留 30s（外网/代理抖动属正常）。
-const LOCAL_STALL_TIMEOUT_MS: u64 = 10_000;
+/// 本机直连模型服务（Ollama / LM Studio 等）会因加载权重、长思考而长时间无新 chunk，
+/// 10s 判死会把正常推理直接掐断，放宽到 30s。
+const LOCAL_STALL_TIMEOUT_MS: u64 = 30_000;
 
-/// 按目标端点选择卡顿预算：本机网关用短超时，远端网关用长超时。
+/// 按目标端点选择卡顿预算。
+///
+/// 内置免 Key 网关（127.0.0.1:8787）只是把远端上游的 SSE 原样透传：无数据是上游在停顿，
+/// 不是本机零延迟，必须与远端直连同档（45s），否则 DeepSeek 类推理模型思考间隙会被 10s 误杀。
+/// 只有真正本机推理服务才用较短的本机档。
 fn stall_timeout_ms(endpoint: &str) -> u64 {
-    if is_local_url(endpoint) {
+    if is_local_url(endpoint) && !is_builtin_gateway_url(endpoint) {
         LOCAL_STALL_TIMEOUT_MS
     } else {
         STALL_TIMEOUT_MS
@@ -2542,8 +2546,8 @@ async fn chat_stream_once(
         let mut a_out: u64 = 0;
         let mut stream = resp.bytes_stream();
         // —— V6.3 首字/卡顿超时看门狗：任何一次读取都包在 tokio::time::timeout 里 ——
-        // 未收到首字 → FIRST_TOKEN_TIMEOUT_MS（15s）；已收到 → 每 chunk 距上次数据
-        // STALL_TIMEOUT_MS（30s）。超时即中断流，绝不无限等待。
+        // 未收到首字 → FIRST_TOKEN_TIMEOUT_MS；已收到 → 每 chunk 距上次数据
+        // stall_timeout_ms()（本机推理 30s / 远端与内置网关 45s）。超时即中断流，绝不无限等待。
         let started = std::time::Instant::now();
         let mut got_first = false;
         loop {
@@ -6951,6 +6955,87 @@ async fn free_pool_intent_on(raw: &str, context: Option<&str>, ports: &[u16]) ->
 }
 
 /// JSON 容错解析：剥离 markdown 围栏，取第一个 `{` 到最后一个 `}`，校验合法枚举。
+/// 修复被流式截断的意图 JSON（免费模型偶发 `EOF parsing string`）。
+/// 逐字符扫描括号/引号状态，补齐未闭合结构；数组元素残片直接丢弃（不编造内容），
+/// 对象字段值的残缺文本可保留（部分事实优于丢失）。返回可解析的最小完整 JSON。
+fn repair_truncated_intent_json(body: &str) -> Option<String> {
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut string_start = 0usize;
+    let mut string_context = "";
+    let chars: Vec<char> = body.chars().collect();
+
+    for (i, &ch) in chars.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            string_start = i;
+            let before: String = chars[..i].iter().collect();
+            let trimmed = before.trim_end();
+            string_context = if trimmed.ends_with(':') {
+                "object-value"
+            } else if stack.last() == Some(&']') && (trimmed.ends_with('[') || trimmed.ends_with(',')) {
+                "array-item"
+            } else {
+                "unknown"
+            };
+        } else if ch == '{' || ch == '[' {
+            stack.push(if ch == '{' { '}' } else { ']' });
+        } else if ch == '}' || ch == ']' {
+            if stack.last() == Some(&ch) {
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    let mut candidate: String = if in_string {
+        let prefix: String = chars[..string_start].iter().collect();
+        if string_context == "array-item" {
+            let trimmed = prefix.trim_end();
+            let cut = if trimmed.ends_with(',') {
+                trimmed[..trimmed.len() - 1].to_string()
+            } else {
+                trimmed.to_string()
+            };
+            cut
+        } else {
+            format!("{}\"", body)
+        }
+    } else {
+        body.to_string()
+    };
+
+    while candidate.trim_end().ends_with(',') {
+        let t = candidate.trim_end();
+        candidate = t[..t.len() - 1].to_string();
+    }
+    for ch in stack.iter().rev() {
+        candidate.push(*ch);
+    }
+    let value: serde_json::Value = serde_json::from_str(&candidate).ok()?;
+    // 最低语义门槛：只有语言、没有任何动作/目标字段的碎片不算有效意图，
+    // 避免把「只吐出半个字段」的噪声当成一次成功理解（保留原有拒绝语义）。
+    let has_intent_core = value.get("action").is_some()
+        || value.get("intent_type").is_some()
+        || value.get("goal").is_some();
+    if !has_intent_core {
+        return None;
+    }
+    Some(candidate)
+}
+
 fn parse_intent(content: &str) -> Option<IntentOutcome> {
     #[derive(Deserialize)]
     struct Reply {
@@ -6984,11 +7069,22 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         confidence: Option<u8>,
     }
     let start = content.find('{')?;
-    let end = content.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    let reply: Reply = serde_json::from_str(&content[start..=end]).ok()?;
+    // 完整 JSON 优先；被流式截断（免费模型常见 EOF parsing string，此时 rfind('}')
+    // 返回 None）补齐后重试，避免整条语义链因一个残缺尾部降级到关键词硬猜。
+    let end = content.rfind('}');
+    let parsed = match end {
+        Some(e) if e > start => serde_json::from_str::<Reply>(&content[start..=e]).ok(),
+        _ => None,
+    };
+    let reply: Reply = match parsed {
+        Some(r) => r,
+        None => {
+            // 关键：修复函数必须拿到 start 之后的全部原文（含被截断的尾部），
+            // 而不是 [start..=end] 这个已经被 rfind 切坏的片段。
+            let repaired = repair_truncated_intent_json(&content[start..])?;
+            serde_json::from_str::<Reply>(&repaired).ok()?
+        }
+    };
     let intent_type = normalize_intent_type(&reply.intent_type);
     let target = reply.target.trim().to_string();
     let clarify_question = reply.clarify_question.trim().to_string();
@@ -9091,11 +9187,16 @@ mod tests {
         assert!(!is_local_url("https://api.openai.com/v1"));
     }
 
-    /// 卡顿预算按端点分流：本机网关 10s 快速降级，远端网关保留 45s（上游慢热余量）。
+    /// 卡顿预算按端点分流：
+    /// 内置免 Key 网关（127.0.0.1:8787）只是透传远端上游，按远端 45s 档，
+    /// 避免 DeepSeek 类推理模型思考间隙被 10s 误杀；
+    /// 真正本机直连推理服务（Ollama/LM Studio 等）无网络抖动，用本机 30s 档；
+    /// 远端网关保留 45s 上游慢热余量。
     #[test]
-    fn stall_timeout_is_shorter_for_local_gateway() {
-        assert_eq!(stall_timeout_ms("http://127.0.0.1:8787/v1/chat/completions"), 10_000);
-        assert_eq!(stall_timeout_ms("http://localhost:8787/v1/chat/completions"), 10_000);
+    fn stall_timeout_builtin_gateway_matches_remote() {
+        assert_eq!(stall_timeout_ms("http://127.0.0.1:8787/v1/chat/completions"), 45_000);
+        assert_eq!(stall_timeout_ms("http://localhost:8787/v1/chat/completions"), 45_000);
+        assert_eq!(stall_timeout_ms("http://127.0.0.1:11434/v1/chat/completions"), 30_000);
         assert_eq!(stall_timeout_ms("https://api.siliconflow.cn/v1/chat/completions"), 45_000);
         assert_eq!(stall_timeout_ms("https://token.sensenova.cn/v1/chat/completions"), 45_000);
     }
@@ -9648,6 +9749,28 @@ mod tests {
     }
 
     // ============ 第三层：意图路由（route_intent）单测 ============
+
+    /// 流式截断容错：残缺尾部的意图 JSON 仍解析出核心语义，不整体降级关键词。
+    #[test]
+    fn parse_intent_repairs_truncated_json() {
+        let out = parse_intent(
+            r#"{"intent_type":"code","action":"create","goal":"做个能计分的打地鼠","language":"html","ui_type":"web","domain":"game","features":["计分","倒计时"]"#,
+        )
+        .expect("截断 JSON 应被补齐并解析出核心字段");
+        assert_eq!(out.action, "create");
+        assert_eq!(out.goal, "做个能计分的打地鼠");
+        assert_eq!(out.features, vec!["计分", "倒计时"]);
+    }
+
+    /// 数组元素残片被丢弃，不编造内容（「重」不是完整功能点）。
+    #[test]
+    fn parse_intent_discards_truncated_array_item() {
+        let out = parse_intent(
+            r#"{"intent_type":"code","action":"create","language":"html","features":["计分","重"#,
+        )
+        .expect("截断数组元素应被丢弃后仍可解析");
+        assert_eq!(out.features, vec!["计分"]);
+    }
 
     /// 意图 Agent schema：goal / action / features / constraints / non_goals / missing_slots 全量解析。
     #[test]

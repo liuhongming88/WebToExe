@@ -1776,15 +1776,19 @@ fn detect_prompt_lang(text: &str) -> &'static str {
     "text"
 }
 
-/// send_web_prompt({ text }) -> { ok, mode, parts? }
+/// send_web_prompt({ text, fresh? }) -> { ok, mode, parts? }
 ///
 /// 短文本直接填入网页输入框发送；
 /// 超过 3000 字符时先写临时文件，再尝试注入网页的 `input[type=file]` 作为附件上传；
 /// 网页没有文件入口或注入失败时，桥接脚本会自动改为「Part 1/N」分段发送。
+///
+/// `fresh = true`：新任务首条需求，先点站点「新建对话」隔离上一轮上下文；
+/// 修复轮 / 自愈重发 / 切站重发一律传 false，否则会把同一任务切成多个对话、丢掉上下文。
 #[tauri::command]
 pub async fn send_web_prompt(
     app: tauri::AppHandle,
     text: String,
+    fresh: Option<bool>,
 ) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
@@ -1795,6 +1799,14 @@ pub async fn send_web_prompt(
     // JSON 序列化后再拼进 JS，避免换行、引号与反斜杠破坏脚本
     let json = |v: &str| {
         serde_json::to_string(v).map_err(|e| AppError::internal().with_detail(e.to_string()))
+    };
+
+    // 新任务先隔离上下文：桥接一直有 newChat()，但没有任何调用方，
+    // 导致每轮都接着上一轮的网页对话（旧项目内容混进新需求，表现为「网页 AI 错乱」）。
+    let fresh_prefix = if fresh.unwrap_or(false) {
+        "if (window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.newChat) { try { window.__WTE_BRIDGE__.newChat(); } catch (e) {} }"
+    } else {
+        ""
     };
 
     // 桥接脚本缺失时不能静默失败（否则消息被丢弃、前端白等 45 秒再切站）：
@@ -1813,8 +1825,9 @@ pub async fn send_web_prompt(
             _ => "附件包含本轮的完整需求与上下文。请阅读附件内容，按下发的需求产出完整源码，只输出一个代码块（语言与本轮需求一致）。",
         };
         let script = format!(
-            "{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPromptWithFile({}, {}, {}, {});",
+            "{}{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPromptWithFile({}, {}, {}, {});",
             missing,
+            fresh_prefix,
             json(instruction)?,
             json(&file_name)?,
             json(&text)?,
@@ -1833,8 +1846,9 @@ pub async fn send_web_prompt(
     }
 
     let script = format!(
-        "{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPrompt({});",
+        "{}{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPrompt({});",
         missing,
+        fresh_prefix,
         json(&text)?,
     );
     web.eval(&script)

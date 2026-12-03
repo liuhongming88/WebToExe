@@ -102,16 +102,29 @@ async function pickIcon() {
 }
 
 /** 右侧空状态文案：开发者模式走 API 终端，不涉及网页抓取 */
-const emptyTitle = computed(() =>
-  dev.enabled ? "等待 API 生成代码..." : project.root ? "等待代码生成" : "还没有项目目录",
-);
-const emptyDesc = computed(() =>
-  dev.enabled
-    ? "在中间的 API 终端发送需求，生成的代码会实时写入这里，并自动落盘编译。"
-    : project.root
-      ? "在中间网页里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存编译。"
-      : "点左栏「＋ 新建项目」选择目录；在中间网页向 AI 提问，生成的代码会实时出现在这里。",
-);
+const emptyTitle = computed(() => {
+  if (dev.enabled) {
+    // 只读分析本来就不产出代码，继续催「等待生成代码」会和中间栏的「分析已完成」打架
+    if (dev.currentJob === "analysis") return "本次为只读分析，不产出代码";
+    // 纯对话同样不产出代码：任务结束后还挂着「等待生成代码」会让人以为卡住了
+    if (dev.currentJob === "chat" || dev.currentJob === "knowledge")
+      return "本次为对话/咨询，不产出代码";
+    return "等待 API 生成代码...";
+  }
+  return project.root ? "等待代码生成" : "还没有项目目录";
+});
+const emptyDesc = computed(() => {
+  if (dev.enabled) {
+    if (dev.currentJob === "analysis")
+      return "分析结论输出在中间栏的 API 终端；只读勘察不会修改项目，也不会生成代码。";
+    if (dev.currentJob === "chat" || dev.currentJob === "knowledge")
+      return "回答已输出在中间栏；只有需要写代码的任务才会把源码写进这里并自动编译。";
+    return "在中间的 API 终端发送需求，生成的代码会实时写入这里，并自动落盘编译。";
+  }
+  return project.root
+    ? "在中间网页里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存编译。"
+    : "点左栏「＋ 新建项目」选择目录；在中间网页向 AI 提问，生成的代码会实时出现在这里。";
+});
 
 /** 当前代码来源标签（最新版本）：网页抓取 / 手动复制的代码片段 / 手动编辑 / 回滚… */
 const codeSourceLabel = computed(() => {

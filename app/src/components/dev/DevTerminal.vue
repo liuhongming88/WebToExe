@@ -385,6 +385,8 @@ function openTarget(t: AnalysisTarget) {
 function addAnalysisTarget(path: string | null | undefined, kind: "dir" | "file") {
   if (!path) return;
   const clean = path.replace(/^\\\\\?\\/, "");
+  // 选目录 = 换项目：先重置会话（历史/计划/队列/旧结论），再挂胶囊；同一目录重选也重置
+  if (kind === "dir") dev.resetProjectForTarget(clean);
   if (analysisTargets.value.some((t) => t.path === clean)) return;
   analysisTargets.value.push({ path: clean, kind, name: baseName(clean) });
   if (isImagePath(clean)) void loadThumb(clean);
@@ -582,8 +584,11 @@ const projectPathLabel = computed(() => {
   return root.split(/[\\/]/).filter(Boolean).pop() || root;
 });
 
-/** 当前模型 / 通道名：像 IDE 一样常驻在输入栏右侧，点击去设置里切换 */
-const modelLabel = computed(() => dev.gateway.model || "自动通道");
+/** 当前模型 / 通道名：像 IDE 一样常驻在输入栏右侧，点击去设置里切换。
+ *  自动择优必须显式标注，否则会显示代表通道的具体模型，和手动模式看起来一模一样。 */
+const modelLabel = computed(() =>
+  dev.gatewayAuto ? "🪄 自动择优" : dev.gateway.model || "自动通道",
+);
 function openModelSettings() {
   void router?.push("/settings?tab=models");
 }
@@ -1074,17 +1079,28 @@ async function refreshChannelHealth() {
 
 onMounted(() => {
   void skills.ensure();
+  // 芯片必须反映真实激活通道：设置页保存时本组件已被 v-if 卸载，
+  // wte:brain-config-updated 事件收不到；不在这里重读一次，回到工作台就会一直显示旧模型
+  //（用户看到的「换不了模型，手动/自动都一样」）。
+  void dev.loadGateway();
   void refreshChannelHealth();
   channelTimer = setInterval(() => void refreshChannelHealth(), 8000);
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onDocKeydown);
+  // 设置页保存模型/通道后立即刷新芯片与请求通道（否则要重开开发者模式才生效）
+  window.addEventListener("wte:brain-config-updated", onBrainConfigUpdated);
 });
 onUnmounted(() => {
   if (channelTimer) clearInterval(channelTimer);
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onDocKeydown);
+  window.removeEventListener("wte:brain-config-updated", onBrainConfigUpdated);
   voice.stop(); // 离开开发者终端时停止收音（统一内核，避免残留监听）
 });
+
+function onBrainConfigUpdated() {
+  void dev.loadGateway();
+}
 </script>
 
 <template>

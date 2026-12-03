@@ -9,7 +9,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -134,7 +134,130 @@ fn signer_output(output: &Output) -> String {
     )
 }
 
+/// 有界管道读取：线程持续排空输出，主线程只等有界时间，避免孙进程持有句柄卡死。
+struct ApkPipe {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl ApkPipe {
+    fn spawn<R: Read + Send + 'static>(mut reader: R) -> Self {
+        let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = std::sync::Arc::clone(&bytes);
+        let (tx, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => writer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(());
+        });
+        Self { bytes, done }
+    }
+
+    fn finish(self, timeout: std::time::Duration) -> Vec<u8> {
+        let _ = self.done.recv_timeout(timeout);
+        self.bytes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// 精确终止当前 apksigner 进程树；禁止按 java/cmd 名称误杀其他进程。
+fn kill_apksigner_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn run_apksigner(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+    operation: &'static str,
+) -> Result<Output, AppError> {
+    let fail = |msg: &str, detail: String| {
+        AppError::new("APK_SIGNER_FAILED", msg).with_detail(detail)
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| fail("无法启动 apksigner", e.to_string()))?;
+    let stdout = child.stdout.take().map(ApkPipe::spawn);
+    let stderr = child.stderr.take().map(ApkPipe::spawn);
+    let deadline = std::time::Instant::now() + timeout;
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                kill_apksigner_tree(&mut child);
+                let out = stdout
+                    .map(|p| p.finish(std::time::Duration::from_millis(200)))
+                    .unwrap_or_default();
+                let err = stderr
+                    .map(|p| p.finish(std::time::Duration::from_millis(200)))
+                    .unwrap_or_default();
+                let detail = format!(
+                    "超过 {} 秒，已终止进程树\n{}{}",
+                    timeout.as_secs_f64(),
+                    String::from_utf8_lossy(&out),
+                    String::from_utf8_lossy(&err)
+                );
+                return Err(fail(&format!("apksigner {operation}超时"), detail));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => {
+                kill_apksigner_tree(&mut child);
+                return Err(fail("等待 apksigner 失败", e.to_string()));
+            }
+        }
+    };
+
+    Ok(Output {
+        status,
+        stdout: stdout
+            .map(|p| p.finish(std::time::Duration::from_secs(1)))
+            .unwrap_or_default(),
+        stderr: stderr
+            .map(|p| p.finish(std::time::Duration::from_secs(1)))
+            .unwrap_or_default(),
+    })
+}
+
 fn sign_apk_v1v2(path: &Path, tool: &Path) -> Result<(), AppError> {
+    sign_apk_v1v2_with_timeout(
+        path,
+        tool,
+        std::time::Duration::from_secs(120),
+        std::time::Duration::from_secs(30),
+    )
+}
+
+fn sign_apk_v1v2_with_timeout(
+    path: &Path,
+    tool: &Path,
+    sign_timeout: std::time::Duration,
+    verify_timeout: std::time::Duration,
+) -> Result<(), AppError> {
     let fail =
         |msg: &str, detail: String| AppError::new("APK_SIGNER_FAILED", msg).with_detail(detail);
     let dir = path
@@ -154,34 +277,38 @@ fn sign_apk_v1v2(path: &Path, tool: &Path) -> Result<(), AppError> {
         std::fs::write(&key, key_der.as_bytes())
             .map_err(|e| fail("写入临时签名密钥失败", e.to_string()))?;
         std::fs::write(&cert, CERT_DER).map_err(|e| fail("写入临时签名证书失败", e.to_string()))?;
-        let output = apksigner_cmd(tool)
-            .arg("sign")
-            .arg("--key")
-            .arg(&key)
-            .arg("--cert")
-            .arg(&cert)
-            .args(["--v1-signer-name", "CERT"])
-            .args(["--v1-signing-enabled", "true"])
-            .args(["--v2-signing-enabled", "true"])
-            .args(["--v3-signing-enabled", "false"])
-            .args(["--v4-signing-enabled", "false"])
-            .arg("--in")
-            .arg(path)
-            .arg("--out")
-            .arg(&signed)
-            .output()
-            .map_err(|e| fail("无法启动 apksigner", e.to_string()))?;
+        let output = run_apksigner(
+            apksigner_cmd(tool)
+                .arg("sign")
+                .arg("--key")
+                .arg(&key)
+                .arg("--cert")
+                .arg(&cert)
+                .args(["--v1-signer-name", "CERT"])
+                .args(["--v1-signing-enabled", "true"])
+                .args(["--v2-signing-enabled", "true"])
+                .args(["--v3-signing-enabled", "false"])
+                .args(["--v4-signing-enabled", "false"])
+                .arg("--in")
+                .arg(path)
+                .arg("--out")
+                .arg(&signed),
+            sign_timeout,
+            "签名",
+        )?;
         if !output.status.success() {
             return Err(fail("apksigner 签名失败", signer_output(&output)));
         }
 
-        let verified = apksigner_cmd(tool)
-            .arg("verify")
-            .arg("--verbose")
-            .arg("--print-certs")
-            .arg(&signed)
-            .output()
-            .map_err(|e| fail("无法启动 apksigner 验签", e.to_string()))?;
+        let verified = run_apksigner(
+            apksigner_cmd(tool)
+                .arg("verify")
+                .arg("--verbose")
+                .arg("--print-certs")
+                .arg(&signed),
+            verify_timeout,
+            "验签",
+        )?;
         let text = signer_output(&verified).to_ascii_lowercase();
         let scheme_ok = |scheme: &str| {
             text.lines().any(|line| {
@@ -521,6 +648,158 @@ copy /y "%input%" "%output%" >nul
         assert_eq!(scheme, "v1+v2");
         let args = std::fs::read_to_string(dir.join("args.txt")).expect("read signer args");
         assert!(args.contains("--v2-signing-enabled true"), "{args}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// apksigner/Java 在 sign 阶段挂起时，必须有硬超时且不得破坏原 APK。
+    #[cfg(windows)]
+    #[test]
+    fn apksigner_sign_timeout_preserves_original_and_cleans_temps() {
+        let dir = std::env::temp_dir().join(format!("apk_sign_timeout_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("original.apk");
+        std::fs::write(&path, b"original-apk").expect("write original");
+        let tool = dir.join("apksigner.cmd");
+        std::fs::write(
+            &tool,
+            r#"@echo off
+if "%~1"=="sign" (
+  "%SystemRoot%\System32\PING.EXE" 127.0.0.1 -n 4 >nul
+  exit /b 0
+)
+exit /b 0
+"#,
+        )
+        .expect("write hanging signer");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task_path = path.clone();
+        let task_tool = tool.clone();
+        std::thread::spawn(move || {
+            let result = sign_apk_v1v2_with_timeout(
+                &task_path,
+                &task_tool,
+                std::time::Duration::from_millis(100),
+                std::time::Duration::from_millis(100),
+            );
+            let _ = tx.send(result);
+        });
+        let err = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("apksigner 签名超时必须有界返回")
+            .expect_err("挂起的签名必须失败");
+        assert_eq!(err.code, "APK_SIGNER_FAILED");
+        assert!(err.message.contains("签名超时"), "{}", err.message);
+        assert_eq!(std::fs::read(&path).expect("read original"), b"original-apk");
+        assert!(
+            std::fs::read_dir(&dir)
+                .expect("read temp dir")
+                .flatten()
+                .all(|entry| !entry.file_name().to_string_lossy().starts_with(".wte-apk-")),
+            "超时后不能残留临时私钥、证书或签名产物"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// sign 成功但 verify 挂起时，也不能替换原 APK 或遗留临时密钥。
+    #[cfg(windows)]
+    #[test]
+    fn apksigner_verify_timeout_preserves_original_and_cleans_temps() {
+        let dir = std::env::temp_dir().join(format!("apk_verify_timeout_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("original.apk");
+        std::fs::write(&path, b"original-apk").expect("write original");
+        let tool = dir.join("apksigner.cmd");
+        std::fs::write(
+            &tool,
+            r#"@echo off
+if "%~1"=="verify" (
+  "%SystemRoot%\System32\PING.EXE" 127.0.0.1 -n 4 >nul
+  exit /b 0
+)
+set "input="
+set "output="
+:parse
+if "%~1"=="" goto sign
+if "%~1"=="--in" set "input=%~2"
+if "%~1"=="--out" set "output=%~2"
+shift
+goto parse
+:sign
+copy /y "%input%" "%output%" >nul
+"#,
+        )
+        .expect("write signer with hanging verify");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task_path = path.clone();
+        let task_tool = tool.clone();
+        std::thread::spawn(move || {
+            let result = sign_apk_v1v2_with_timeout(
+                &task_path,
+                &task_tool,
+                std::time::Duration::from_secs(1),
+                std::time::Duration::from_millis(100),
+            );
+            let _ = tx.send(result);
+        });
+        let err = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("apksigner 验签超时必须有界返回")
+            .expect_err("挂起的验签必须失败");
+        assert_eq!(err.code, "APK_SIGNER_FAILED");
+        assert!(err.message.contains("验签超时"), "{}", err.message);
+        assert_eq!(std::fs::read(&path).expect("read original"), b"original-apk");
+        assert!(
+            std::fs::read_dir(&dir)
+                .expect("read temp dir")
+                .flatten()
+                .all(|entry| !entry.file_name().to_string_lossy().starts_with(".wte-apk-")),
+            "验签超时后不能残留临时私钥、证书或签名产物"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 即使进程退出码为 0，未明确确认 v1+v2 也必须拒绝替换原 APK。
+    #[cfg(windows)]
+    #[test]
+    fn apksigner_rejects_missing_v2_verification() {
+        let dir = std::env::temp_dir().join(format!("apk_verify_v2_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("original.apk");
+        std::fs::write(&path, b"original-apk").expect("write original");
+        let tool = dir.join("apksigner.cmd");
+        std::fs::write(
+            &tool,
+            r#"@echo off
+if "%~1"=="verify" (
+  echo Verified using v1 scheme (JAR signing^): true
+  echo Verified using v2 scheme (APK Signature Scheme v2^): false
+  exit /b 0
+)
+set "input="
+set "output="
+:parse
+if "%~1"=="" goto sign
+if "%~1"=="--in" set "input=%~2"
+if "%~1"=="--out" set "output=%~2"
+shift
+goto parse
+:sign
+copy /y "%input%" "%output%" >nul
+"#,
+        )
+        .expect("write v2-failing signer");
+
+        let err = sign_apk_v1v2_with_timeout(
+            &path,
+            &tool,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+        )
+        .expect_err("v2 未通过不能报告签名成功");
+        assert_eq!(err.code, "APK_SIGNER_FAILED");
+        assert_eq!(std::fs::read(&path).expect("read original"), b"original-apk");
         std::fs::remove_dir_all(&dir).ok();
     }
 

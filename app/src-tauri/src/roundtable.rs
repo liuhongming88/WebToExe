@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::brain::{chat_with_usage, load_config};
 use crate::commands::debate::{debate_log_append, DebateRecord};
-use crate::kernel::budget::{BudgetLimits, BudgetVerdict, TaskBudget};
+use crate::kernel::budget::{BudgetVerdict, TaskBudget};
 
 /// 圆桌角色（编译失败：PM → Architect → Coder → QA → Healer；支付页首代：Architect → Coder → QA → Healer）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,25 +204,6 @@ fn now_ts() -> u64 {
         .unwrap_or(0)
 }
 
-/// 把过长源码压成「头 + 尾」，保留错误所在区域（与 brain 同策略，局部自包含避免跨模块改动）。
-fn squeeze_code(code: &str) -> String {
-    const HEAD: usize = 5_000;
-    const TAIL: usize = 12_000;
-    if code.chars().count() <= HEAD + TAIL {
-        return code.to_string();
-    }
-    let head: String = code.chars().take(HEAD).collect();
-    let tail: String = code
-        .chars()
-        .rev()
-        .take(TAIL)
-        .collect::<Vec<char>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{head}\n\n/* …（中间部分已省略）… */\n\n{tail}")
-}
-
 fn clip_chars(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {
@@ -239,7 +220,7 @@ fn build_dossier(requirement: &str, code: &str, error: &str) -> String {
     format!(
         "【用户需求】\n{}\n\n【当前代码】\n```cpp\n{}\n```\n\n【编译报错】\n{}",
         if req.is_empty() { "（未提供，请按报错与代码推断）" } else { &req },
-        squeeze_code(code),
+        crate::brain::squeeze_code(code),
         err
     )
 }
@@ -250,7 +231,7 @@ fn build_first_gen_dossier(requirement: &str, code: &str) -> String {
     format!(
         "【用户需求】\n{}\n\n【首次生成、尚未落盘的代码】\n```html\n{}\n```\n\n【本次会议目标】\n在代码落盘/编译前做首代评审，重点检查：金额计算与精度、订单状态与幂等、支付回调验签与重放、失败重试、并发与重复提交。",
         if req.is_empty() { "（未提供，请从代码推断支付页用途）" } else { &req },
-        squeeze_code(code),
+        crate::brain::squeeze_code(code),
     )
 }
 
@@ -325,7 +306,10 @@ pub async fn convene_roundtable(code: &str, error: &str, requirement: &str) -> R
     let dossier = build_dossier(requirement, code, error);
     let mut speeches: Vec<RoundSpeech> = Vec::new();
     let mut tokens_total: u64 = 0;
-    let mut budget = TaskBudget::new(BudgetLimits::default());
+    // 圆桌预算参数与主脑统一：读 kernel::config（budget.json），不再硬编码 default()。
+    // roundtable 作为独立子流程始终有预算门禁（不像主脑循环可关闭 L6 回退旧路径），
+    // 用 normalized() 把用户可能设的全 0 补回硬底。
+    let mut budget = TaskBudget::new(crate::kernel::config::load().normalized().limits);
 
     for role in RoundRole::ORDER {
         let mut cfg_i = cfg.clone();
@@ -448,7 +432,7 @@ pub async fn convene_first_generation(code: &str, requirement: &str) -> Roundtab
     let dossier = build_first_gen_dossier(requirement, code);
     let mut speeches: Vec<RoundSpeech> = Vec::new();
     let mut tokens_total: u64 = 0;
-    let mut budget = TaskBudget::new(BudgetLimits::default());
+    let mut budget = TaskBudget::new(crate::kernel::config::load().normalized().limits);
 
     for role in RoundRole::FIRST_GEN_ORDER {
         let system = role.system_first_gen();

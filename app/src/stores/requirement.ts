@@ -28,6 +28,11 @@ import {
   type IntentTaskDraft,
   type SlotId,
 } from "../utils/intentUnderstanding";
+import {
+  buildUnifiedIntentIR,
+  renderIRBlock,
+  type UnifiedIntentIR,
+} from "../utils/intentIR";
 import { buildIntentFeedbackContext, retrieveIntentFeedback, calibrateIntentConfidence } from "../utils/intentFeedback";
 import { stripTargetBlock } from "../utils/targetBlock";
 import { useLogStore } from "./log";
@@ -472,15 +477,18 @@ export function uiTypeFromLang(lang: CodeLanguage, text: string): IntentDecision
 /**
  * WHAT 功能域语义（纯函数，与 Rust local_intent 同套关键词）：
  * 从需求文本推导「用户到底要做什么」，先判域、再推技术栈（WHY→HOW）。
- * 优先级：vision > network > audio > game > data > tool（越靠前语义越具体，首个命中即定域）。
+ * 优先级：vision > game > audio > network > data > tool（越靠前语义越具体，首个命中即定域）。
+ * 游戏必须排在 network/audio 之前：「贪吃蛇，纯 Win32 API」里的 “api” 曾把游戏误判成网络/爬虫，
+ * 结果注入「严禁生成游戏」的功能域锁定，模型当场自相矛盾、拒绝写码；「带音效的小游戏」同理。
  */
 export function domainFromText(text: string): IntentDomain {
   const lower = (text || "").toLowerCase();
   const has = (words: string[]) => words.some((k) => lower.includes(k));
   if (has(["人脸", "图像", "识别", "摄像头", "视觉", "opencv", "车牌", "ocr", "文字识别"])) return "vision";
-  if (has(["爬虫", "抓取", "网络", "请求", "下载", "http", "api", "接口", "网页抓取"])) return "network";
-  if (has(["音乐", "音频", "声音", "语音", "播放器", "录音", "音效", "midi", "唱歌"])) return "audio";
   if (has(["打地鼠", "贪吃蛇", "五子棋", "扫雷", "井字棋", "小游戏", "游戏", "俄罗斯方块", "飞机大战", "跳一跳", "2048"])) return "game";
+  if (has(["音乐", "音频", "声音", "语音", "播放器", "录音", "音效", "midi", "唱歌"])) return "audio";
+  // 不收录裸 “api”：Win32 API / 系统 API 是本地调用，不是网络需求（真机误判来源）。
+  if (has(["爬虫", "抓取", "网络", "请求", "下载", "http", "接口", "网页抓取"])) return "network";
   if (has(["数据", "大屏", "看板", "dashboard", "驾驶舱", "可视化", "报表", "图表", "统计", "可视化看板", "数据可视化"])) return "data";
   if (has(["计算器", "工具", "记事本", "转换器", "二维码", "生成器", "编辑器", "闹钟", "倒计时"])) return "tool";
   return "";
@@ -2346,6 +2354,8 @@ export const useRequirementStore = defineStore("requirement", {
     intentSlotState: null as IntentSlotState | null,
     /** P0-9 决策可观测：最近一次意图判定依据（需求卡展示「为什么这么判」） */
     intentTrace: null as IntentTrace | null,
+    /** 意图唯一事实源：动作/语言/语义/排除项一处收敛，供执行层与验收层共同消费 */
+    intentIR: null as UnifiedIntentIR | null,
     /** 最近一次真实模型返回的多步骤任务草稿；本地兜底不会编造任务。 */
     intentTasks: [] as IntentTaskDraft[],
   }),
@@ -2763,6 +2773,22 @@ export const useRequirementStore = defineStore("requirement", {
           channel: { brain: !!brain, freePool: !!freePool, webAi: !!webAi },
           ts: Date.now(),
         };
+        // 【智能对齐 · 修复2】构建意图唯一事实源：把规则裁决 + 副脑语义 + 用户回显
+        // 收敛为一份 IR，强制走归一化/否定对比/指代消解。执行 prompt 与验收
+        // 从同一份取值，杜绝「动作一套、语言一套、契约又一套」的漂移。
+        this.intentIR = buildUnifiedIntentIR({
+          raw: effective,
+          action: this.intentAction?.action ?? "",
+          language: decision.language,
+          uiType: decision.ui_type,
+          domain: decision.domain,
+          intentType: decision.intent_type,
+          source: decision.source,
+          confidence: decision.confidence,
+          agent: brain ?? webAi ?? null,
+          echo: this.intentEcho,
+          recent: this.recentDialogue,
+        });
         return decision;
       } finally {
         if (congestedNotice) clearTimeout(congestedNotice);

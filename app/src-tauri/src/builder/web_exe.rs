@@ -140,52 +140,65 @@ async fn run_cancellable(
     cancel: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> Result<std::process::Output, AppError> {
+    use tokio::io::AsyncReadExt;
+
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    cmd.kill_on_drop(true);
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
-    // 先取出 stdout/stderr 管道句柄（否则 kill 后子进程写满管道会阻塞 reaping），
-    // 再单独 await 它们读尽——避免 child 被 move 进 select! 后无法在 kill 臂再引用。
-    use tokio::io::AsyncReadExt;
-    let out_bytes = if let Some(mut so) = child.stdout.take() {
+
+    // 两路管道立即并发排空；主任务不等 EOF，超时/取消才能覆盖整个进程生命周期。
+    let mut stdout = child.stdout.take();
+    let mut out_task = tokio::spawn(async move {
         let mut buf = Vec::new();
-        let _ = so.read_to_end(&mut buf).await;
+        if let Some(stream) = stdout.as_mut() {
+            let _ = stream.read_to_end(&mut buf).await;
+        }
         buf
-    } else {
-        Vec::new()
-    };
-    let err_bytes = if let Some(mut se) = child.stderr.take() {
+    });
+    let mut stderr = child.stderr.take();
+    let mut err_task = tokio::spawn(async move {
         let mut buf = Vec::new();
-        let _ = se.read_to_end(&mut buf).await;
+        if let Some(stream) = stderr.as_mut() {
+            let _ = stream.read_to_end(&mut buf).await;
+        }
         buf
-    } else {
-        Vec::new()
-    };
-    let deadline = tokio::time::Instant::now() + timeout;
-    let sleep_deadline = tokio::time::sleep_until(deadline);
-    let cancel_watcher = wait_cancel_pub(cancel);
-    // 等退出 + 取消 + 超时三选一（管道已在上方读尽，这里只等退出码与终态归因）
-    let outcome: Result<Option<std::process::ExitStatus>, AppError> = tokio::select! {
-        r = child.wait() => Ok(Some(r.map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?)),
-        _ = sleep_deadline => {
+    });
+
+    let status = tokio::select! {
+        r = child.wait() => r.map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?,
+        _ = tokio::time::sleep(timeout) => {
             let _ = child.kill().await;
-            Err(AppError::build_timeout())
+            out_task.abort();
+            err_task.abort();
+            return Err(AppError::build_timeout());
         }
-        _ = cancel_watcher => {
+        _ = wait_cancel_pub(cancel) => {
             let _ = child.kill().await;
-            Err(AppError::new("BUILD_CANCELED", "构建已取消"))
+            out_task.abort();
+            err_task.abort();
+            return Err(AppError::new("BUILD_CANCELED", "构建已取消"));
         }
     };
-    match outcome {
-        Ok(Some(st)) => Ok(std::process::Output {
-            status: st,
-            stdout: out_bytes,
-            stderr: err_bytes,
-        }),
-        Ok(None) => unreachable!("select! 三个分支都给出确定终态"),
-        Err(e) => Err(e),
-    }
+
+    // 正常退出后管道通常立刻 EOF；仍给有界收尾，避免孙进程持有句柄造成二次挂起。
+    let stdout = match tokio::time::timeout(Duration::from_secs(1), &mut out_task).await {
+        Ok(Ok(bytes)) => bytes,
+        _ => {
+            out_task.abort();
+            Vec::new()
+        }
+    };
+    let stderr = match tokio::time::timeout(Duration::from_secs(1), &mut err_task).await {
+        Ok(Ok(bytes)) => bytes,
+        _ => {
+            err_task.abort();
+            Vec::new()
+        }
+    };
+    Ok(std::process::Output { status, stdout, stderr })
 }
 
 /// 取消轮询（与 cpp17 的 wait_cancel 同口径）：每 100ms 查一次标志，置位即返回。
@@ -768,5 +781,74 @@ mod tests {
         assert_eq!(mode_ico("dev").len(), DEV_ICO.len());
         assert_eq!(mode_ico("pro").len(), PRO_ICO.len());
         assert_eq!(mode_ico("").len(), PRO_ICO.len()); // 缺省 pro
+    }
+
+    /// 正常退出仍需完整保留 stdout/stderr，保证下游编译诊断契约不变。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn run_cancellable_collects_both_output_pipes() {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::Out.Write('std-out'); [Console]::Error.Write('std-err')",
+        ]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let output = run_cancellable(&mut cmd, &cancel, Duration::from_secs(5))
+            .await
+            .expect("正常命令必须成功返回");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "std-out");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "std-err");
+    }
+
+    /// 子进程仍持有 stdout/stderr 时，超时也必须生效，不能先等管道 EOF。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn run_cancellable_times_out_before_pipe_eof() {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 3",
+        ]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            run_cancellable(&mut cmd, &cancel, Duration::from_millis(100)),
+        )
+        .await
+        .expect("超时不能依赖子进程关闭输出管道")
+        .expect_err("超过构建时限必须失败");
+        assert_eq!(result.code, "BUILD_TIMEOUT");
+    }
+
+    /// 用户取消同样优先于管道 EOF，且不能误报为编译器错误。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn run_cancellable_cancel_wins_before_pipe_eof() {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 3",
+        ]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            trigger.store(true, Ordering::Relaxed);
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            run_cancellable(&mut cmd, &cancel, Duration::from_secs(5)),
+        )
+        .await
+        .expect("取消不能依赖子进程关闭输出管道")
+        .expect_err("取消后必须停止构建");
+        assert_eq!(result.code, "BUILD_CANCELED");
     }
 }

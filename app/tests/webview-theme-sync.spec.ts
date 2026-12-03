@@ -254,7 +254,7 @@ describe("web_ai_bridge 宿主主题同步", () => {
     expect(document.documentElement.style.colorScheme).toBe("dark");
   });
 
-  it("原生化只覆写「像主题开关」的 localStorage 键，不动无关配置", () => {
+  it("原生开关只拨 DOM，不改站点自己的 localStorage（防止写坏 JSON 配置）", () => {
     const apply = loadThemeModule();
     // loadThemeModule 会清空 localStorage，所以键要在它之后种进去
     localStorage.setItem("darkMode", "false");
@@ -262,8 +262,10 @@ describe("web_ai_bridge 宿主主题同步", () => {
     localStorage.setItem("sidebarCollapsed", "true");
     localStorage.setItem("historyEnabled", "false");
     apply("dark");
-    expect(localStorage.getItem("darkMode")).toBe("true");
-    expect(localStorage.getItem("theme")).toBe("dark");
+    // 站点配置必须原样保留：旧实现按 /theme/ 匹配键名就覆写，
+    // 连 JSON 配置也会被写成 "dark"，站点卡骨架屏/白底浅字且切回不干预也修不回来
+    expect(localStorage.getItem("darkMode")).toBe("false");
+    expect(localStorage.getItem("theme")).toBe("light");
     expect(localStorage.getItem("sidebarCollapsed")).toBe("true");
     expect(localStorage.getItem("historyEnabled")).toBe("false");
     // 平台模式也写入自家键，页面跳转后可自愈
@@ -313,6 +315,11 @@ describe("web_ai_bridge 宿主主题同步", () => {
       // 不清掉的话，下次页面加载会按旧值再强刷一遍
       expect(localStorage.getItem("__wte_theme")).toBeNull();
       expect((window as unknown as { __WTE_THEME_MODE__?: string }).__WTE_THEME_MODE__).toBe("off");
+      // 原生开关必须原样还回去：只删样式却留下 html.dark/data-theme/inline color-scheme，
+      // 站点只有深色语义、没有深色底色 → 白底浅字，内容看不见（真机）
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(document.documentElement.getAttribute("data-theme")).toBeNull();
+      expect(document.documentElement.style.colorScheme).not.toBe("dark");
     });
   });
 });

@@ -791,6 +791,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         ].join("\n")
       : "",
     mcpMountBlock,
+    "【本轮任务边界】只执行最后一条 user 消息描述的任务；历史消息仅为背景，严禁执行或续写其中的旧需求（例如历史里的写代码/做游戏请求）。",
     "【结构化错误铁律】当工具返回 ok:false / success:false 时：",
     "① 优先读 error.context.suggestion 与 error.context.file/line 定位问题并定点修复；",
     "② 禁止在错误信息不明确时盲目重复上一次调用；",

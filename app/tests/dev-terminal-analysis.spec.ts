@@ -185,6 +185,36 @@ describe("DevTerminal ＋ 分析上下文", () => {
   });
 });
 
+describe("模型芯片：切模型后必须跟着变（真机回归）", () => {
+  it("挂载即重读网关配置，不会停留在启动时的旧模型", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const dev = useDevmodeStore();
+    const spy = vi.spyOn(dev, "loadGateway").mockResolvedValue(undefined);
+    mount(DevTerminal, { global: { plugins: [pinia] } });
+    await flushPromises();
+    expect(spy).toHaveBeenCalled();
+  });
+
+  it("手动模式显示具体模型名；自动择优显示「自动择优」而不是代表通道", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const dev = useDevmodeStore();
+    // 挂载会主动重读配置（正是本次修复点），这里拦掉以免覆盖下面预设的芯片状态
+    vi.spyOn(dev, "loadGateway").mockResolvedValue(undefined);
+    dev.gatewayAuto = false;
+    dev.gateway = { baseUrl: "https://api.agnes-ai.cn/v1", model: "agnes-3.0-flash", apiKey: "k" };
+    const w1 = mount(DevTerminal, { global: { plugins: [pinia] } });
+    await flushPromises();
+    expect(w1.find(".mc-name").text()).toBe("agnes-3.0-flash");
+
+    await w1.setProps({});
+    dev.gatewayAuto = true;
+    await nextTick();
+    expect(w1.find(".mc-name").text()).toContain("自动择优");
+  });
+});
+
 describe("NewProjectPopover 打开已有目录", () => {
   it("点击后调用 project.pick 并关闭面板，且不触发创建项目", async () => {
     const pinia = createPinia();

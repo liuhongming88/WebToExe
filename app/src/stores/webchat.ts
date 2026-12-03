@@ -291,12 +291,22 @@ function readHiddenSites(): string[] {
   }
 }
 
+/** 用户指定的默认网页 AI（持久化；未指定时用后端 adapters.json 的 defaultSite） */
+const DEFAULT_SITE_KEY = "__wte_default_web_site";
+function readDefaultSite(): string {
+  try {
+    return (localStorage.getItem(DEFAULT_SITE_KEY) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
 export const useWebchatStore = defineStore("webchat", {
   state: () => ({
     error: "",
     /** 可选站点（由后端 adapters.json 提供） */
     sites: [] as WebSiteInfo[],
-    defaultSite: "",
+    defaultSite: readDefaultSite(),
     /** 当前选中的站点 id */
     currentSite: "",
     /** 已删除（隐藏）的站点 id 列表，持久化在 localStorage，可一键恢复 */
@@ -411,7 +421,11 @@ export const useWebchatStore = defineStore("webchat", {
         const r = await api.getWebSites();
         const hidden = this.hiddenSites;
         this.sites = r.sites.filter((s) => !hidden.includes(s.id));
-        this.defaultSite = r.defaultSite;
+        // 用户在「🌐 网页 AI 站点」里点过「设为默认」→ 以本地设置为准（后端内置值只作兜底）
+        const savedDefault = readDefaultSite();
+        const visibleIds = new Set(this.sites.map((s) => s.id));
+        this.defaultSite =
+          savedDefault && visibleIds.has(savedDefault) ? savedDefault : r.defaultSite;
         const visible = (id: string) => this.sites.some((s) => s.id === id);
         // 当前站点被删除（隐藏）时，自动落到默认站或第一个还存在的站点
         if (!this.currentSite || !visible(this.currentSite)) {
@@ -443,6 +457,17 @@ export const useWebchatStore = defineStore("webchat", {
       } catch (e) {
         const detail = (e as { detail?: string } | null)?.detail?.trim();
         return detail ? `${errMsg(e)}：${detail}` : errMsg(e);
+      }
+    },
+
+    /** 设为默认网页 AI：持久化到本地，之后未手动指定站点时都用它（auto 路由也随之优先）。 */
+    setDefaultSite(siteId: string) {
+      this.defaultSite = siteId;
+      try {
+        if (siteId) localStorage.setItem(DEFAULT_SITE_KEY, siteId);
+        else localStorage.removeItem(DEFAULT_SITE_KEY);
+      } catch {
+        /* 隐私模式：仅在本次会话内生效 */
       }
     },
 

@@ -329,10 +329,11 @@ export const skillsApi = {
       requirement: opts.requirement ?? "",
       steps: opts.steps,
     }),
-  sendWebPrompt: (text: string) =>
+  /** fresh=true：新任务首条需求，先让网页开新对话（隔离上一轮上下文）。修复/重发传 false。 */
+  sendWebPrompt: (text: string, fresh = false) =>
     invoke<{ ok: boolean; mode?: "direct" | "file"; chars?: number; parts?: number; file?: string }>(
       "send_web_prompt",
-      { text },
+      { text, fresh },
     ),
 /** 副脑 RPA 代发：结果经 web-ai-brain-reply 事件回传 */
   sendWebBrainPrompt: (prompt: string, timeoutMs?: number) =>

@@ -2,7 +2,7 @@
 
 use tauri::Emitter;
 
-pub fn emit_toolchain(app: &tauri::AppHandle, id: &str, event: &str, payload: serde_json::Value) {
+pub fn emit_toolchain<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str, event: &str, payload: serde_json::Value) {
     let name = format!("toolchain://{}", event);
     let mut p = payload;
     if let Some(obj) = p.as_object_mut() {

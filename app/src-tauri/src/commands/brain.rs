@@ -262,6 +262,37 @@ pub async fn dev_chat_with_tools(
     model: Option<String>,
 ) -> Result<brain::ToolChatOutcome, AppError> {
     use tauri::Emitter;
+    // 诊断：把本轮真实发给模型的 system / 各条 user 与返回摘要落盘，便于核对「模型到底收到了什么」。
+    {
+        use std::io::Write;
+        let dir = crate::toolchain::manager::app_data_root().join("logs");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("dev-payload.log");
+        let sys = messages
+            .iter()
+            .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
+        let users: Vec<&str> = messages
+            .iter()
+            .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+            .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+            .collect();
+        let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+        let body = format!(
+            "\n=== {:?} model={:?} ===\n[system {}字]\n{}\n[user 共{}条]\n{}\n",
+            std::time::SystemTime::now(),
+            model,
+            sys.chars().count(),
+            cut(sys, 3000),
+            users.len(),
+            users.iter().map(|u| format!("--- user ---\n{}", cut(u, 1500))).collect::<Vec<_>>().join("\n"),
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(body.as_bytes());
+        }
+    }
     // 工具循环也走流式：模型的每一段输出实时回推到终端（dev-stream），
     // 前端早已监听该事件并合并成绿灯行，这里只需把 delta 发出去。
     let stream_handle = app.clone();
@@ -295,6 +326,21 @@ pub async fn dev_chat_with_tools(
                     .map(|c| c.arguments.len())
                     .sum::<usize>();
             brain::dev_note_round(prompt_bytes, out_bytes, o.ok);
+            // 诊断：返回摘要（正文前 800 字 + 工具调用名），与上面的发送报文同文件对照。
+            let dir = crate::toolchain::manager::app_data_root().join("logs");
+            let path = dir.join("dev-payload.log");
+            let tools: Vec<String> = o.tool_calls.iter().map(|c| c.name.clone()).collect();
+            let body = format!(
+                "[return] ok={} tools={:?} content={}字\n{}\n",
+                o.ok,
+                tools,
+                o.content.chars().count(),
+                o.content.chars().take(800).collect::<String>(),
+            );
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                use std::io::Write;
+                let _ = f.write_all(body.as_bytes());
+            }
         }
         Err(_) => brain::dev_note_round(prompt_bytes, 0, false),
     }

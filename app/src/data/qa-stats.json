@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-03 11:20",
-  "rustTests": 1254,
+  "generatedAt": "2026-12-03 19:14",
+  "rustTests": 1265,
   "rustIgnored": 33,
-  "frontendTests": 2636,
+  "frontendTests": 2640,
   "specFiles": 243,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225878,
-  "frontendLines": 111065,
-  "rustLines": 114813,
+  "codeLines": 226276,
+  "frontendLines": 111205,
+  "rustLines": 115071,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,30 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 990,
-  "commitsLast7d": 220,
-  "commitsToday": 11,
+  "gitCommits": 994,
+  "commitsLast7d": 224,
+  "commitsToday": 15,
   "recentCommits": [
+    {
+      "hash": "a235728",
+      "date": "2026-12-03",
+      "subject": "feat(agent): 收敛执行层 — kernel_charge 经 TaskRunner/LoopCapability 编排接入 Capability P"
+    },
+    {
+      "hash": "020eb46",
+      "date": "2026-12-03",
+      "subject": "feat(agent): 引入 Execution Capability Pod（Harness 化能力舱，内建实现）"
+    },
+    {
+      "hash": "149b850",
+      "date": "2026-12-03",
+      "subject": "fix: 收敛主脑编排与检查点职责"
+    },
+    {
+      "hash": "dd102ed",
+      "date": "2026-12-03",
+      "subject": "chore: 同步 9.2.0 发版构建后的 QA 统计"
+    },
     {
       "hash": "63323ef",
       "date": "2026-12-03",
@@ -51,32 +71,12 @@
       "hash": "726bcd9",
       "date": "2026-12-03",
       "subject": "fix: 代码预览同步中栏生成代码并修复保存按钮失灵 - AI 整份写入时切回预览模型不再被旧文件标签守卫拦截 - 无磁盘文件时保存按钮回退为保存并编译 - 补"
-    },
-    {
-      "hash": "85dc5da",
-      "date": "2026-12-03",
-      "subject": "fix: 分析项目请求不再被误送进代码生成链路 - 关键实现是分析对象不再判成交付动词 - 纯分析请求正确走只读 analyzeWithTools - 补 3 "
-    },
-    {
-      "hash": "4aeaa4e",
-      "date": "2026-12-03",
-      "subject": "fix: 修复网页深色灰雾、儿童浮层被压与引导层级乱套"
-    },
-    {
-      "hash": "b435e73",
-      "date": "2026-12-03",
-      "subject": "chore: 同步 9.2.0 发版构建后的 QA 统计"
-    },
-    {
-      "hash": "b2acf6c",
-      "date": "2026-12-03",
-      "subject": "feat: V9.2 统一版本并完善开发者意图链路与专业模式双通道兜底"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-20",
-      "n": 23
+      "n": 21
     },
     {
       "date": "11-21",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 11
+      "n": 15
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 397 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 401 次提交",
       "untagged": true
     },
     {
@@ -179,12 +179,12 @@
       "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 147,
+  "rustFiles": 150,
   "stores": 103,
   "components": 95,
   "apiModules": 22,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（150 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（243 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",

@@ -146,29 +146,58 @@
     return out;
   }
 
+  /** 记录站点原生主题状态：原生开关一旦拨过，切回「不干预」时必须原样还回去。
+   *  旧实现只删注入样式，却把 html.dark / data-theme / inline color-scheme 留在页面上，
+   *  站点只吃到「深色语义」却没有配套深色底色 → 白底浅字，文字看不见（真机）。 */
+  var THEME_ORIG_KEY = "__WTE_THEME_ORIG__";
+  function captureThemeOrigin() {
+    var root = document.documentElement;
+    if (!root || window[THEME_ORIG_KEY]) return;
+    var classes = {};
+    ["dark", "dark-mode", "theme-dark"].forEach(function (c) {
+      classes[c] = root.classList.contains(c);
+    });
+    window[THEME_ORIG_KEY] = {
+      classes: classes,
+      dataTheme: root.getAttribute("data-theme"),
+      dataBsTheme: root.getAttribute("data-bs-theme"),
+      colorScheme: root.style.getPropertyValue("color-scheme"),
+      colorSchemePriority: root.style.getPropertyPriority("color-scheme"),
+    };
+  }
+  function restoreThemeOrigin() {
+    var root = document.documentElement;
+    if (!root) return;
+    var o = window[THEME_ORIG_KEY];
+    if (!o) {
+      // 旧版本残留（页面早于本版本就被改过、没有快照）：只撤 inline color-scheme。
+      // 站点几乎不会用 inline 写它，剩下的只可能是我们注入的——它正是「白底浅字」的直接原因。
+      try { root.style.removeProperty("color-scheme"); } catch (e) { /* noop */ }
+      return;
+    }
+    Object.keys(o.classes).forEach(function (c) {
+      root.classList.toggle(c, !!o.classes[c]);
+    });
+    if (o.dataTheme == null) root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", o.dataTheme);
+    if (o.dataBsTheme == null) root.removeAttribute("data-bs-theme");
+    else root.setAttribute("data-bs-theme", o.dataBsTheme);
+    if (o.colorScheme) root.style.setProperty("color-scheme", o.colorScheme, o.colorSchemePriority || "");
+    else root.style.removeProperty("color-scheme");
+    window[THEME_ORIG_KEY] = null;
+  }
+
   /** 原生化尝试：切站点自己的主题开关（html 类名 / data-* / color-scheme / 自家 localStorage）。 */
   function nativeApply(dark) {
+    captureThemeOrigin();
     var root = document.documentElement;
     var mode = dark ? "dark" : "light";
     ["dark", "dark-mode", "theme-dark"].forEach(function (c) { root.classList.toggle(c, dark); });
     root.setAttribute("data-theme", mode);
     root.setAttribute("data-bs-theme", mode);
     root.style.colorScheme = mode;
-    // 站点把主题存在自家 localStorage：只覆写「键名像主题开关」的键，避免误伤无关配置
-    try {
-      var re = /theme|dark|night|color.?scheme/i;
-      for (var i = 0; i < localStorage.length; i++) {
-        var k = localStorage.key(i);
-        if (!k || !re.test(k)) continue;
-        var v = String(localStorage.getItem(k) || "").toLowerCase();
-        if (v === "dark" || v === "light") localStorage.setItem(k, dark ? "dark" : "light");
-        else if (v === "black" || v === "white") localStorage.setItem(k, dark ? "black" : "white");
-        else if (v === "true") localStorage.setItem(k, dark ? "true" : "false");
-        else if (v === "false") localStorage.setItem(k, dark ? "true" : "false");
-        else if (v === "1") localStorage.setItem(k, dark ? "1" : "0");
-        else if (v === "0") localStorage.setItem(k, dark ? "1" : "0");
-      }
-    } catch (e) { /* 个别站点禁用存储 */ }
+    // 不再改站点自己的 localStorage：过去只要键名含 theme/dark，就把值覆写成 dark/light，
+    // 会连 JSON 配置一起写坏（站点卡在骨架屏/白底浅字，且切回「不干预」也修不回来）。
     try { document.dispatchEvent(new CustomEvent("wte:theme", { detail: { mode: mode } })); } catch (e) { /* noop */ }
   }
 
@@ -507,7 +536,42 @@
   }
 
   var _lastApplied = null; // 上次完整应用过的模式（去重）
+  var _gaveUp = false; // 本页已证实深色适配不可读 → 不再强刷（模块内状态，换页/重载自然复位）
+  /** 解析 css 颜色亮度（0~1）；透明 / 无法解析 → null */
+  function cssLuminance(css) {
+    var m = /rgba?\(([^)]+)\)/.exec(String(css || ""));
+    if (!m) return null;
+    var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+    if (p.length < 3 || isNaN(p[0]) || isNaN(p[1]) || isNaN(p[2])) return null;
+    if (p.length >= 4 && p[3] === 0) return null;
+    return (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255;
+  }
+  /** 可读性探测：页面底色与大部分可见文字颜色过近 → 内容看不清（白底浅字/深底深字）。
+   *  真机上站点常「只吃一半深色语义」：文字变浅、底色仍白，body 自检不一定能抓到，
+   *  这里按可见文字抽样复核。抽样不足（如 jsdom 无布局）时保持不判负。 */
+  function sampleContrastBroken() {
+    var docEl = document.documentElement;
+    var b = document.body;
+    var bg = b ? cssLuminance(getComputedStyle(b).backgroundColor) : null;
+    if (bg === null && docEl) bg = cssLuminance(getComputedStyle(docEl).backgroundColor);
+    if (bg === null) return false;
+    var els = document.querySelectorAll("p,span,a,button,li,h1,h2,h3,strong,em,label,td,th");
+    var sampled = 0, low = 0;
+    for (var i = 0; i < els.length && sampled < 200; i++) {
+      var el = els[i];
+      if (!el || !el.textContent || !el.textContent.trim()) continue;
+      var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (rect && (rect.width < 2 || rect.height < 2)) continue;
+      var l = cssLuminance(getComputedStyle(el).color);
+      if (l === null) continue;
+      sampled++;
+      if (Math.abs(l - bg) < 0.18) low++;
+    }
+    return sampled >= 8 && low / sampled >= 0.6;
+  }
   function applyHostTheme(mode) {
+    // 本页已证实「深色适配不可读」→ 不再强刷，保持站点原生配色（宿主后续补推也拦掉）
+    if (mode !== "off" && _gaveUp) return;
     // V8.4.45：`off` = 宿主不干预站点配色。
     // 网页只是插件，站点自己白就白、深就深；平台主题绝不能被网页牵走，
     // 反过来我们也不再硬改站点的底色/文字色（过去那套 forcedCss + 白底根治
@@ -523,6 +587,11 @@
       if (st) st.remove();
       var inv = document.getElementById("__wte_invert");
       if (inv) inv.remove();
+      // 关键：把我们拨过的原生开关还回去，否则 html.dark/data-theme/inline color-scheme
+      // 会留在页面上，站点只有深色语义没有深色底色 → 白底浅字、内容看不见。
+      restoreThemeOrigin();
+      // 用户显式关掉跟随后再打开，允许重新尝试（不可读时会再次自动回退）
+      _gaveUp = false;
       return;
     }
     mode = mode === "dark" || mode === "kid" ? mode : "light";
@@ -582,6 +651,25 @@
     if (dark) {
       wfTeardown(); // 清残留（上次可能停在手段 1 / 手段 3）
       wfStart(palette(mode)); // 手段 3 主力
+      // 可读性兜底：个别站点只吃一半深色语义（文字变浅、底色仍白）→ 白底浅字看不见内容。
+      // 1.2s 后实测 body 底色/字色，对比度不足就整体回退站点原生配色，并标记本页不再强刷。
+      setTimeout(function () {
+        if (window.__WTE_THEME_MODE__ !== mode || _gaveUp) return;
+        var b = document.body;
+        if (!b) return;
+        var cs = getComputedStyle(b);
+        var bl = cssLuminance(cs.backgroundColor);
+        var fl = cssLuminance(cs.color);
+        var bodyBad = bl !== null && fl !== null && Math.abs(bl - fl) < 0.3;
+        if (!bodyBad && !sampleContrastBroken()) return;
+        _gaveUp = true;
+        wfTeardown();
+        var badStyle = document.getElementById("__wte_theme");
+        if (badStyle) badStyle.remove();
+        restoreThemeOrigin();
+        window.__WTE_THEME_MODE__ = "off";
+        try { console.warn("[WTE] 站点深色适配对比度过低，已回退站点原生配色"); } catch (e) { /* noop */ }
+      }, 1200);
     } else {
       wfTeardown();
     }
@@ -631,7 +719,10 @@
   if (!window.__WTE_THEME_WD__) {
     window.__WTE_THEME_WD__ = setInterval(function () {
       var m = window.__WTE_THEME_MODE__;
-      if (!m || !document.documentElement) return;
+      // off = 宿主不干预；_gaveUp = 本页深色已证实不可读并回退原生。
+      // 两种情况都绝不能再灌强制 CSS，否则「不干预」和可读性兜底会被看门狗每 1.5s 重新覆盖，
+      // 页面永远停在错误配色上（真机：白底浅字、像被一层白雾遮住）。
+      if (!m || m === "off" || _gaveUp || !document.documentElement) return;
       if (!document.getElementById("__wte_theme")) {
         if (m === "kid") {
           setThemeStyle(

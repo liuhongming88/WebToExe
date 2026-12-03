@@ -23,6 +23,9 @@ path = "src/bin/evolve_launcher.rs"
 custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
