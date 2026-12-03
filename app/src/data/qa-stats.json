@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03 08:47",
+  "generatedAt": "2026-12-03 09:21",
   "rustTests": 1254,
   "rustIgnored": 33,
   "frontendTests": 2609,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 980,
-  "commitsLast7d": 210,
-  "commitsToday": 1,
+  "gitCommits": 981,
+  "commitsLast7d": 211,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "b2acf6c",
+      "date": "2026-12-03",
+      "subject": "feat: V9.2 统一版本并完善开发者意图链路与专业模式双通道兜底"
+    },
     {
       "hash": "5d171c0",
       "date": "2026-12-03",
@@ -66,17 +71,12 @@
       "hash": "e4cf60b",
       "date": "2026-12-02",
       "subject": "fix(dev): 开发者模式直走 API——意图理解只问副脑(brainOnly)，不再降级免费池/网页AI"
-    },
-    {
-      "hash": "a333d87",
-      "date": "2026-12-02",
-      "subject": "feat(gateway): 免费模型目录每 6h 自动同步 + 修好雷达发现池的上游 model id"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-20",
-      "n": 25
+      "n": 23
     },
     {
       "date": "11-21",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 1
+      "n": 2
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 387 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 388 次提交",
       "untagged": true
     },
     {
