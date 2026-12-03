@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // System Matrix 数据大屏契约：数字必须来自 src/data/qa-stats.json（构建时由
 // scripts/gen-qa-stats.mjs 从代码实测生成），零手填死值。
-// 2026-11-30 V9.1：SystemMatrix 已重构为「核心指标 + 态势仪表 + 智能体中枢 +
-// 记忆系统 + 安全四阵地」新设计，本测试同步更新为新契约（旧 .cap / V9.0 清单已删除）。
+// 2026-12-03 V9.2：同步「核心指标 + 态势仪表 + 智能体中枢 + 工程闭环 +
+// 记忆系统 + 安全四阵地」当前设计（旧功能落地分布已删除）。
 import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
@@ -15,11 +15,11 @@ beforeEach(() => {
 
 describe("System Matrix 数据大屏", () => {
   it("渲染的数量与 qa-stats.json 完全一致（无手填死值）", () => {
-    const w = mount(SystemMatrix, { props: { visible: true, version: "8.2.0" } });
+    const w = mount(SystemMatrix, { props: { visible: true, version: "9.2.0" } });
     const text = w.text();
     const n = (x: number) => x.toLocaleString("en-US");
 
-    expect(text).toContain("v8.2.0");
+    expect(text).toContain("V9.2");
     // 核心指标 tag（静态完整数字，不走进度动画——动画只作用于 hero 数值）
     expect(text).toContain(`${n(qaStats.rustTests)} Rust`);
     expect(text).toContain(`${n(qaStats.frontendTests)} 前端`);
@@ -49,6 +49,11 @@ describe("System Matrix 数据大屏", () => {
     // 安全四阵地（新设计）
     expect(text).toContain("主脑不乱说");
     expect(text).toContain("网关不乱给");
+    // V9.2 新能力同步上屏，避免看板仍停留在旧版功能口径
+    expect(w.findAll(".cap-item").length).toBe(8);
+    for (const label of ["内嵌系统终端", "逐块 Diff 审查", "Python 离线回退", "语义代码索引", "并行只读子代理", "OpenMotion 可选"]) {
+      expect(text).toContain(label);
+    }
   });
 
   it("安全四阵地逐条可见（不再使用手填的功能落地分布）", () => {

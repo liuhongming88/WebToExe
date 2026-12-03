@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-03 06:25",
+  "generatedAt": "2026-12-03 08:47",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2603,
-  "specFiles": 237,
+  "frontendTests": 2609,
+  "specFiles": 238,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225630,
-  "frontendLines": 110833,
-  "rustLines": 114797,
+  "codeLines": 225743,
+  "frontendLines": 110930,
+  "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 979,
-  "commitsLast7d": 209,
-  "commitsToday": 0,
+  "gitCommits": 980,
+  "commitsLast7d": 210,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "5d171c0",
+      "date": "2026-12-03",
+      "subject": "feat: 完善开发闭环与可选插件边界"
+    },
     {
       "hash": "c5a9c8a",
       "date": "2026-12-02",
@@ -66,11 +71,6 @@
       "hash": "a333d87",
       "date": "2026-12-02",
       "subject": "feat(gateway): 免费模型目录每 6h 自动同步 + 修好雷达发现池的上游 model id"
-    },
-    {
-      "hash": "bbdf21c",
-      "date": "2026-12-02",
-      "subject": "fix(gateway): 免费池清理失效模型 + 连接失败不再 6 小时冷宫 + 预算向可用来源倾斜"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 0
+      "n": 1
     }
   ],
   "tags": [
     {
-      "tag": "v9.1.1",
-      "date": "2026-12-02",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 386 次提交",
+      "tag": "v9.2.0",
+      "date": "2026-12-03",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 387 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 22,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（237 个 spec）",
+    "frontend": "vitest list --json（238 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

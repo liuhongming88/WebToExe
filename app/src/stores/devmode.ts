@@ -739,7 +739,8 @@ export const useDevmodeStore = defineStore("devmode", {
       }
       this.streamIndex = -1;
       this.streamCount = 0;
-      // 新一轮从「深度思考」起步：首 token 到达前不能谎报极速生成
+      // 新一轮从等待当前模型响应起步：上一轮的思考/正文状态不得冒充本轮进度。
+      this.reasonSeen = false;
       this.streamSeenText = false;
     },
     /** 读取已保存的网关配置（与设置页共用同一份 brain 配置） */
@@ -1885,7 +1886,10 @@ export const useDevmodeStore = defineStore("devmode", {
      * 回退策略：构建类请求在网关不支持 function calling / 循环失败时可回退 generate；
      * 分析类请求走 analyzeWithTools，任何失败都明确停止，绝不回退纯文本。
      */
-    async generateWithTools(requirement: string): Promise<boolean> {
+    async generateWithTools(
+      requirement: string,
+      preflight?: { brainHint: BrainActionHint | null },
+    ): Promise<boolean> {
       let req = requirement.trim();
       if (!req) return false;
       // 平台附加的「本次操作目标」不是用户需求：意图判定 / 闲聊判定 / 需求理解用 body，
@@ -1953,15 +1957,12 @@ export const useDevmodeStore = defineStore("devmode", {
       // tailscale_status 等工具。不能被 CHAT 短路成只回话。
       const utility = !WANTS_CODE_RE.test(body) && UTILITY_INTENT_RE.test(body);
       if (utility) await useSkillsStore().preload("windows_toolbox");
-      // 【副脑前置理解】开发者模式也不能只靠正则猜词：先问副脑「用户要我执行什么动作」。
-      // 副脑判 chat/question（能力问询/元问题/追问）且够自信时，即便正则因「写看板/优化」等
-      // 词判成 create/modify，也拦下走纯对话——否则「问能力」会进工具循环空转烧 token。
-      // 受控 3s 超时：副脑慢/挂时降级正则（至少不比现状差），绝不卡主流程。
-      let brainHint: BrainActionHint | null = null;
-      // 规则已足够确定的闲聊（「你好」P0 判 chat 90）不再打副脑：白等 3s 超时，
-      // 下游本来就会直接 chatOnly。只有模棱两可的输入才值得问一次副脑。
+      // 【副脑前置理解】总控已完成 brainOnly 解析时直接复用同一份 Intent IR，
+      // 不再串行重问一次；直接调用本方法的队列/续跑入口才在这里做 3s 受控兜底。
+      // 副脑判 chat/question 且够自信时仍可压过正则，避免能力问询进入工具循环空转。
+      let brainHint: BrainActionHint | null = preflight?.brainHint ?? null;
       const ruleChat = isPureChatTurn(body);
-      if (!ruleChat) {
+      if (!ruleChat && !preflight) {
         try {
           const probed = await Promise.race([
             api.routeIntent(body),
@@ -2041,7 +2042,8 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
-      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
+      this.reasonSeen = false;
+      this.streamSeenText = false; // 开跑即等待模型返回，收到思考或正文后按真实阶段改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;

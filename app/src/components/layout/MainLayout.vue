@@ -2025,8 +2025,8 @@ onBeforeUnmount(() => {
 /* 无边框窗口（decorations:false）没有系统描边与阴影，用 1px 内描边收边，
    否则深色界面会和桌面糊在一起、看不出窗口边界 */
 .layout { position: relative; display: flex; flex-direction: column; height: calc(100vh / var(--ui-scale, 1)); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
-/* 最外层三栏 Flex 容器：min-width:0 允许中栏在 flex 里收缩到 0，
-   否则长代码行会把中栏按 min-content 撑宽，挤爆右栏（最大化不换行 Bug 的根因） */
+/* 最外层三栏 Flex 容器允许正常收缩；中栏实际下限由 .center 的 640px 约束，
+   避免长代码行按 min-content 撑宽布局、挤爆右栏。 */
 .body { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 /* 拖拽分隔线期间禁止误选中文本，并统一光标 */
 .body.resizing { user-select: none; cursor: col-resize; }
@@ -2181,15 +2181,14 @@ onBeforeUnmount(() => {
 
 .main-content { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 /* 工作区容器：引导蒙层的定位锚点 */
-.work-zone { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; }
+.work-zone { flex: 1; display: flex; min-width: 640px; min-height: 0; position: relative; }
 
 /* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
   flex: 1; display: flex; flex-direction: column;
-  /* 中栏只负责填满 work-zone：这里不能再写「640px 硬最小宽度」。
-     硬最小宽只会让中栏在窄视口溢出父容器、盖住右栏（右栏是兄弟节点，不会被挤走）。
-     640px 的可读下限由拖拽逻辑（CENTER_MIN_W）和右栏宽度上限共同保证。 */
-  min-width: 0;
+  /* 与 CENTER_MIN_W 一致：CSS 也保底 640px，窗口缩小时由右栏优先收缩，
+     不再只靠拖拽脚本约束，避免终端工具按钮因中栏过窄折成两行。 */
+  min-width: 640px;
   min-height: 0;
   border-right: 1px solid var(--line);
   /* 蓝图网格：只在画布底层铺极淡十字线，网页/终端自身内容不受影响 */
@@ -2544,11 +2543,11 @@ onBeforeUnmount(() => {
 
 /* ========== 右栏（代码预览 + 执行日志抽屉） ========== */
 .right {
-  /* 常规窗口固定 420px；窄视口下与中栏各占一半，避免代码栏压住对话框。
+  /* 常规窗口上限 420px；空间不足时右栏优先收缩，中栏保持至少 640px。
      用「父容器百分比 + 420 上限」而不是 vw：CSS zoom 下 vw 按未缩放视口算，
      会多占 10% 把中栏挤扁；百分比基于 .main-content 实际布局宽度，缩放无关。
      上限 420 保证最小化/还原时宽度稳定（原 29% 会随窗口漂移）。 */
-  width: 50%; max-width: 420px; min-width: 260px; flex-shrink: 0;
+  width: 50%; max-width: 420px; min-width: 260px; flex-shrink: 1;
   display: flex; flex-direction: column;
   transition: width 0.2s ease, min-width 0.2s ease;
   overflow: hidden; position: relative;
@@ -2562,7 +2561,6 @@ onBeforeUnmount(() => {
 /* 拖拽调宽时关掉宽度过渡，避免跟手延迟 */
 .body.resizing .right { transition: none; }
 .body.resizing .rail, .body.resizing .split-l { transition: none; }
-/* 窄视口下右栏宽度已由 clamp(260px, 36vw, 420px) 主动收窄，无需再改 min-width */
 /* 儿童模式：右栏整体从布局中移除（组件仍挂载，Webview 后台静默运行） */
 .main-content.kid-mode .right { display: none; }
 .main-content.kid-mode .kid-center { border-right: none; }

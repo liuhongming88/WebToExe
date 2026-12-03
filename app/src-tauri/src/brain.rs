@@ -8328,13 +8328,27 @@ where
         std::collections::BTreeMap::new();
     let mut buf = String::new();
     let mut stream = resp.bytes_stream();
-    let mut last_byte = std::time::Instant::now();
+    let started = std::time::Instant::now();
+    let mut last_byte = started;
+    let mut got_first = false;
     loop {
-        // 单块 90s 看门狗：上游思考太久也不算死；真的一个字不吐就当失败交给上层重试
-        let next = tokio::time::timeout(Duration::from_secs(90), stream.next()).await;
+        // 与普通开发者流式请求共用首字/卡顿预算：工具闭环不再单独等 90s 才处理无响应。
+        let budget_ms = if got_first {
+            stall_timeout_ms(&endpoint)
+        } else {
+            FIRST_TOKEN_TIMEOUT_MS
+        };
+        let next = tokio::time::timeout(Duration::from_millis(budget_ms), stream.next()).await;
         match next {
             Ok(Some(Ok(bytes))) => {
                 last_byte = std::time::Instant::now();
+                if !got_first {
+                    got_first = true;
+                    diag(&format!(
+                        "[brain] dev tools 首字延迟 {}ms（预算 {budget_ms}ms）",
+                        started.elapsed().as_millis()
+                    ));
+                }
                 buf.push_str(&String::from_utf8_lossy(&bytes));
                 while let Some(pos) = buf.find('\n') {
                     let line = buf[..pos].trim_end_matches('\r').to_string();
@@ -8420,10 +8434,12 @@ where
             Ok(None) => break,
             Err(_) => {
                 let waited = last_byte.elapsed().as_secs();
-                return Err(AppError::new(
-                    "BRAIN_STREAM_INTERRUPTED",
-                    format!("工具循环流式响应 {waited}s 无新数据"),
-                ));
+                let reason = if got_first {
+                    format!("工具循环流式卡顿超时（{waited}s 无新数据，预算 {budget_ms}ms）")
+                } else {
+                    format!("工具循环首字超时（>{FIRST_TOKEN_TIMEOUT_MS}ms 未收到首字）")
+                };
+                return Err(AppError::new("BRAIN_STREAM_INTERRUPTED", reason));
             }
         }
     }

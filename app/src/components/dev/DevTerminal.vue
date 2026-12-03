@@ -445,19 +445,30 @@ const canResume = computed(() => {
 });
 
 /**
- * 等待计时：dev.busy 一开跑就起表，每秒 +1；收工归零。
- * 用户口径「把等待时间优化一下」——原来只有一句「正在极速生成中」，等 40 秒也不知道是卡死还是在跑，
- * 现在至少给一个可核对的时间刻度；超过 30 秒再补一句「工具链还在跑，别关窗口」。
+ * 等待计时：dev.busy 或发送前置一开始就走表，每秒 +1；收工归零。
+ * 超过 30 秒按当前真实阶段补充说明；未收到模型内容时给出停止/换模型建议，
+ * 不再把模型等待误报成工具链仍在运行。
  */
 const busySec = ref(0);
 let busyTicker: ReturnType<typeof setInterval> | null = null;
 /**
- * 发送瞬间的「思考中」占位：send() 一进来就置 true，让 gen-hint 立即亮起来。
- * 问题根源：generateWithTools 里 busy=true 要等副脑 routeIntent（3s 超时）+ 意图分类跑完
- * 才置位，这段前置里 busy 还是 false，用户发消息后好几秒看不到任何反馈（以为出 bug）。
- * sending 负责盖住这段空白；dev.busy 一旦置位就交棒给 busy，sending 归 false。
+ * 发送瞬间立即亮出阶段提示：总控 brainOnly 意图解析、检查点与任务准备期间
+ * dev.busy 尚未置位，由 sending 覆盖这段前置；busy 接棒后自动交棒。
  */
 const sending = ref(false);
+/** 等待文案必须反映真实阶段，不能让所有前置/首字等待都长期停在「深度思考」。 */
+const busyText = computed(() => {
+  if (dev.streamSeenText) return "正在极速生成中";
+  if (dev.reasonSeen) return "模型正在思考，思路会持续显示";
+  if (sending.value && !dev.busy) return "正在理解需求并启动任务";
+  return "任务已启动，等待模型返回内容";
+});
+const slowText = computed(() => {
+  if (sending.value && !dev.busy) return "准备时间较长，可在右侧执行日志查看当前步骤";
+  if (dev.streamSeenText) return "内容仍在生成，可随时停止";
+  if (dev.reasonSeen) return "仍在接收思考内容；等待正文时可停止重试";
+  return "仍未收到模型内容，可停止后切换模型重试";
+});
 watch(
   () => dev.busy,
   (busy) => {
@@ -675,8 +686,8 @@ watch([() => centerLines.value.length, tailLen], scrollToEnd);
 async function send() {
   const text = draft.value.trim();
   if (!canSend.value) return;
-  // 立即亮「深度思考」提示：dispatch 里 busy 要等副脑 routeIntent（3s 超时）跑完才置位，
-  // 这几秒用户会误以为没反应。sending 先顶上，busy 置位后自动交棒。
+  // dispatch 要先完成意图解析与任务准备才置 busy；sending 先展示真实前置阶段，
+  // busy 置位后自动交棒，不再把整段等待统称为「深度思考」。
   sending.value = true;
   const hasTargets = analysisTargets.value.length > 0;
   // 🎨 视觉链路自动接线：附加了图片 + 说「照着做/复刻/仿制」→ 主动提取 UI 设计令牌，
@@ -1192,14 +1203,14 @@ onUnmounted(() => {
           ✕
         </button>
       </div>
-      <!-- 生成中提示：发送瞬间立即亮（sending 占位盖住副脑前置理解的空白），
-           busy 置位后交棒；首 token 前说「深度思考」，开始冒字才说「极速生成」 -->
+      <!-- 阶段提示：需求准备 / 等待首段 / 思考链 / 正文分别如实展示；
+           超过 30 秒给出可执行的停止与换模型建议，不再笼统声称工具链仍在运行。 -->
       <div v-if="dev.busy || sending" class="gen-hint" :class="{ thinking: !dev.streamSeenText }">
         <span class="wand">{{ dev.streamSeenText ? "🪄" : "🧠" }}</span>
-        <span>{{ dev.streamSeenText ? "正在极速生成中" : "WebToExeLhm 正在深度思考，请稍后" }}</span>
+        <span>{{ busyText }}</span>
         <span class="elapsed" :title="`已等待 ${busySec} 秒`">{{ busySec }}s</span>
         <span v-if="queue.pending.length" class="queue-count">· 已排队 {{ queue.pending.length }}</span>
-        <span v-if="busySec >= 30" class="slow-note">· 工具链还在跑，别关窗口</span>
+        <span v-if="busySec >= 30" class="slow-note">· {{ slowText }}</span>
         <span class="dots"><i>.</i><i>.</i><i>.</i></span>
       </div>
       <div class="composer" :class="{ busy: dev.busy }" @click.stop>
@@ -1919,7 +1930,7 @@ onUnmounted(() => {
 .pop.mention-pop .pop-item { display: flex; align-items: center; gap: 8px; width: 100%; }
 .mention-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t2); }
 .mention-sub { flex-shrink: 0; font-size: 10.5px; color: #6e7d91; }
-.bar-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bar-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; }
 /* 🎤 正在收音：蓝环点亮，一眼看出话筒开着 */
 .icon.mic.active {
   background: rgba(91, 157, 255, 0.22);

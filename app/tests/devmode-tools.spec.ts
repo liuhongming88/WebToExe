@@ -14,6 +14,7 @@ const LOOP = vi.hoisted(() => ({
   afterCall: null as ((callCount: number) => void) | null,
 }));
 const DEV_CHAT = vi.hoisted(() => vi.fn(async () => ({ ok: true, content: "", tool_calls: [], model: "dev-gw" })));
+const ROUTE_INTENT = vi.hoisted(() => vi.fn(async () => null));
 const GENERATE_FALLBACK = vi.hoisted(() => vi.fn(async () => {}));
 /** 纯 API 流水线 / 纯聊天的模型请求（记录 prompt，断言失败上下文注入） */
 const GENERATE_CODE = vi.hoisted(() =>
@@ -77,6 +78,7 @@ vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     devChatWithTools: DEV_CHAT,
+    routeIntent: ROUTE_INTENT,
     prepareProjectSrc: async () => ({ removed: CLEANED.n, entry: null }),
     generateDevCode: GENERATE_CODE,
     readProjectSourcesAll: READ_ALL,
@@ -202,6 +204,7 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     LOOP.result = null;
     LOOP.opts = null;
     DEV_CHAT.mockClear();
+    ROUTE_INTENT.mockClear();
     BUILD.start.mockClear();
     BUILD.done = { buildId: "b1", ok: true, code: "ok", error: null, durationMs: 1, outputPath: "D:/proj/dist/app.exe", auditDir: "" };
     BUILD.startError = "";
@@ -223,6 +226,29 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     CLEANED.n = 0;
     LOOP.calls.length = 0;
     LOOP.afterCall = null;
+  });
+
+  it("复用总控 Intent IR，不在工具闭环前重复请求副脑", async () => {
+    const store = useDevmodeStore();
+    const ok = await store.generateWithTools("写一个 Hello World", {
+      brainHint: {
+        intent_type: "code",
+        action: "create",
+        target: "hello",
+        domain: "tool",
+        features: ["显示问候语"],
+        constraints: ["保持单文件"],
+        goal: "生成一个问候程序",
+        confidence: 92,
+        source: "brain",
+      },
+    });
+    expect(ok).toBe(true);
+    expect(ROUTE_INTENT).not.toHaveBeenCalled();
+    const prompt = String(LOOP.opts?.user ?? "");
+    expect(prompt).toContain("目标：生成一个问候程序");
+    expect(prompt).toContain("功能点：显示问候语");
+    expect(prompt).toContain("约束：保持单文件");
   });
 
   it("附加项目目录的分析请求直接读源码，不进资源管理器 / 桌面截图", async () => {

@@ -184,6 +184,18 @@ const matrix = computed(() => [
   { k: "API 模块", v: String(qaStats.apiModules), d: "src/api 下的 ts 模块" },
 ]);
 
+/* ---------------- V9.2 工程闭环（与当前代码能力同步） ---------------- */
+const capabilities = [
+  { k: "内嵌系统终端", d: "项目根目录真实 Shell · 独立会话管理" },
+  { k: "逐块 Diff 审查", d: "按 hunk 接受 / 拒绝 · 未接受不落盘" },
+  { k: "Python 离线回退", d: "内置 wheel 私有释放 · 联网失败仍可构建" },
+  { k: "APK 签名验签", d: "v1 回退 · apksigner v1+v2 实测校验" },
+  { k: "语义代码索引", d: "BM25 代码块 · 持久缓存 · 增量重建" },
+  { k: "并行只读子代理", d: "有界并行 · 顺序聚合 · 单项失败隔离" },
+  { k: "插件验签与权限", d: "minisign · 方法门 · 环境与数据目录白名单" },
+  { k: "OpenMotion 可选", d: "显式接入才启用 · 核心默认不启动视频服务" },
+];
+
 /* ---------------- 记忆系统（运行时实时，不写死） ---------------- */
 const memory = useMemoryStore();
 const embeddingModel = ref("");
@@ -239,7 +251,7 @@ const tags = (qaStats.tags ?? []) as { tag: string; date: string; subject: strin
 /* ---------------- 安全四阵地（口诀） ---------------- */
 const fortresses = [
   { t: "主脑不乱说", d: "提示词护栏：禁删 / 禁格式化 / 禁改系统配置，用户要求必须回复「无法执行」", color: "#00f3ff" },
-  { t: "Rust 不乱跑", d: "高危工具黑名单 + runExe 沙箱 5s 强杀 + 插件 SHA256 校验", color: "#22d3ee" },
+  { t: "Rust 不乱跑", d: "高危工具黑名单 + 进程看门狗 + 插件 minisign 验签与权限白名单", color: "#22d3ee" },
   { t: "前端不乱点", d: "22 类 Prompt 注入检测 + 插件风险标红 + Token 用量看板双进度条", color: "#e879f9" },
   { t: "网关不乱给", d: "动态 Token 鉴权 401 + 每日配额 429 + CORS 白名单 + 渠道级熔断", color: "#f472b6" },
 ];
@@ -266,7 +278,7 @@ const fortresses = [
           </div>
           <div class="mx-head-right">
             <span class="mx-live"><i></i>LIVE {{ clock }}</span>
-            <span class="mx-badge">v{{ version ?? "—" }}</span>
+            <span class="mx-badge">V{{ (version ?? "—").replace(/\.0$/, "") }}</span>
             <button class="mx-close" @click="close" title="关闭大屏">✕</button>
           </div>
         </header>
@@ -347,6 +359,17 @@ const fortresses = [
                   <div class="mx-cell-k">{{ m.k }}</div>
                   <div class="mx-cell-d">{{ m.d }}</div>
                 </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- V9.2 工程闭环 · 与本轮实际代码能力同步 -->
+          <section class="mx-panel">
+            <div class="mx-panel-title">◉ V9.2 工程闭环 · 已实现能力</div>
+            <div class="cap-grid">
+              <div v-for="c in capabilities" :key="c.k" class="cap-item">
+                <div class="cap-k">{{ c.k }}</div>
+                <div class="cap-d">{{ c.d }}</div>
               </div>
             </div>
           </section>
@@ -575,6 +598,16 @@ const fortresses = [
 .mx-cell-k { font-size: var(--fs-12); font-weight: 700; color: #9beef7; margin-top: 3px; }
 .mx-cell-d { font-size: 10px; color: rgba(216, 248, 255, 0.45); margin-top: 2px; line-height: 1.4; }
 
+/* V9.2 工程闭环 */
+.cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.cap-item {
+  min-width: 0; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid rgba(0, 243, 255, 0.12);
+  background: linear-gradient(160deg, rgba(0, 243, 255, 0.04), rgba(10, 12, 18, 0.5));
+}
+.cap-k { color: #9beef7; font-size: var(--fs-12); font-weight: 700; }
+.cap-d { margin-top: 4px; color: rgba(216, 248, 255, 0.55); font-size: 10px; line-height: 1.5; }
+
 /* 记忆系统 */
 .mem { display: grid; grid-template-columns: 1fr 1.1fr; gap: 16px; }
 .mem-kinds { display: flex; flex-direction: column; gap: 8px; }
@@ -639,7 +672,7 @@ const fortresses = [
   .mx-cols { grid-template-columns: 1fr !important; }
   .rings { grid-template-columns: repeat(2, 1fr); }
   .mem { grid-template-columns: 1fr; }
-  .matrix-grid { grid-template-columns: repeat(2, 1fr); }
+  .matrix-grid, .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .mx-grid, .mx-scan, .mx-orb, .mx-bolt, .mx-live i, .pulse-item { animation: none; }

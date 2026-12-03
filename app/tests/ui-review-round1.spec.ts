@@ -115,10 +115,12 @@ describe("📐 真机审查第 1 轮 · 项目列表弹窗", () => {
 describe("📐 窄视口分栏 · 代码栏不再压住对话框", () => {
   const LAYOUT = "layout/MainLayout.vue";
 
-  it("中栏只负责填满 work-zone，不能写硬性 640px 最小宽度（否则溢出盖住右栏）", () => {
-    const body = rule(read(LAYOUT), ".center");
-    expect(body).toMatch(/min-width:\s*0;/);
-    expect(body).not.toMatch(/min-width:\s*calc\(640px/);
+  it("中栏与其容器固定保底 640px，右栏优先收缩，避免工具按钮折成两行", () => {
+    const src = read(LAYOUT);
+    expect(rule(src, ".center")).toMatch(/min-width:\s*640px;/);
+    expect(rule(src, ".work-zone")).toMatch(/min-width:\s*640px;/);
+    expect(rule(src, ".right")).toMatch(/flex-shrink:\s*1;/);
+    expect(read(TERM)).toMatch(/\.bar-left\s*\{[^}]*flex-wrap:\s*nowrap;/);
   });
 
   it("右栏常规上限 420px，窄视口按父容器 50% 让位（百分比不受 CSS zoom 影响）", () => {

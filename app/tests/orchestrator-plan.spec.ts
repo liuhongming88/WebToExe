@@ -81,24 +81,55 @@ describe("模块三 主链：orchestrator.dispatch 播种 Plan v1", () => {
     expect(planLines.length).toBe(1);
   });
 
-  it("开发者模式下不播种 Plan v1（analyze 由 devmode.generate 单跑）", async () => {
+  it("开发者模式只做一次 brainOnly 理解并复用结果，不走普通 API 隐藏改写", async () => {
     vi.resetModules();
+    const generateWithTools = vi.fn(async () => true);
+    const resolveIntent = vi.fn(async () => {});
+    const hiddenEnhance = vi.fn(async () => ({
+      ok: true,
+      content: "这段隐藏改写不应出现在开发者前置链路",
+      tool_calls: [],
+    }));
+    const promptSearch = vi.fn();
+    const actionHint = {
+      intent_type: "code" as const,
+      action: "create",
+      target: "hello",
+      confidence: 92,
+      source: "brain" as const,
+    };
+    vi.doMock("../src/api/invoke", () => ({
+      api: { chatWithTools: hiddenEnhance, promptSearch },
+      errMsg: (e: unknown) => String(e),
+    }));
     vi.doMock("../src/stores/devmode", () => ({
-      useDevmodeStore: () => ({ enabled: true, generate: vi.fn(), generateWithTools: vi.fn() }),
+      useDevmodeStore: () => ({ enabled: true, generate: vi.fn(), generateWithTools }),
     }));
     vi.doMock("../src/stores/requirement", () => ({
       classifyUserIntent: () => "CREATE",
       detectUnsupportedLanguage: () => null,
       isPureChatTurn: () => false,
-      useRequirementStore: () => ({ spec: null, taskSpec: null, analyze: async () => {} }),
+      useRequirementStore: () => ({
+        spec: null,
+        taskSpec: null,
+        intentTasks: [],
+        intentAction: null,
+        intentDecision: { actionHint },
+        analyze: async () => {},
+        resolveIntent,
+      }),
     }));
     vi.doMock("../src/stores/log", () => ({ useLogStore: () => ({ push: LOG_PUSH }) }));
     const { useOrchestratorStore: orch2 } = await import("../src/stores/orchestrator");
     LOG_PUSH.mockReset();
-    await orch2().dispatch("任意 devmode 需求");
+    await orch2().dispatch("做一个 Win32 Hello World");
     const planLines = LOG_PUSH.mock.calls.filter(
       (c) => typeof c[1] === "string" && (c[1] as string).startsWith("🗺 Plan v1"),
     );
     expect(planLines.length).toBe(0);
+    expect(resolveIntent).toHaveBeenCalledWith("做一个 Win32 Hello World", { brainOnly: true });
+    expect(generateWithTools).toHaveBeenCalledWith("做一个 Win32 Hello World", { brainHint: actionHint });
+    expect(hiddenEnhance).not.toHaveBeenCalled();
+    expect(promptSearch).not.toHaveBeenCalled();
   });
 });

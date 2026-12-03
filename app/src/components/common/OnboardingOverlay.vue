@@ -3,7 +3,7 @@
 // 三段式登录：打开软件默认停在豆包（语音首选）→「千问」→「DeepSeek」→「登录完成」→
 // 蒙层消失并弹出欢迎提示。2026-11-21 口径更新：登录是**可选**的，多站点只为让主脑多了几条
 // 可用通道（各站点强项不同）；不想登账号的人可直接「跳过，先用免费池」，靠内置免费算力 +
-// L6 主脑照样开工，之后随时从控制坞「⋯更多」补登。
+// 主脑照样开工，之后随时从控制坞「⋯更多」补登。
 //
 // V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible（全局）。
 // V8.4.44：不再与开发者模式互斥——开机固定落开发者终端，引导卡改为浮层覆盖在终端之上，
@@ -204,7 +204,7 @@ async function next() {
   toast.push("登录完成，奇思妙想和愿望我都可以帮你实现！", 6000);
 }
 
-/** 跳过网页登录：不切站点、不要求账号，直接带着免费池 + L6 主脑开工。
+/** 跳过网页登录：不切站点、不要求账号，直接带着免费池 + 主脑开工。
  *  画像/命名照存（推荐与环境检测仍有用），只是不做三站点登录这一步。 */
 async function skipLogin() {
   if (busy.value) return;
@@ -227,6 +227,7 @@ async function skipLogin() {
     <div class="card">
       <div class="emoji">👋</div>
       <h2>欢迎使用 {{ agentName.label }}！</h2>
+      <div class="release-badge">V9.2 · 内嵌终端 · 逐块 Diff · 离线构建 · 插件安全</div>
       <!-- 智能体命名输入框（可选，留空默认） -->
       <div class="name-row">
         <label class="name-label">给智能体大脑起个名字（可选）</label>
@@ -291,7 +292,7 @@ async function skipLogin() {
       <p class="tip">
         <template v-if="stepIndex === 0">
           中间已打开 <b>{{ current.name }}</b>（{{ current.role }}）<br />
-          登录是<b>可选</b>的：现在不登也能用免费算力池 + L6 主脑开工<br />
+          登录是<b>可选</b>的：现在不登也能用免费算力池 + 主脑开工<br />
           想全用上，继续登千问与 DeepSeek（三站点可随时在控制坞「⋯更多」切换）
         </template>
         <template v-else>
@@ -328,6 +329,11 @@ async function skipLogin() {
 }
 .emoji { font-size: 48px; margin-bottom: 8px; }
 h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
+.release-badge {
+  display: inline-flex; margin-bottom: 12px; padding: 3px 9px;
+  border: 1px solid var(--border-color); border-radius: 999px;
+  color: var(--text-muted); font-size: var(--fs-12); line-height: 1.5;
+}
 /* 智能体命名输入框 */
 .name-row { margin: 0 0 16px; display: flex; flex-direction: column; gap: 6px; }
 .name-label { font-size: 13px; color: var(--text-muted); }
@@ -377,7 +383,7 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 }
 .done:hover { transform: scale(1.05); }
 .done:disabled { opacity: 0.6; cursor: wait; transform: none; }
-/* 跳过登录：给不想登账号的人留条直线通路（免费池 + L6 主脑照样能开工） */
+/* 跳过登录：给不想登账号的人留条直线通路（免费池 + 主脑照样能开工） */
 .skip {
   padding: 11px 20px; border-radius: 999px; cursor: pointer;
   font-size: 13px; font-weight: 600;

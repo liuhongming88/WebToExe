@@ -2740,16 +2740,26 @@ export const useAgentStore = defineStore("agent", {
       log.push("SYS", `${reason}，启用网页 AI 最终兜底生成…`, "warn");
       this.status = "网页 AI 最终兜底：正在把需求送回网页站点生成…";
       try {
-        const ok = await this.routeAndSend(req);
-        if (ok) {
-          log.push("SYS", "网页 AI 最终兜底已接管（发送 → 生成 → 抓取 → 编译）", "ok");
-          return true;
+        try {
+          const ok = await this.routeAndSend(req);
+          if (ok) {
+            log.push("SYS", "网页 AI 最终兜底已接管（发送 → 生成 → 抓取 → 编译）", "ok");
+            return true;
+          }
+          log.push("SYS", "网页 AI 最终兜底未产生可编译结果", "err");
+        } catch (e) {
+          const m = errMsg(e);
+          log.push("SYS", `网页 AI 最终兜底异常：${m}`, "err");
         }
-        log.push("SYS", "网页 AI 最终兜底未产生可编译结果", "err");
-        return false;
-      } catch (e) {
-        const m = errMsg(e);
-        log.push("SYS", `网页 AI 最终兜底异常：${m}`, "err");
+        // 专业模式：网页 AI 彻底失败后，再走 API / 内置免费池第二通道，
+        // 避免专业模式只有网页一条链、站点全挂即失败（对齐儿童模式的双通道兜底）。
+        // 儿童模式在 KidHome 已先试过 API，这里不再重复尝试。
+        if (platform === "professional") {
+          log.push("SYS", "专业模式：网页 AI 已失败，转用 API / 内置免费池兜底…", "warn");
+          if (await this.fallbackToApi(req, `${reason}（网页 AI 兜底失败）`, { force: true, language: opts?.language })) {
+            return true;
+          }
+        }
         return false;
       } finally {
         this.finalFallbackBusy = false;

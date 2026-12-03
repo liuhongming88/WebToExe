@@ -250,7 +250,7 @@ onMounted(() => {
         <span class="sh-sub">配置只保存在本机，不写注册表、不改系统环境变量</span>
       </div>
       <div class="sh-actions">
-        <span v-if="appInfo" class="sh-ver">v{{ appInfo.version }}</span>
+        <span v-if="appInfo" class="sh-ver">V{{ appInfo.version.replace(/\.0$/, "") }}</span>
         <button class="sh-btn" title="关于 WebToExeLhm · 打开 SystemMatrix 数据大屏" @click="showMatrix = true">
           <LineIcon name="grid" :size="15" />
           <span>数据大屏</span>

@@ -199,7 +199,7 @@ async function closeWin() {
       <img class="tb-logo" :src="modeLogo" alt="" aria-hidden="true" />
       <span class="tb-name">WebToExeLhm</span>
       <span v-if="kid.enabled" class="tb-mode-badge">儿童模式</span>
-      <span v-if="version && !kid.enabled" class="tb-ver">v{{ version }}</span>
+      <span v-if="version && !kid.enabled" class="tb-ver">V{{ version.replace(/\.0$/, "") }}</span>
       <!-- 构建标识：蓝图编译器的识别元素，灯色跟随挂机队列实时状态 -->
       <span
         v-if="!kid.enabled"

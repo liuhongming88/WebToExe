@@ -832,21 +832,17 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         return false;
       }
 
-      // ✨ 自动提示词优化：创建类简短需求自动取社区模板补专业规格（失败静默回退原话）
-      // 只改写用户原话；平台目标区块原样拼回，避免被增强结果吞掉。
-      {
-        const enhanced = await this.autoEnhancePrompt(body);
-        this.lastPrompt = targetBlock ? `${enhanced}\n\n${targetBlock}` : enhanced;
-      }
+      // 开发者模式只走当前开发者 API：不再先用普通 API 兜底做隐藏的提示词改写，
+      // 避免正式流式请求前多出一次不可见的非流式等待；用户原话与目标区块原样交接。
+      const { useDevmodeStore } = await import("./devmode");
+      const devEnabled = useDevmodeStore().enabled;
+      const enhanced = devEnabled ? body : await this.autoEnhancePrompt(body);
+      this.lastPrompt = targetBlock ? `${enhanced}\n\n${targetBlock}` : enhanced;
       const effectiveText = this.lastPrompt;
       this.running = true;
       this.degraded = false;
       this.lastDecision = "";
       this.phase = "analyzing";
-
-      // 开发者模式：总控直接转交 API 流水线（开发者是主动模式，不做闲聊拦截）。
-      const { useDevmodeStore } = await import("./devmode");
-      const devEnabled = useDevmodeStore().enabled;
 
       // L7 检查点：非闲聊轮次先建/更新任务状态（含目标版本 diff），再进入执行流水线。
       // 开发者模式下即使意图被判成 CHAT，也会真实生成，必须建检查点。
@@ -951,7 +947,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           return true;
         }
         log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
-        const pending = useDevmodeStore().generateWithTools(effectiveText);
+        const pending = useDevmodeStore().generateWithTools(effectiveText, {
+          // 同一份 Intent IR 直接交给执行层；工具闭环不得再请求一次 routeIntent。
+          brainHint: requirement.intentDecision?.actionHint ?? null,
+        });
         if (wait) {
           // 远程任务：等真实闭环结束再回填，绝不提前报完成
           let ok = false;
