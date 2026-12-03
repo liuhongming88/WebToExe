@@ -798,15 +798,37 @@ async function onOutClick(e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     const code = copyBtn.closest("pre.code-card")?.querySelector("code")?.textContent ?? "";
-    if (code) {
-      try {
-        void navigator.clipboard?.writeText(code).catch(() => {});
-      } catch {
-        /* 无剪贴板权限时保持静默 */
-      }
-      copyBtn.classList.add("copied");
-      setTimeout(() => copyBtn.classList.remove("copied"), 1200);
+    if (!code) {
+      toast.push("这段代码还没生成完，稍后再复制", 2200);
+      return;
     }
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(code);
+      copied = true;
+    } catch {
+      // WebView2 权限/非安全上下文时 clipboard API 会失败：用 execCommand 兜底，
+      // 再失败就明确提示，绝不静默——否则用户只会看到「按钮没反应」。
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      toast.push("复制失败：当前环境不允许访问剪贴板", 2800);
+      return;
+    }
+    copyBtn.classList.add("copied");
+    toast.push("✅ 已复制代码", 1600);
+    setTimeout(() => copyBtn.classList.remove("copied"), 1200);
     return;
   }
   const el = target?.closest?.("[data-file-path]") as HTMLElement | null;

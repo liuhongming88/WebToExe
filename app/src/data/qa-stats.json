@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 09:57",
+  "generatedAt": "2026-12-03 09:59",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2620,
+  "frontendTests": 2621,
   "specFiles": 241,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225796,
-  "frontendLines": 110983,
+  "codeLines": 225798,
+  "frontendLines": 110985,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 985,
-  "commitsLast7d": 215,
-  "commitsToday": 6,
+  "gitCommits": 986,
+  "commitsLast7d": 216,
+  "commitsToday": 7,
   "recentCommits": [
+    {
+      "hash": "801a46e",
+      "date": "2026-12-03",
+      "subject": "feat: 默认取消开机视频 - 打开软件与从全局设置返回都不再播放启动动画 - 保留代码开关可随时恢复 - 补 1 项默认值契约测试"
+    },
     {
       "hash": "726bcd9",
       "date": "2026-12-03",
@@ -66,11 +71,6 @@
       "hash": "860c66c",
       "date": "2026-12-02",
       "subject": "fix(test): 发版验签测试识别开发机残留——.sig 早于安装包时跳过而非误报验签失败"
-    },
-    {
-      "hash": "e577bb0",
-      "date": "2026-12-02",
-      "subject": "chore: 提交 qa-stats、P0-7 交接文档、mobile 第三方署名 NOTICE"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 6
+      "n": 7
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 392 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 393 次提交",
       "untagged": true
     },
     {

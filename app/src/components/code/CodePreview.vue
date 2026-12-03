@@ -78,6 +78,7 @@ async function pickIcon() {
   if (pickingIcon.value || build.busy) return;
   if (!project.root) {
     log.push("SYS", "请先选择项目目录，再设置应用图标", "warn");
+    toast.push("请先选择项目目录，再设置应用图标", 2600);
     return;
   }
   pickingIcon.value = true;
@@ -445,6 +446,21 @@ function applyJump(j: { path: string; line: number; column: number }) {
   syncProblemMarkers();
 }
 
+/** 复制当前编辑器内容（AI 预览态与文件标签都可用）：失败必须提示，不能静默没反应 */
+async function copyCode() {
+  const code = editor?.getValue() || preview.code;
+  if (!code.trim()) {
+    toast.push("当前没有可复制的代码", 2200);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(code);
+    toast.push("✅ 已复制当前代码", 1800);
+  } catch {
+    toast.push("复制失败：当前环境不允许访问剪贴板", 2800);
+  }
+}
+
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
 async function saveAndBuild() {
   if (!editor || savingCode.value || build.busy) return;
@@ -460,6 +476,7 @@ async function saveAndBuild() {
   const code = editor.getValue();
   if (!code.trim()) {
     log.push("SYS", "编辑器为空，没有可保存的代码", "warn");
+    toast.push("编辑器为空，没有可保存的代码", 2400);
     return;
   }
   // 全自动：没有项目目录就直接静默建一个，不再弹框或阻断保存
@@ -468,6 +485,7 @@ async function saveAndBuild() {
     if (!ok) {
       lastSaveError.value = "自动创建项目目录失败";
       log.push("SYS", "自动创建项目目录失败，请点左侧「切换项目」手动选择", "err");
+      toast.push("自动创建项目目录失败，请点左侧「切换项目」手动选择", 3200);
       return;
     }
   }
@@ -481,6 +499,7 @@ async function saveAndBuild() {
   if (!root) {
     lastSaveError.value = "项目目录不可用";
     log.push("SYS", "项目目录不可用，请点左侧「切换项目」手动选择", "err");
+    toast.push("项目目录不可用，请点左侧「切换项目」手动选择", 3200);
     return;
   }
   savingCode.value = true;
@@ -508,6 +527,7 @@ async function saveAndBuild() {
     if (!r.entryPath || !r.files?.length) {
       lastSaveError.value = "写入失败：后端未返回任何源码文件，已取消编译";
       log.push("SYS", lastSaveError.value, "err");
+      toast.push(lastSaveError.value, 3200);
       return;
     }
     preview.set(code, "手动编辑");
@@ -557,6 +577,7 @@ async function toggleHistory() {
   }
   if (!project.root) {
     log.push("SYS", "请先选择项目目录，再查看历史版本", "warn");
+    toast.push("请先选择项目目录，再查看历史版本", 2600);
     return;
   }
   historyOpen.value = true;
@@ -936,6 +957,16 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <button
+        class="tool icon-only"
+        title="复制当前代码到剪贴板"
+        @click="copyCode"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="11" height="11" rx="2" />
+          <path d="M5 15V5a2 2 0 012-2h10" />
+        </svg>
+      </button>
       <button
         class="tool icon-only"
         :class="{ busy: pickingIcon }"
