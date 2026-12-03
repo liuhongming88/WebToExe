@@ -15,6 +15,7 @@ import { usePreviewStore } from "../../stores/preview";
 import { useProblemsStore } from "../../stores/problems";
 import { useProjectStore } from "../../stores/project";
 import { useThemeStore } from "../../stores/theme";
+import { useWebchatStore } from "../../stores/webchat";
 import { useVideoPluginStore } from "../../stores/videoPlugin";
 
 interface PaletteCommand {
@@ -342,6 +343,8 @@ function onGlobalKey(e: KeyboardEvent) {
 watch(
   () => palette.open,
   (open) => {
+    // 命令面板是全屏浮层：打开期间收起右栏原生网页，否则右半会被 HWND 压住
+    void useWebchatStore().setOverlay(open);
     if (!open) return;
     query.value = "";
     active.value = 0;

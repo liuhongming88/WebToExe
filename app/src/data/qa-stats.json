@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 09:59",
+  "generatedAt": "2026-12-03 10:02",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2621,
+  "frontendTests": 2623,
   "specFiles": 241,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225798,
-  "frontendLines": 110985,
+  "codeLines": 225851,
+  "frontendLines": 111038,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 986,
-  "commitsLast7d": 216,
-  "commitsToday": 7,
+  "gitCommits": 987,
+  "commitsLast7d": 217,
+  "commitsToday": 8,
   "recentCommits": [
+    {
+      "hash": "c937d62",
+      "date": "2026-12-03",
+      "subject": "fix: 复制与保存链路不再静默失败 - 中间栏代码复制失败给出提示并 execCommand 兜底 - 代码预览新增一键复制按钮 - 保存/历史/图标的前置失"
+    },
     {
       "hash": "801a46e",
       "date": "2026-12-03",
@@ -66,11 +71,6 @@
       "hash": "f256a71",
       "date": "2026-12-02",
       "subject": "fix(mobile): 修复手机直连链路 8 个 bug（断线重连/artifact id/心跳死代码/隧道存活轮询等）"
-    },
-    {
-      "hash": "860c66c",
-      "date": "2026-12-02",
-      "subject": "fix(test): 发版验签测试识别开发机残留——.sig 早于安装包时跳过而非误报验签失败"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 7
+      "n": 8
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 393 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 394 次提交",
       "untagged": true
     },
     {

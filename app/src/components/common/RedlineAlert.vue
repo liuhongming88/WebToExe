@@ -4,9 +4,10 @@
      并立即中止当前任务（abort_task）冻结 AI 代理链路。
      人类点击【我接管了】→ security_reset_strikes 复位计数，解除冻结。 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../../api/invoke";
+import { useWebchatStore } from "../../stores/webchat";
 
 interface RedlinePayload {
   strikes?: number;
@@ -20,6 +21,10 @@ const frozen = ref(false);
 const info = ref<RedlinePayload>({});
 const busy = ref(false);
 let unlisten: UnlistenFn | null = null;
+
+const webchat = useWebchatStore();
+// 红线冻结是全屏告警：必须收起右栏原生网页，否则被 HWND 压住，用户看不到接管入口
+watch(frozen, (v) => void webchat.setOverlay(v), { immediate: true });
 
 onMounted(async () => {
   unlisten = await listen<RedlinePayload>("security://redline", (event) => {

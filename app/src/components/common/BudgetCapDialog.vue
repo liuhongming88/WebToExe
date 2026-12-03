@@ -7,9 +7,10 @@
      这是【可协商】资源红线（区别于 RedlineAlert 的不可饶恕红色红线）：
      AI 烧到预算线时没有权力自己加码，必须人类点头。 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../../api/invoke";
+import { useWebchatStore } from "../../stores/webchat";
 
 interface CapPayload {
   usedTokens?: number;
@@ -22,6 +23,10 @@ const waiting = ref(false);
 const info = ref<CapPayload>({});
 const busy = ref(false);
 let unlisten: UnlistenFn | null = null;
+
+const webchat = useWebchatStore();
+// 预算拍板弹窗必须盖住右栏原生网页：打开时收起 Webview，否则会被原生层压住
+watch(waiting, (v) => void webchat.setOverlay(v));
 
 onMounted(async () => {
   unlisten = await listen<CapPayload>("security://budget-cap", (event) => {

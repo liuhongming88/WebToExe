@@ -11,7 +11,7 @@
 //
 // V8.4.27 智能体命名：首次安装引导第一步加「给智能体大脑起个名字」输入框（可选，
 // 留空默认 WebToExeLhm），写 agentName store，ConsolePanel / 设置页 / 关于面板 同步。
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
 import { useToastStore } from "../../stores/toast";
@@ -167,6 +167,10 @@ async function saveProfile() {
 function modeLabel(m: "kid" | "professional" | "guide"): string {
   return m === "kid" ? "儿童极简模式" : m === "professional" ? "专业开发模式" : "引导入门模式";
 }
+
+// 引导浮层打开时隐藏右侧原生网页：原生 Webview 永远盖在 HTML 之上，
+// 不收起会被它截断/压住（z-index 无效），用户看到的就是「引导被切成两半」。
+watch(visible, (v) => void webchat.setOverlay(v), { immediate: true });
 
 onMounted(async () => {
   if (!visible.value) return;

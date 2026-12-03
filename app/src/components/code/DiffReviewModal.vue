@@ -7,6 +7,7 @@ import editorWorker from "monaco-editor/editor/editor.worker?worker";
 import { api, errMsg } from "../../api/invoke";
 import type { DiffHunk } from "../../api/modules/system";
 import { useThemeStore } from "../../stores/theme";
+import { useWebchatStore } from "../../stores/webchat";
 
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
 
@@ -205,11 +206,14 @@ async function applyDecisions() {
 }
 
 onMounted(() => {
+  // 全屏 Diff 审阅必须收起右栏原生网页，否则被 HWND 压住看不见
+  void useWebchatStore().setOverlay(true);
   window.addEventListener("keydown", onKey);
   void setup();
 });
 
 onBeforeUnmount(() => {
+  void useWebchatStore().setOverlay(false);
   window.removeEventListener("keydown", onKey);
   const model = diffEditor?.getModel();
   diffEditor?.dispose();
