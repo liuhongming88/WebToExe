@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-03 10:05",
+  "generatedAt": "2026-12-03 11:20",
   "rustTests": 1254,
   "rustIgnored": 33,
-  "frontendTests": 2634,
-  "specFiles": 242,
+  "frontendTests": 2636,
+  "specFiles": 243,
   "ipcCommands": 402,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 225872,
-  "frontendLines": 111059,
+  "codeLines": 225878,
+  "frontendLines": 111065,
   "rustLines": 114813,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 988,
-  "commitsLast7d": 218,
-  "commitsToday": 9,
+  "gitCommits": 990,
+  "commitsLast7d": 220,
+  "commitsToday": 11,
   "recentCommits": [
+    {
+      "hash": "63323ef",
+      "date": "2026-12-03",
+      "subject": "fix: 全局设置按钮点击不再被路由守卫卡死 - detach IPC 加 1.5s 超时上限 - 挂起也照常进入设置页 - 补 2 项守卫契约测试"
+    },
+    {
+      "hash": "adf88f8",
+      "date": "2026-12-03",
+      "subject": "chore: 同步 9.2.0 发版构建后的 QA 统计"
+    },
     {
       "hash": "2348203",
       "date": "2026-12-03",
@@ -61,16 +71,6 @@
       "hash": "b2acf6c",
       "date": "2026-12-03",
       "subject": "feat: V9.2 统一版本并完善开发者意图链路与专业模式双通道兜底"
-    },
-    {
-      "hash": "5d171c0",
-      "date": "2026-12-03",
-      "subject": "feat: 完善开发闭环与可选插件边界"
-    },
-    {
-      "hash": "c5a9c8a",
-      "date": "2026-12-02",
-      "subject": "fix: 修复语音实例竞态与浅色主题，开发者中栏 IDE 化"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-03",
-      "n": 9
+      "n": 11
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-03",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 395 次提交",
+      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 397 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 22,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（147 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（242 个 spec）",
+    "frontend": "vitest list --json（243 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
