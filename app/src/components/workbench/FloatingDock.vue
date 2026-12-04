@@ -25,6 +25,7 @@ import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
 import { voice } from "../../utils/voiceKernel";
+import { routeVoiceCommand } from "../../utils/voiceRouter";
 import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
@@ -351,6 +352,16 @@ function toggleVoice() {
     interimResults: true,
     onInterim: (t) => (interimText.value = t),
     onFinal: (text) => {
+      const r = routeVoiceCommand(text, { inputActive: false, lastHitAt: 0, now: Date.now() });
+      if (r.hit) {
+        const cmd = r.hit.command;
+        if (cmd === "stop") voice.stop();
+        else if (cmd === "openSettings") void router.push("/settings");
+        else if (cmd === "compile") { /* 需项目根，留主脑 */ }
+        toast.push(`⚡ 语音指令：${r.hit.label}`);
+        interimText.value = "";
+        return;
+      }
       voiceText.value = text;
       interimText.value = "";
     },

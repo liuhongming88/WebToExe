@@ -134,6 +134,13 @@ import {
   WRITING_FOR_AGENTS_INJECTION,
 } from "../utils/skillsLint";
 import { classifyIntent, intentLogLine, shouldRunIntentClassifier } from "../utils/intentClassifier";
+import {
+  applyConversationDiscipline,
+  CONVERSATION_MODE_LABEL,
+  disciplineBlockFor,
+  setActiveDisciplineBlock,
+  type DisciplineResult,
+} from "../utils/conversationDiscipline";
 import { isResearchAsk, isStrategicAsk } from "../utils/researchGate";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
@@ -219,7 +226,13 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
     : systemProtocol(requirement, siteId, contextBlock);
   // 【架构师心智铁律】强制注入最前端：先勘察→找根因→出 Plan→才动手；失败必须诚实回报。
   // 专业 / 儿童模式不注入：这两种模式约定「只给编译约束 + 需求本体」，不前置平台提示词。
-  const base = isPlainWebMode() ? rawBase : `${creedBlock(lite)}\n\n${rawBase}`;
+  let base = isPlainWebMode() ? rawBase : `${creedBlock(lite)}\n\n${rawBase}`;
+  // 🧭 对话纪律：用户显式控制语（先听 / 只问一个 / 别套模板 / 撤回假设 / 不要总结）
+  // 必须让下游模型也看到；无控制语时纪律块为空，协议与旧版完全一致。
+  const disciplineBlock = disciplineBlockFor(requirement);
+  if (disciplineBlock && base.includes("\n【用户需求】")) {
+    base = base.replace("\n【用户需求】", `\n${disciplineBlock}\n\n【用户需求】`);
+  }
   // P0-1：把结构化任务规格（TaskSpec）插到【用户需求】之前，作为可验收的合同。
   // 无任务规格（未走 requirement.analyze）时保持原协议不变。
   // 专业 / 儿童模式不注入：需求理解属于开发者模式的能力，网页 AI 自己会理解。
@@ -1055,8 +1068,22 @@ export const useAgentStore = defineStore("agent", {
 
     /** 用户在网页里手动发送了需求：直接开始托管，不替用户再发一遍 */
     async onUserPrompt(p: WebAiUserPrompt) {
-      const text = (p.text ?? "").trim();
+      let text = (p.text ?? "").trim();
       if (!text) return;
+      // 🧭 对话纪律：控制语不参与需求路由；只有控制语时回退原话（交给闲聊链路）。
+      const discipline = applyConversationDiscipline(text);
+      text = discipline.text;
+      // 纪律块按「清洗后的需求」登记，供 buildProtocol / devmode.generate 读取。
+      setActiveDisciplineBlock(text, discipline.block);
+      if (discipline.directives.any) {
+        useLogStore().push(
+          "BRAIN",
+          `🧭 识别到对话控制：${discipline.directives.matched.join("、")}（本轮姿态：${
+            CONVERSATION_MODE_LABEL[discipline.mode.mode]
+          }）`,
+          "info",
+        );
+      }
       // ⓪ 代码图谱 MCP 需求：由平台自己接入内置 MCP 并跑 status/context，
       //    **不接管网页 AI**（实测网页只会回答"请在终端执行 codegraph status"）。
       {
@@ -1183,10 +1210,24 @@ export const useAgentStore = defineStore("agent", {
      * 总控未接管（忙 / 中止）时按原样发送，保证用户这句话不丢。
      */
     async onWebSubmitIntent(p: WebAiUserSubmit) {
-      const text = (p.text ?? "").trim();
+      let text = (p.text ?? "").trim();
       if (!text) return;
       // 开发者模式物理隔离：网页通道不参与，保持原行为
       if (useDevmodeStore().enabled) return;
+      // 🧭 对话纪律：控制语不参与派发；只有控制语时回退原话。
+      const discipline = applyConversationDiscipline(text);
+      text = discipline.text;
+      // 纪律块按「清洗后的需求」登记，供 buildProtocol / devmode.generate 读取。
+      setActiveDisciplineBlock(text, discipline.block);
+      if (discipline.directives.any) {
+        useLogStore().push(
+          "BRAIN",
+          `🧭 识别到对话控制：${discipline.directives.matched.join("、")}（本轮姿态：${
+            CONVERSATION_MODE_LABEL[discipline.mode.mode]
+          }）`,
+          "info",
+        );
+      }
       const log = useLogStore();
       log.push("USER", `网页输入框需求（平台接管）：${text}`);
       // 记住「用户原话」：代码抓到后要判断它是不是用户要的东西，答非所问就改写重发
@@ -1338,17 +1379,52 @@ export const useAgentStore = defineStore("agent", {
       // #P0：澄清卡需要显示用户原文，但 clarifyGate 执行时 originalRequirement 还没赋值，
       // 必须单独存一份。ClarifyModal 优先读 clarifyText，为空时才回退 originalRequirement。
       this.clarifyText = text.trim();
+      // 🧭 对话纪律（V9.2）：先把用户的显式控制语听懂，再决定要不要弹澄清卡。
+      // 纯规则、零 token；没有控制语时下面的分支全部不触发，行为与旧版一致。
+      const discipline = applyConversationDiscipline(text, {
+        missing: requirement.intentSlots ?? [],
+        confidence: requirement.intentDecision?.confidence,
+      });
+      if (discipline.directives.any) {
+        useLogStore().push(
+          "BRAIN",
+          `🧭 识别到对话控制：${discipline.directives.matched.join("、")}（本轮姿态：${
+            CONVERSATION_MODE_LABEL[discipline.mode.mode]
+          }）`,
+          "info",
+        );
+      }
+      // 用户只想被听见 / 要求到此结束：本轮不弹澄清卡，交给既有闲聊与收尾链路。
+      // 「撤回假设」是纠正，不是闲聊：即使被规则判成倾听，也要继续走澄清把真实需求问清。
+      if (
+        discipline.directives.listenOnly ||
+        discipline.directives.endHere ||
+        // 只跳过「明确是闲聊 / 情绪表达」的回合（置信度 ≥70）；
+        // 只打名词（置信度 55，省略动词的创建请求）仍走原澄清闸门，不改变旧行为。
+        (discipline.mode.mode === "listen" &&
+          discipline.mode.confidence >= 70 &&
+          !discipline.directives.retractHypothesis)
+      ) {
+        this.clarifyHint = "";
+        this.clarifySlot = null;
+        return text;
+      }
       // 用历史「问了 → 答了 / 取消了」反馈校准阈值：问得太烦就少问，问得有用就多问一点。
       const stats = clarifyStatsFromEvents(memory.events, root);
       const threshold = recommendedClarifyThreshold(stats);
       const intent = requirement.intentDecision;
       // P0-1：先把「我理解你要…」说人话回显到日志；有假设也明说，不闷头开工。
       const echo = requirement.intentEcho;
+      // 用户刚否定了上一轮假设：本轮不再复述被撤回的默认值，避免「撤回又照旧」。
+      const echoAssumptions = discipline.directives.retractHypothesis ? [] : echo?.assumptions ?? [];
       if (echo) {
         useLogStore().push("BRAIN", `🧠 我理解你要：${echo.summary}`, "info");
-        if (echo.assumptions.length) {
-          useLogStore().push("BRAIN", `🧠 我按这些默认值处理：${echo.assumptions.join("；")}（不对可在澄清卡里改）`, "warn");
+        if (echoAssumptions.length) {
+          useLogStore().push("BRAIN", `🧠 我按这些默认值处理：${echoAssumptions.join("；")}（不对可在澄清卡里改）`, "warn");
         }
+      }
+      if (discipline.directives.retractHypothesis) {
+        useLogStore().push("BRAIN", "🧭 已撤回上一轮假设，以你刚才的纠正为准，不继续按旧假设推进", "warn");
       }
       // P0-2：缺什么问什么。置信度够但内容槽位缺失（「做个网页」）也要问，
       // 不能因为语言猜对了就直接开工。
@@ -1367,16 +1443,20 @@ export const useAgentStore = defineStore("agent", {
       const p0 = shouldRunIntentClassifier(text) ? classifyIntent(text) : null;
       const p0Hint = p0?.needsClarify && p0.clarifyHint ? p0.clarifyHint : "";
       const slotHint = slot ? clarifyQuestion(slot) : "";
-      this.clarifyHint = [
+      const defaultHints = [
         slotHint ? `还缺关键信息：${slotHint}` : "",
         echo ? `我目前理解：${echo.summary}` : "",
         slot === "content" ? "" : p0Hint ? `动作判断：${p0Hint}` : "",
         weak && slot !== "content"
           ? `最需要确认的是「${weak.label}」（置信度 ${weak.value}）：${weak.question}`
           : "",
-      ]
-        .filter(Boolean)
-        .join("；");
+      ].filter(Boolean);
+      // 用户要求「只问一个」→ 澄清卡只留一个问题；「别套模板」→ 用普通问句，不堆格式化提示。
+      this.clarifyHint = discipline.directives.oneQuestion
+        ? slotHint || (echo ? `我目前理解：${echo.summary}。这样对吗？` : "先确认一句：你想让我做什么？")
+        : discipline.directives.noTemplate
+          ? slotHint || (echo ? `我目前理解：${echo.summary}。哪里不对？` : "先说说你最想解决的是什么？")
+          : defaultHints.join("；");
 
       // ① 先查项目记忆：同类任务已澄清过交付形态 → 直接复用，不再重复问。
       //    只复用「上次澄清」产生的 ui + clarify；单纯构建产出的 stack 不参与，避免乱套。
@@ -2123,6 +2203,24 @@ export const useAgentStore = defineStore("agent", {
     async routeAndSend(requirement: string): Promise<boolean> {
       let text = requirement.trim();
       if (!text) return false;
+      // 🧭 对话纪律：先把「只问一个问题 / 先听我说 / 别套模板 / 撤回假设」等控制语
+      // 从需求里剥离，避免它们被当成功能点送进写码流水线；无控制语时 text 原样不变。
+      const discipline: DisciplineResult = applyConversationDiscipline(text);
+      text = discipline.text;
+      // 纪律块按「清洗后的需求」登记，供 buildProtocol / devmode.generate 读取。
+      setActiveDisciplineBlock(text, discipline.block);
+      // 上层入口（onUserPrompt / onWebSubmitIntent）可能已经剥离过控制语，
+      // 本层再解析时 block 为空；用会话级登记把原纪律接回来，避免「识别到又被清掉」。
+      const activeDisciplineBlock = discipline.block || disciplineBlockFor(text);
+      if (discipline.directives.any) {
+        useLogStore().push(
+          "BRAIN",
+          `🧭 识别到对话控制：${discipline.directives.matched.join("、")}（本轮姿态：${
+            CONVERSATION_MODE_LABEL[discipline.mode.mode]
+          }）`,
+          "info",
+        );
+      }
       // ⓪ 代码图谱 MCP 需求：平台自己装、自己跑，绝不进网页注入 + 抓码 + 编译流水线
       {
         const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
@@ -2311,6 +2409,9 @@ export const useAgentStore = defineStore("agent", {
         const routed = await this.routeSkill(text);
         if (routed === null) return false;
         text = routed;
+        // 澄清卡 / 技能路由可能改写需求文本（如「显式点名短语 + 原始需求」）：
+        // 纪律块跟着新文本重新登记，否则下游 prompt 按文本取不到本轮控制语。
+        if (activeDisciplineBlock) setActiveDisciplineBlock(text, activeDisciplineBlock);
         requirement.applyLanguage(useSkillsStore().language);
         // 知识技能：网页 AI 无法读本地书 / 按章写文件，直接交给开发者模式的知识通道，
         // 避免写出的 SKILL.md 被当成源码去编译。

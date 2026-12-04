@@ -62,10 +62,12 @@ import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 import { useSessionModeStore } from "../../stores/sessionMode";
 import { useVoiceStore } from "../../stores/voice";
+import { routeVoiceCommand } from "../../utils/voiceRouter";
 import { useVideoPluginStore } from "../../stores/videoPlugin";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
+import CyberSprite from "../common/CyberSprite.vue";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -100,6 +102,7 @@ const voiceStore = useVoiceStore();
 /** 助手形象：固定程序化极客小人（KayKit glb 形态已移除以缩减安装包体积） */
 /** 助手语音对话进行中（防重入） */
 const assistantBusy = ref(false);
+const lastVoiceHitAt = ref(0);
 /** 助手悬浮提示（聆听中/已派发/出错），短暂显示 */
 const assistantHint = ref("");
 let assistantHintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -137,6 +140,18 @@ function startAssistantTalk() {
         showAssistantHint("没有听到内容，请再试一次");
         return;
       }
+      // L8 S3：热词短路——命中直接执行，不进主脑、不耗 token
+      const route = routeVoiceCommand(t, {
+        inputActive: false,
+        lastHitAt: lastVoiceHitAt.value,
+        now: Date.now(),
+      });
+      if (route.hit) {
+        lastVoiceHitAt.value = Date.now();
+        void executeVoiceCommand(route.hit.command);
+        showAssistantHint(`⚡ 语音指令：${route.hit.label}`, 2000);
+        return;
+      }
       // 识别结果进对话框（不再静默直连派发）：用户能在对话框看到/改这句话再发
       brainInput.value = t;
       showAssistantHint(`已填入对话框：${t.slice(0, 18)}${t.length > 18 ? "…" : ""}`, 3200);
@@ -152,6 +167,29 @@ function startAssistantTalk() {
   if (!ok) {
     assistantBusy.value = false;
     showAssistantHint("当前环境不支持语音输入（需 Chromium 内核 WebView2）");
+  }
+}
+
+/** L8 S3：执行语音热词指令（不进主脑） */
+async function executeVoiceCommand(cmd: string) {
+  switch (cmd) {
+    case "stop":
+      voice.stop();
+      if (voiceStore.ttsReplyOn) voice.cancelSpeak();
+      break;
+    case "minimize":
+      try { await (window as any).__TAURI__?.window?.getCurrent?.()?.minimize?.(); } catch { /* 忽略 */ }
+      break;
+    case "maximize":
+      try { await (window as any).__TAURI__?.window?.getCurrent?.()?.toggleMaximize?.(); } catch { /* 忽略 */ }
+      break;
+    case "openSettings":
+      void router.push("/settings");
+      break;
+    case "compile":
+      if (project.root) void build.start(project.root);
+      else logs.push("SYS", "还没有项目目录", "warn");
+      break;
   }
 }
 
@@ -1980,6 +2018,8 @@ onBeforeUnmount(() => {
     <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
+    <!-- L8 S4 赛博桌面精灵（CSS/SVG 悬浮球，状态来自 assistantPhase） -->
+    <CyberSprite />
     <!-- 3D 助手右键菜单（点开设置 / 收起展开 / 语音播报开关 / 切换形象） -->
     <template v-if="assistantMenu">
       <div class="assistant-menu-backdrop" @click="closeAssistantMenu" @contextmenu.prevent="closeAssistantMenu" />

@@ -87,6 +87,18 @@ function adaptMessagesForOllama(messages = []) {
   });
 }
 
+
+/** 粗略估算请求的输入 token 数（字符/4），用于多模型路由的复杂度判定 */
+function estimateInputTokens(req) {
+  let chars = 0;
+  for (const m of (req?.messages || [])) {
+    chars += String(m?.content || '').length;
+    if (m?.tool_calls) chars += JSON.stringify(m.tool_calls).length;
+  }
+  if (req?.tools?.length) chars += JSON.stringify(req.tools).length;
+  return Math.ceil(chars / 4);
+}
+
 function safeJson(s) {
   if (s == null) return {};
   if (typeof s === 'object') return s;
@@ -150,6 +162,12 @@ export function createModel(config = {}) {
   const model = config.model || (backend === 'ollama' ? '' : 'gpt-4o-mini');
   const timeoutMs = config.timeoutMs ?? 120_000;
   const mock = new MockBackend({ script: config.script });
+  // 多模型路由：simple/complex 两档，按输入规模自动切换，降本。
+  const routing = config.routing || null;
+  const simpleModel = routing?.simple ? createModel(routing.simple) : null;
+  const complexModel = routing?.complex ? createModel(routing.complex) : null;
+  const routeThreshold = routing?.threshold ?? 2000;
+  const pricing = config.pricing || { input: 0, output: 0 }; // $ per 1k tokens
 
   async function httpJson(url, init) {
     const ctrl = new AbortController();
@@ -170,15 +188,12 @@ export function createModel(config = {}) {
     }
   }
 
+  const _usage = { calls: 0, input: 0, output: 0, byModel: {} };
   const api = {
     /** 后端名，供日志/诊断 */
-    name: backend,
+    name: routing ? `router(${simpleModel?.name || 'simple'}->${complexModel?.name || 'complex'})` : backend,
 
-    /**
-     * 一次无工具历史的最小补全：只带 system + 当前请求，不继承会话历史。
-     * 用于分类、打分、抽取这类"旁路"小任务。
-     */
-    async complete(req) {
+    async _completeOnce(req) {
       if (backend === 'mock') return mock.complete(req);
 
       if (backend === 'ollama') {
@@ -246,8 +261,92 @@ export function createModel(config = {}) {
       return hit;
     },
 
+    /** 用量/成本报告 */
+    usage() {
+      if (routing && simpleModel && complexModel) {
+        const a = simpleModel.usage(); const b = complexModel.usage();
+        return { calls: a.calls + b.calls, input: a.input + b.input, output: a.output + b.output,
+          byModel: { ...a.byModel, ...b.byModel } };
+      }
+      return { ..._usage, byModel: { ..._usage.byModel } };
+    },
+    /** 估算成本（美元）；路由模式下汇总子模型成本 */
+    cost() {
+      if (routing && simpleModel && complexModel) {
+        return simpleModel.cost() + complexModel.cost();
+      }
+      const u = this.usage();
+      return (u.input / 1000) * (pricing.input || 0) + (u.output / 1000) * (pricing.output || 0);
+    },
+    resetUsage() {
+      if (routing && simpleModel && complexModel) {
+        simpleModel.resetUsage();
+        complexModel.resetUsage();
+      }
+      _usage.calls = 0; _usage.input = 0; _usage.output = 0; _usage.byModel = {};
+    },
     /** 测试注入用 */
     _mock: mock,
+  };
+
+  // 包装：多模型路由 + 重试 + 备用服务商切换（镜像 Codebuff streamWithRetry）
+  api.complete = async (req) => {
+    // 路由：按输入规模选择 simple/complex 子模型（子模型自带重试/用量追踪）
+    if (routing && simpleModel && complexModel) {
+      const est = estimateInputTokens(req);
+      const target = est > routeThreshold ? complexModel : simpleModel;
+      return await target.complete(req);
+    }
+    const target = api;
+    const maxRetries = config.retries ?? 2;
+    let lastErr;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const _r = await target._completeOnce(req);
+        // 成本/用量追踪
+        _usage.calls += 1;
+        _usage.input += _r.usage?.input || 0;
+        _usage.output += _r.usage?.output || 0;
+        const _mn = target.name || backend;
+        if (!_usage.byModel[_mn]) _usage.byModel[_mn] = { calls: 0, input: 0, output: 0 };
+        _usage.byModel[_mn].calls += 1;
+        _usage.byModel[_mn].input += _r.usage?.input || 0;
+        _usage.byModel[_mn].output += _r.usage?.output || 0;
+        return _r;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || err);
+        const retryable = /HTTP (429|408|5\d\d)|超时|fetch failed|ECONN|AbortError/i.test(msg);
+        if (!retryable || attempt === maxRetries) break;
+        await new Promise(r => setTimeout(r, 800 * Math.pow(2, attempt)));
+      }
+    }
+    // 备用服务商切换（只切一次）
+    if (config.fallback && !api._switched) {
+      api._switched = true;
+      try {
+        const fb = createModel({
+          backend: config.fallback.backend || backend,
+          baseURL: config.fallback.baseURL,
+          apiKey: config.fallback.apiKey,
+          model: config.fallback.model,
+          timeoutMs: config.timeoutMs,
+          retries: 1,
+        });
+        const r = await fb.complete(req);
+        // 聚合备用服务商的用量，避免 fallback 调用的 token 不计入统计
+        _usage.calls += 1;
+        _usage.input += r.usage?.input || 0;
+        _usage.output += r.usage?.output || 0;
+        const fbName = fb.name || 'fallback';
+        if (!_usage.byModel[fbName]) _usage.byModel[fbName] = { calls: 0, input: 0, output: 0 };
+        _usage.byModel[fbName].calls += 1;
+        _usage.byModel[fbName].input += r.usage?.input || 0;
+        _usage.byModel[fbName].output += r.usage?.output || 0;
+        return r;
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr;
   };
 
   return api;

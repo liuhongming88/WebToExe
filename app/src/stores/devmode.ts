@@ -53,6 +53,7 @@ import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
 import { NAMED_ALIAS } from "../utils/intentContract";
 import { stripTargetBlock } from "../utils/targetBlock";
+import { disciplineBlockFor } from "../utils/conversationDiscipline";
 import type { BrainActionHint } from "../utils/intentClassifier";
 import {
   designIntelligenceBlock,
@@ -2486,6 +2487,10 @@ export const useDevmodeStore = defineStore("devmode", {
           ? `\n\n${useSkillsStore().contents["windows_toolbox"] ?? ""}\n\n【本轮是工具调用任务】不要写代码、不要调用 compile；直接调用工具箱里的工具并汇报真实结果。`
           : "";
         const envBlock = await envBlockFor(root, skills.language);
+        // 🧭 对话纪律：用户显式控制语（先听 / 只问一个 / 别套模板 / 撤回假设 / 不要总结）
+        // 必须让执行模型也看到；无控制语时为空串，system 与旧版完全一致。
+        const disciplineBlock = disciplineBlockFor(req);
+        const disciplinePart = disciplineBlock ? `\n\n${disciplineBlock}` : "";
         // 验收失败最多回灌复修一次；每轮都重新读取本轮真实产物并完整复验。
         let repairBlock = "";
         for (let acceptanceAttempt = 0; acceptanceAttempt < 2; acceptanceAttempt++) {
@@ -2493,7 +2498,7 @@ export const useDevmodeStore = defineStore("devmode", {
         // 否则换角色时旧角色规范会残留）；单角色时行为与原先 runModelToolLoop 一致。
         const loop = await runOrchestratedLoop(
           {
-            system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
+            system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}${disciplinePart}`,
             user: `${user}${repairBlock ? `\n\n${repairBlock}` : ""}\n\n${envBlock}`,
             history: this.history.map((m) => ({ ...m })),
             root,

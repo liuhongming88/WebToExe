@@ -15,6 +15,7 @@ import { evolveApi } from "./modules/evolve";
 import { multiendApi } from "./modules/multiend";
 import { gitApi } from "./modules/git";
 import { terminalApi } from "./modules/terminal";
+import { lspApi } from "./modules/lsp";
 
 export * from "./base";
 export * from "./types";
@@ -38,6 +39,7 @@ export const api = {
   ...multiendApi,
   ...gitApi,
   ...terminalApi,
+  ...lspApi,
 };
 
 /**

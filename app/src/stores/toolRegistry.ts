@@ -389,6 +389,9 @@ const registry = new Map<string, RegisteredTool>();
  * 名单集中在此处维护，避免在每个 register 块里散落 tier 字段。
  */
 const ON_DEMAND_TOOLS = new Set<string>([
+  "shell_exec", // 高危通用命令执行，按需展开（避免常驻提示词）
+  "git_diff", // 结构化差异：低频但 token 重，按需披露
+  "git_log", // 提交历史：按需披露
   "build", // 与 compile 同义，有 compile 就够
   "syntax_check", // compile 已覆盖完整校验
   "read_self_source",
@@ -820,6 +823,152 @@ register(
     recordWrites(r.files?.map((f) => f.path) ?? [r.entryPath], "overwrite", r.backup);
     for (const f of r.files ?? []) noteWriteSha(f.path, f.sha);
     return { entryPath: r.entryPath, mode: "full", files: r.files, fixes: r.fixes ?? [] };
+  },
+);
+
+register(
+  {
+    name: "shell_exec",
+    description:
+      "在项目根目录执行任意 shell 命令（cmd.exe /C），捕获 stdout/stderr/退出码；" +
+      "用于编译、测试、git、包管理等 Codebuff 风格的通用命令执行。" +
+      "高危操作，执行前弹安全确认框；超时默认 120s，上限 600s。",
+    args: {
+      command: { type: "string", description: "要执行的完整命令行，如 `npm test` 或 `git status`", required: true },
+      timeoutMs: { type: "number", description: "超时毫秒，默认 120000，上限 600000" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const command = str(args, "command");
+    const timeoutMs = Math.max(1000, Math.min(600000, num(args, "timeoutMs", 120000)));
+    const r = await api.runCommand("cmd.exe", ["/C", command], root, timeoutMs);
+    const out = (r.stdout ?? "").trim();
+    const err = (r.stderr ?? "").trim();
+    if (r.timedOut) {
+      throw Object.assign(new Error(`命令超时（${timeoutMs}ms）：${command}\n${err || out}`), { code: "EXEC_FAILED" });
+    }
+    if (!r.ok || (r.exitCode !== null && r.exitCode !== 0)) {
+      throw Object.assign(
+        new Error(`命令失败（exit ${r.exitCode ?? "?"}）：${command}\n${err || out}`),
+        { code: "EXEC_FAILED" },
+      );
+    }
+    return { command, exitCode: r.exitCode ?? 0, stdout: out, stderr: err, timedOut: false };
+  },
+);
+
+// ---------- 结构化 Git 工具（Codebuff 风格：agent 可直接读取结构化 git 状态/差异/历史） ----------
+// 与 shell_exec 跑 git 解析文本不同，这里直接走 Rust git_* IPC，返回类型化数据，
+// 避免 agent 解析 porcelain 文本出错与上下文膨胀。
+
+register(
+  {
+    name: "git_status",
+    description:
+      "读取当前项目 Git 状态：分支、已暂存/未暂存变更文件列表、未跟踪文件计数。非仓库返回 isRepo=false（不抛错）。只读。",
+    args: {},
+    available: true,
+  },
+  async (_args, ctx) => {
+    const root = needRoot(ctx);
+    const s = await api.gitStatus(root);
+    return {
+      isRepo: s.isRepo,
+      branch: s.branch,
+      stagedCount: s.stagedCount,
+      unstagedCount: s.unstagedCount,
+      files: (s.files ?? []).map((f) => ({
+        path: f.path,
+        index: f.index,
+        worktree: f.worktree,
+        staged: f.staged,
+        untracked: f.untracked,
+      })),
+    };
+  },
+);
+
+register(
+  {
+    name: "git_diff",
+    description:
+      "读取指定文件的差异文本。staged=true 为暂存区 vs HEAD，false 为工作区 vs 暂存区；path 为空时后端可能拒绝，建议配合 git_status 逐文件调用。只读。",
+    args: {
+      path: { type: "string", description: "项目内相对路径，如 src/main.cpp", required: true },
+      staged: { type: "boolean", description: "是否查看暂存区差异，默认 false" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const path = str(args, "path").trim();
+    if (!path) throw Object.assign(new Error("git_diff 缺少必填参数 path"), { code: "BAD_ARGS" });
+    const staged = Boolean(args.staged);
+    const text = await api.gitDiff(root, path, staged);
+    const out = (text ?? "").trim();
+    return { path, staged, diff: out, bytes: out.length };
+  },
+);
+
+register(
+  {
+    name: "git_log",
+    description: "读取最近 N 条提交历史（hash/作者/时间/主题）。只读。",
+    args: {
+      limit: { type: "number", description: "最多返回条数，默认 20，上限 100" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const limit = Math.max(1, Math.min(100, num(args, "limit", 20)));
+    const commits = await api.gitLog(root, limit);
+    return {
+      commits: (commits ?? []).map((c) => ({
+        hash: c.hash,
+        shortHash: c.shortHash,
+        author: c.author,
+        timeMs: c.timeMs,
+        subject: c.subject,
+      })),
+    };
+  },
+);
+
+// ---------- 结构化测试运行器（Codebuff 风格：agent 可直接跑测试并拿到通过/失败结论） ----------
+// 与 shell_exec 同源（cmd.exe /C），但返回语义化 {passed, exitCode, ...}，
+// 并把「测试失败」作为一等工具结果回灌模型，便于 compile→test→fix 闭环。
+
+register(
+  {
+    name: "test_run",
+    description:
+      "在项目根目录运行测试命令（如 `npm test` / `pytest` / `cargo test`），" +
+      "返回 exitCode / stdout / stderr / passed（exitCode===0）。测试失败不抛错，交由模型修复。",
+    args: {
+      command: { type: "string", description: "测试命令，如 `npm test`", required: true },
+      timeoutMs: { type: "number", description: "超时毫秒，默认 300000，上限 600000" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const command = str(args, "command");
+    const timeoutMs = Math.max(1000, Math.min(600000, num(args, "timeoutMs", 300000)));
+    const r = await api.runCommand("cmd.exe", ["/C", command], root, timeoutMs);
+    const out = (r.stdout ?? "").trim();
+    const err = (r.stderr ?? "").trim();
+    const passed = !r.timedOut && (r.exitCode === null || r.exitCode === 0) && r.ok;
+    return {
+      command,
+      exitCode: r.exitCode ?? 0,
+      passed,
+      timedOut: r.timedOut,
+      stdout: out,
+      stderr: err,
+    };
   },
 );
 
@@ -2783,6 +2932,10 @@ const LOW_RISK_TOOLS = new Set([
   "everything_search", // 只读搜索
   "read_skill", // V8.5.1 只读技能资料：白名单 + 包内相对路径
   "tailscale_status", // 只读状态
+  "test_run", // 结构化测试运行器：按需披露
+  "git_status", // 只读：Git 状态
+  "git_diff", // 只读：文件差异
+  "git_log", // 只读：提交历史
 ]);
 const HIGH_RISK_TOOLS = new Set([
   "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",

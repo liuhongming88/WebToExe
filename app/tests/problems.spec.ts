@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { toProjectRel, useProblemsStore } from "../src/stores/problems";
+import { lspDiagnosticsToStructured } from "../src/stores/diagnostics";
 
 describe("problems store · P0-2 诊断面板", () => {
   beforeEach(() => setActivePinia(createPinia()));
@@ -42,5 +43,51 @@ describe("problems store · P0-2 诊断面板", () => {
 
     s.clear("E:\\proj");
     expect(s.items).toHaveLength(0);
+  });
+
+  it("LSP 语义诊断 → StructuredDiagnostic → 问题面板并入（0-based→1-based 偏移）", () => {
+    const s = useProblemsStore();
+    const lspDiags = [
+      {
+        uri: "file:///E:/proj/src/main.cpp",
+        range: { start: { line: 11, character: 4 }, end: { line: 11, character: 20 } },
+        severity: 1,
+        message: "expected ';' before 'return'",
+        source: "cpp",
+        code: "syntax",
+      },
+      {
+        uri: "file:///E:/proj/src/main.cpp",
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } },
+        severity: 2,
+        message: "unused variable 'x'",
+      },
+    ];
+    s.setFromLsp("E:\\proj", "file:///E:/proj/src/main.cpp", lspDiags);
+
+    // LSP 0-based → Structured 1-based：line 11 + 1 = 12
+    expect(s.items).toHaveLength(2);
+    expect(s.items[0].file).toBe("src/main.cpp");
+    expect(s.items[0].line).toBe(12);
+    expect(s.items[0].column).toBe(5);
+    expect(s.items[0].severity).toBe("error");
+    expect(s.items[0].code).toBe("syntax");
+    expect(s.items[0].message).toBe("expected ';' before 'return'");
+    // warning 其次入表且错误优先排序
+    expect(s.items[1].severity).toBe("warning");
+    expect(s.items[1].line).toBe(1);
+    expect(s.root).toBe("E:\\proj");
+  });
+
+  it("lspDiagnosticsToStructured：severity/code 兜底与去重由调用方负责", () => {
+    const out = lspDiagnosticsToStructured(
+      [{ range: { start: { line: 0, character: 0 } }, severity: 1, message: "boom" }],
+      "E:\\proj",
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0].line).toBe(1); // 0-based → 1-based
+    expect(out[0].column).toBe(1);
+    expect(out[0].severity).toBe("error");
+    expect(out[0].code).toBe("lsp-semantic");
   });
 });

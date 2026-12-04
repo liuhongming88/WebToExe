@@ -32,6 +32,7 @@ pub mod git;
 pub mod gui_probe;
 pub mod icon;
 pub mod kernel;
+pub mod lsp;
 pub mod mcp_hub;
 pub mod mcp_presets;
 /// V9.1 多端协同：本机 AI 工具发现/启动/任务注入/窗口管理

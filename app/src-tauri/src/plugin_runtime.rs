@@ -1002,6 +1002,9 @@ fn default_true() -> bool {
 /// 常驻插件进程上限（防炸内存阈值）。
 const MAX_POOLED_PROCESSES: usize = 3;
 
+/// 全局单调递增的进程使用序号（LRU 排序依据，避免 Instant 精度与完成顺序竞争）。
+static POOL_USE_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// 池化后的插件进程（已完成握手、常驻，等待下一次调用）。
 struct PooledProcess {
     plugin_id: String,
@@ -1011,6 +1014,8 @@ struct PooledProcess {
     stdout_join: JoinHandle<()>,
     stderr_join: JoinHandle<String>,
     last_used: Instant,
+    /// 单调递增的使用序号：LRU 按此排序，避免 Instant 精度/完成顺序导致的 flaky。
+    last_used_seq: u64,
     /// 长任务保护：插件进程里有 runExeAsync 未完成的 job 时置位（到期自动失效）。
     /// 池满时优先淘汰未置位的进程，避免把正在跑的任务连进程一起 kill。
     busy_until: Option<Instant>,
@@ -1075,7 +1080,7 @@ fn put_pooled(mut p: PooledProcess) {
             .iter()
             .enumerate()
             .filter(|(_, q)| q.busy_until.map_or(true, |t| t <= now))
-            .min_by_key(|(_, q)| q.last_used)
+            .min_by_key(|(_, q)| q.last_used_seq)
             .map(|(i, _)| i);
         match oldest {
             Some(i) => {
@@ -1317,6 +1322,7 @@ pub fn call_plugin_method_impl(
         None => spawn_handshake(&mf, plugin_dir, params, app, timings)?,
     };
     pooled.last_used = Instant::now();
+    pooled.last_used_seq = POOL_USE_SEQ.fetch_add(1, Ordering::Relaxed);
 
     // 方法调用：成功放回池（进程常驻复用），失败进程已死（run_method_loop 内部清理）。
     match run_method_loop(pooled, params, app, timings) {
@@ -1492,6 +1498,7 @@ fn spawn_handshake(
         stdout_join,
         stderr_join,
         last_used: Instant::now(),
+        last_used_seq: POOL_USE_SEQ.fetch_add(1, Ordering::Relaxed),
         busy_until: None,
     })
 }
@@ -1636,6 +1643,7 @@ fn run_method_loop(
         None => {
             // 进程存活，交还池复用
             pooled.last_used = Instant::now();
+            pooled.last_used_seq = POOL_USE_SEQ.fetch_add(1, Ordering::Relaxed);
             let result = match last_error {
                 Some(e) => CallPluginResult::err(
                     &plugin_id,

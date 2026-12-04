@@ -14,7 +14,9 @@
 //
 // 各家实现的冲突点都收敛到这条链上处理，见下方每个环节的注释。
 
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
+import { readFileSync, existsSync } from 'node:fs';
+import { join as pathJoin } from 'node:path';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventBus } from './bus.mjs';
@@ -22,6 +24,7 @@ import { PromptComposer, DEFAULT_IDENTITY, DEFAULT_TOOLS_NOTE } from './prompt.m
 import { ToolRegistry, DECISION, registerBuiltinTools } from './tools.mjs';
 import { createModel } from './model.mjs';
 import { StateStore, SessionMemory, createStore } from './memory.mjs';
+import { LongTermMemory } from './longterm.mjs';
 import { SkillRouter, BINDING } from './skills.mjs';
 import { AgentRegistry, BUILTIN_AGENT_TYPES } from './agents.mjs';
 import { actionOfTool, resourceOfInput } from './agent_permissions.mjs';
@@ -55,14 +58,30 @@ export class FusionKernel {
   constructor(opts = {}) {
     this.bus = new EventBus({ logLimit: opts.logLimit ?? 800 });
     this.model = opts.model || createModel(opts.modelConfig || { backend: 'mock' });
-    this.tools = opts.tools || new ToolRegistry({ onAsk: opts.onAsk });
+    this.tools = opts.tools || new ToolRegistry({ onAsk: opts.onAsk, cacheTtlMs: opts.cacheTtlMs ?? 10000 });
     this.state = opts.state || new StateStore();
     this.store = opts.store || (opts.dataDir ? createStore(opts.dataDir) : null);
+    this.dataDir = opts.dataDir || null;
+    this.auditDir = opts.auditDir || (this.dataDir ? (this.dataDir + '/audit') : null);
+    this.longTerm = opts.longTermMemory || (opts.dataDir ? new LongTermMemory(join(opts.dataDir, 'longterm.json')) : null);
+    this.cacheTtlMs = opts.cacheTtlMs ?? 10000;
     this.composer = opts.composer || new PromptComposer({ identity: opts.identity });
     this.skills = opts.skills || null;
     this.agents = opts.agents || new AgentRegistry({ maxDepth: opts.maxSubDepth ?? 2 });
     this.identity = opts.identity || DEFAULT_IDENTITY;
     this.maxSteps = opts.maxSteps ?? 12;
+    this.workspace = opts.workspace || opts.fsRoot || process.cwd();
+    this.readOnly = !!opts.readOnly;
+    this.planMode = !!opts.planMode;
+    this.maxToolOutput = opts.maxToolOutput ?? 20000;
+    // 读取项目根的 AGENTS.md / CLAUDE.md 注入上下文（镜像 Codebuff）
+    this.agentDocs = '';
+    for (const name of ['AGENTS.md', 'CLAUDE.md', 'agents.md', 'claude.md']) {
+      const p = pathJoin(this.workspace, name);
+      if (existsSync(p)) {
+        try { this.agentDocs += `\n### ${name}\n${readFileSync(p, 'utf8').slice(0, 4000)}`; } catch { /* ignore */ }
+      }
+    }
     this.maxRulesChars = opts.maxRulesChars ?? 2400;
     this.loadRules = opts.loadRules !== false;
     this.rulesDir = opts.rulesDir || join(__dir, '..', 'rules');
@@ -86,9 +105,16 @@ export class FusionKernel {
 
     if (opts.builtinTools !== false) {
       registerBuiltinTools(this.tools, {
-        fsRoot: opts.fsRoot,
-        workspace: opts.workspace,
+        fsRoot: opts.fsRoot || this.workspace,
+        workspace: opts.workspace || this.workspace,
         permissionMode,
+        readOnly: this.readOnly,
+        planMode: this.planMode,
+        store: this.store,
+        longTerm: this.longTerm,
+        onAsk: opts.onAsk,
+        maxToolOutput: this.maxToolOutput,
+        cacheTtlMs: this.cacheTtlMs,
       });
     }
     if (opts.interactionTools !== false) {
@@ -149,6 +175,23 @@ export class FusionKernel {
     return { sessionId: session.id, usage: session.memory.usage };
   }
 
+  /** 读取某回合的审计记录（回放/观测用） */
+  async readAudit(turnId) {
+    if (!this.auditDir) return null;
+    try {
+      return JSON.parse(await readFile(this.auditDir + '/' + turnId + '.json', 'utf8'));
+    } catch { return null; }
+  }
+
+  /** 落盘审计记录（失败不影响主流程） */
+  async #writeAudit(turnId, data) {
+    if (!this.auditDir) return;
+    try {
+      await mkdir(this.auditDir, { recursive: true });
+      await writeFile(this.auditDir + '/' + turnId + '.json', JSON.stringify(data, null, 2), 'utf8');
+    } catch { /* 审计失败不影响主流程 */ }
+  }
+
   async compact(session, opts = {}) {
     const summarizer = this.model.name === 'mock' ? null : async (headText) => {
       const r = await this.model.complete({
@@ -176,6 +219,29 @@ export class FusionKernel {
    * （实测踩过：同 session 两条消息并发，第二轮回数读到了半截结果，答出错误数字）。
    * @returns {Promise<{ok:boolean, text:string, steps:number, usage:object, stopReason:string, toolCalls:number, events:object[], error?:string}>}
    */
+  /** 计划模式升级：先产出计划（只读/不执行），存入 session.lastPlan */
+  async plan(session, userText, opts = {}) {
+    const r = await this.runTurn(session, userText, { ...opts, planFirst: true });
+    if (r && r.ok) session.lastPlan = r.text;
+    session.planApproved = false;
+    return r;
+  }
+
+  /** 批准当前计划 */
+  approvePlan(session) { session.planApproved = true; return { ok: true, plan: session.lastPlan || null }; }
+
+  /** 按已批准的计划执行（注入计划到上下文） */
+  async executePlan(session, userText, opts = {}) {
+    if (!session.planApproved) return { ok: false, error: 'plan not approved' };
+    const plan = session.lastPlan || '';
+    const prompt = plan ? `已批准的计划：
+${plan}
+
+请按计划执行：
+${userText || ''}` : (userText || '');
+    return await this.runTurn(session, prompt, { ...opts, planFirst: false });
+  }
+
   async runTurn(session, userText, opts = {}) {
     const prev = session._queueTail || Promise.resolve();
     let release;
@@ -235,7 +301,7 @@ export class FusionKernel {
           rules: this.#rulesSection(planFirst && steps === 1),
           skills: skillSection || undefined,
           task: userText,
-          memory: this.#memorySection(session),
+          memory: await this.#memorySection(session),
           context: this.#contextSection(session),
           toolsNote: DEFAULT_TOOLS_NOTE,
         });
@@ -315,6 +381,15 @@ export class FusionKernel {
           await emit('hook.tool.post', { name: tc.name, ok: r.ok });
           await this.#runHooks('postToolUse', { name: tc.name, ok: r.ok, result: r.value, ctx });
 
+          if (!r.ok) {
+            if (!Array.isArray(session._failureLog)) session._failureLog = [];
+            session._failureLog.push({ name: tc.name, error: r.error, step: steps, at: Date.now() });
+            if (session._failureLog.length > 20) session._failureLog.shift();
+            // 失败记忆持久化：把失败记录到长期记忆，供后续会话召回
+            if (this.longTerm) {
+              this.longTerm.remember(`工具失败：${tc.name} → ${String(r.error || '').slice(0, 160)}`, { ns: 'failures' }).catch(() => {});
+            }
+          }
           session.memory.addTool(tc.name, r.ok ? r.value : { error: r.error }, { callId: tc.id });
         }
 
@@ -330,8 +405,11 @@ export class FusionKernel {
       session.abort = null;
     }
 
-    await emit('turn.complete', { turnId, stopReason, steps, toolCalls: toolCallCount, usage });
-    return { ok: true, text: finalText, steps, usage, stopReason, toolCalls: toolCallCount, events };
+    const modelUsage = typeof this.model.usage === 'function' ? this.model.usage() : null;
+    await emit('turn.complete', { turnId, stopReason, steps, toolCalls: toolCallCount, usage, modelUsage, modelCost: (typeof this.model.cost === 'function' ? this.model.cost() : 0) });
+    // 可观测性：把本回合事件落盘，支持回放/审计
+    await this.#writeAudit(turnId, { sessionId: session.id, turnId, userText, stopReason, steps, toolCalls: toolCallCount, usage, modelUsage, events });
+    return { ok: true, text: finalText, steps, usage, stopReason, toolCalls: toolCallCount, events, modelUsage, modelCost: (typeof this.model.cost === 'function' ? this.model.cost() : 0) };
   }
 
   /** 中止当前回合 */
@@ -389,10 +467,30 @@ export class FusionKernel {
     return parts.length ? parts.join('\n\n') : undefined;
   }
 
-  #memorySection(session) {
+  async #memorySection(session) {
+    const lines = [];
     const facts = this.state.get('facts', { ns: `session:${session.id}`, fallback: null });
-    if (!facts) return '';
-    return typeof facts === 'string' ? facts : Object.entries(facts).map(([k, v]) => `- ${k}: ${v}`).join('\n');
+    if (facts) lines.push(typeof facts === 'string' ? facts : Object.entries(facts).map(([k, v]) => `- ${k}: ${v}`).join('\n'));
+    // 跨会话长期记忆：把落盘的事实/结论注入系统提示，避免重复交代
+    if (this.longTerm) {
+      try {
+        const ltf = await this.longTerm.facts();
+        const entries = [];
+        for (const ns of Object.keys(ltf)) {
+          for (const k of Object.keys(ltf[ns] || {})) entries.push(`- [${ns}] ${k}: ${ltf[ns][k]}`);
+        }
+        if (entries.length) lines.push(`长期记忆（事实）：\n${entries.join('\n')}`);
+        const concs = await this.longTerm.conclusions({ limit: 5 });
+        if (concs.length) lines.push(`过往结论：\n${concs.map(c => `- ${c.text}`).join('\n')}`);
+      } catch { /* 记忆读取失败不阻断回合 */ }
+    }
+    // 失败记忆：把近期失败落盘的错误提示给模型，避免原地重复
+    const fl = session._failureLog || [];
+    if (fl.length) {
+      const recent = fl.slice(-3).map(f => `- ${f.name}: ${String(f.error || '').slice(0, 120)}`);
+      lines.push(`近期失败（避免重复）：\n${recent.join('\n')}`);
+    }
+    return lines.filter(Boolean).join('\n\n');
   }
 
   #contextSection(session) {
@@ -401,7 +499,10 @@ export class FusionKernel {
     if (session.meta?.cwd) lines.push(`- 工作区: ${session.meta.cwd}`);
     if (session.meta?.surface) lines.push(`- 交互面: ${session.meta.surface}`);
     lines.push(`- 时间: ${session._turnStartedIso || new Date().toISOString()}`);
-    return lines.join('\n');
+    if (this.readOnly || this.planMode) lines.push(`- 模式: ${this.readOnly ? '只读' : ''}${this.planMode ? '计划' : ''}`.trim());
+    let out = lines.join('\n');
+    if (this.agentDocs) out += `\n\n## 项目约定（AGENTS.md/CLAUDE.md）\n${this.agentDocs}`;
+    return out;
   }
 
   /** 设置本会话的长期事实（会被组装进记忆节） */
@@ -439,6 +540,12 @@ export class FusionKernel {
       'skill.read': (id, o) => (k.skills ? k.skills.readBody(id, o) : null),
       'state.get': (key, o) => k.state.get(key, o),
       'state.set': (key, val, o) => k.state.set(key, val, o),
+      'memory.longterm.get': async (key, o) => (k.longTerm ? k.longTerm.get(key, o) : undefined),
+      'memory.longterm.set': async (key, val, o) => (k.longTerm ? k.longTerm.set(key, val, o) : val),
+      'memory.longterm.delete': async (key, o) => (k.longTerm ? k.longTerm.delete(key, o) : false),
+      'memory.longterm.list': async (o) => (k.longTerm ? k.longTerm.list(o) : {}),
+      'memory.longterm.remember': async (text, o) => (k.longTerm ? k.longTerm.remember(text, o) : 0),
+      'memory.longterm.conclusions': async (o) => (k.longTerm ? k.longTerm.conclusions(o) : []),
       'store.get': async (key, fb) => (k.store ? k.store.get(key, fb) : fb),
       'store.set': async (key, val) => (k.store ? k.store.set(key, val) : val),
       'hook.add': (type, fn) => k.addHook(type, fn),
@@ -456,5 +563,5 @@ export class FusionKernel {
   }
 }
 
-export { EventBus, PromptComposer, ToolRegistry, DECISION, createModel, StateStore, SessionMemory, SkillRouter, BINDING, AgentRegistry, DEFAULT_IDENTITY };
+export { EventBus, PromptComposer, ToolRegistry, DECISION, createModel, StateStore, SessionMemory, SkillRouter, BINDING, AgentRegistry, DEFAULT_IDENTITY, LongTermMemory };
 export default FusionKernel;

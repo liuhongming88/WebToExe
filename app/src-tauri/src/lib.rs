@@ -24,6 +24,8 @@ mod hindsight;
 pub mod gateway;
 /// L6 P0 内核：任务级预算 + 反思升级 + Driver 生产循环判停
 mod kernel;
+/// LSP 语义智能：内建 LSP Server 会话 + JSON-RPC over stdio + IPC 命令层
+pub mod lsp;
 /// 内置游戏产物目录：安装后自动在用户数据区创建，绝不写代码目录
 mod kid_games;
 mod memory;
@@ -617,6 +619,17 @@ pub fn run() {
             reports::save_report_config,
             commands::patch::apply_search_replace,
             commands::patch::rollback_self_patch,
+            // LSP 语义智能：诊断 / 跳转定义 / 引用 / 悬停 / 补全（内建 LSP Server over stdio）
+            commands::lsp::lsp_start,
+            commands::lsp::lsp_stop,
+            commands::lsp::lsp_probe,
+            commands::lsp::lsp_did_open,
+            commands::lsp::lsp_did_change,
+            commands::lsp::lsp_definition,
+            commands::lsp::lsp_references,
+            commands::lsp::lsp_hover,
+            commands::lsp::lsp_completion,
+            commands::lsp::lsp_diagnostics,
             // 逐 hunk Diff 审阅：只读分块 + 按决定原子写回
             commands::patch::compute_diff_hunks,
             commands::patch::apply_diff_hunks,

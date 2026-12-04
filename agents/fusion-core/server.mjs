@@ -58,11 +58,35 @@ function findSkillsIndex(explicit) {
 }
 
 const kernelReady = (async () => {
+  const _simpleCfg = (args['route-simple-model'] || args['route-simple-base-url']) ? {
+    backend: args['route-simple-backend'] || args.backend || 'openai',
+    baseURL: args['route-simple-base-url'] || args['base-url'] || undefined,
+    apiKey: args['route-simple-api-key'] || args['api-key'] || undefined,
+    model: args['route-simple-model'] || args.model || undefined,
+  } : null;
+  const _complexCfg = (args['route-complex-model'] || args['route-complex-base-url']) ? {
+    backend: args['route-complex-backend'] || args.backend || 'openai',
+    baseURL: args['route-complex-base-url'] || args['base-url'] || undefined,
+    apiKey: args['route-complex-api-key'] || args['api-key'] || undefined,
+    model: args['route-complex-model'] || args.model || undefined,
+  } : null;
   const model = createModel({
     backend: args.backend || 'mock',
     baseURL: args['base-url'] || undefined,
     apiKey: args['api-key'] || undefined,
     model: args.model || undefined,
+    retries: args.retries ? Number(args.retries) : 2,
+    fallback: (args['fallback-base-url'] || args['fallback-model']) ? {
+      backend: args['fallback-backend'] || args.backend || 'openai',
+      baseURL: args['fallback-base-url'] || undefined,
+      apiKey: args['fallback-api-key'] || undefined,
+      model: args['fallback-model'] || undefined,
+    } : undefined,
+    routing: (_simpleCfg && _complexCfg) ? {
+      simple: _simpleCfg,
+      complex: _complexCfg,
+      threshold: args['route-threshold'] ? Number(args['route-threshold']) : 2000,
+    } : undefined,
   });
 
   const indexPath = findSkillsIndex(args['skills-index']);
@@ -79,6 +103,8 @@ const kernelReady = (async () => {
     workspace: resolve(args.workspace || process.cwd()),
     permissionMode: args['permission'] || 'auto',
     maxSteps: args['max-steps'] ? Number(args['max-steps']) : undefined,
+    readOnly: !!args['read-only'],
+    planMode: !!args['plan-mode'],
   });
 
   activeKernel = k;

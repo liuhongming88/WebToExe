@@ -1,7 +1,7 @@
 // P0-2 诊断面板：把构建 stderr 里的编译器诊断收敛成可在 UI 展示、可点击跳转的问题列表。
 // 复用 diagnostics.ts 的解析能力（纯函数），本 store 只做「路径归一化 + 去重 + 排序」。
 import { defineStore } from "pinia";
-import { parseCompilerOutput, type DiagSeverity, type StructuredDiagnostic } from "./diagnostics";
+import { parseCompilerOutput, lspDiagnosticsToStructured, type DiagSeverity, type StructuredDiagnostic } from "./diagnostics";
 
 export interface ProblemItem {
   /** 项目相对路径（正斜杠）；空串 = 链接/工具链错误，无文件可跳转 */
@@ -97,6 +97,31 @@ export const useProblemsStore = defineStore("problems", {
           });
         }
       }
+      items.sort(
+        (a, b) =>
+          rank(a.severity) - rank(b.severity) ||
+          a.file.localeCompare(b.file) ||
+          a.line - b.line ||
+          a.column - b.column,
+      );
+      this.items = items;
+      this.root = String(root || "");
+      this.updatedAt = Date.now();
+    },
+    /** LSP 语义诊断 → 问题面板：LSP Diagnostic[] 转 StructuredDiagnostic 后并入本项目问题（与编译器 stderr 管线共用去重/排序） */
+    setFromLsp(root: string, uri: string, lspDiags: Array<Record<string, unknown>>) {
+      const structured = lspDiagnosticsToStructured(lspDiags, root);
+      const items: ProblemItem[] = [];
+      const seen = new Set<string>();
+      const push = (d: StructuredDiagnostic) => {
+        const item = toItem(d, root);
+        const k = keyOf(item);
+        if (seen.has(k)) return;
+        seen.add(k);
+        items.push(item);
+        if (items.length >= MAX_PROBLEMS) return;
+      };
+      for (const d of structured) push(d);
       items.sort(
         (a, b) =>
           rank(a.severity) - rank(b.severity) ||

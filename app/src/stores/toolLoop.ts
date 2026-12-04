@@ -518,6 +518,55 @@ function badArgsResult(name: string, message: string): ToolResult {
 }
 
 /** 工具结果 → 回灌内容：只保留 ok / data / error，超长截断（防止撑爆上下文） */
+/** 主动上下文剪枝：把被后续读/写覆盖的旧工具结果替换为占位符 */
+function pruneSupersededToolResults(messages: ModelMessage[]): void {
+  // 收集所有 read_file / write 的路径及其在 messages 中的位置
+  const pathLastIndex = new Map<string, number>(); // path → 最后出现的 tool message index
+  const pathIndices = new Map<string, number[]>(); // path → 所有 tool message indices
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "tool" || !m.content) continue;
+    try {
+      const parsed = JSON.parse(m.content);
+      const data = parsed?.data ?? parsed;
+      const path = data?.path ?? data?.entryPath;
+      if (typeof path === "string" && path) {
+        if (!pathIndices.has(path)) pathIndices.set(path, []);
+        pathIndices.get(path)!.push(i);
+        pathLastIndex.set(path, i);
+      }
+    } catch {
+      // 非 JSON 内容，跳过
+    }
+  }
+  // 对每个有多个读取记录的路径，把非最后一次的结果替换为占位符
+  for (const [path, indices] of pathIndices) {
+    if (indices.length <= 1) continue;
+    for (let j = 0; j < indices.length - 1; j++) {
+      const idx = indices[j];
+      const m = messages[idx];
+      if (m.role === "tool" && m.content && m.content.length > 60) {
+        m.content = JSON.stringify({ ok: true, data: { path, _pruned: true, note: "已由后续读取/写入覆盖，内容已剪枝" } });
+      }
+    }
+  }
+}
+
+/** 简单行级差异：返回新增/删除行摘要，用于语义差异 */
+function simpleLineDiff(prev: string, curr: string): string {
+  const prevLines = prev.split(/\r?\n/);
+  const currLines = curr.split(/\r?\n/);
+  const prevSet = new Set(prevLines);
+  const currSet = new Set(currLines);
+  const added = currLines.filter((l) => !prevSet.has(l) && l.trim());
+  const removed = prevLines.filter((l) => !currSet.has(l) && l.trim());
+  const parts: string[] = [];
+  if (added.length) parts.push(`+${added.length} 行新增:\n${added.slice(0, 20).map((l) => `+ ${l}`).join("\n")}`);
+  if (removed.length) parts.push(`-${removed.length} 行删除:\n${removed.slice(0, 20).map((l) => `- ${l}`).join("\n")}`);
+  if (!parts.length) return "（内容无实质变化）";
+  return parts.join("\n\n");
+}
+
 function resultPayload(result: ToolResult, maxChars: number): string {
   const payload = result.ok
     ? { ok: true, data: result.data }
@@ -836,6 +885,14 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   ];
   /** 本次会话已展开的 on-demand 工具（load_tool 写入；每轮据此重算 schema） */
   const toolCtx: ToolContext = { ...opts, disclosedTools: disclosed };
+  // #3 语义差异：会话内 read_file 结果缓存，重复读取时返回差异而非全文。
+  const fileReadCache = new Map<string, { code: string; sha: string }>();
+  // #7 跨轮工具结果去重：只读工具结果缓存（toolName + args hash → result）。
+  const readOnlyResultCache = new Map<string, ToolResult>();
+  // #8 工具能力自评估：会话内工具成功率画像。
+  const toolPerf = new Map<string, { calls: number; successes: number; lastError?: string }>();
+  // #1 失败模式库：错误签名 → 尝试次数 + 上次错误摘要，重复失败时注入提示。
+  const failurePatterns = new Map<string, { count: number; lastMsg: string; fixes: string[] }>();
   const steps: ModelToolStep[] = [];
   const planTaskId = opts.taskSpecId ?? opts.initialPlan?.taskSpecId ?? null;
   const tracker = createPlanTracker(planTaskId, opts.initialPlan ?? null);
@@ -956,6 +1013,13 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       contextChars = estimateContextChars(messages);
     } else if (messages.length > contextMeasured) {
       for (let i = contextMeasured; i < messages.length; i++) contextChars += messageChars(messages[i]);
+      contextMeasured = messages.length;
+    }
+    // #4 主动上下文剪枝：在模型调用前，把被后续读/写覆盖的旧工具结果替换为占位符，释放 token。
+    if (turn > 1) {
+      pruneSupersededToolResults(messages);
+      // 重新估算（剪枝可能减少了字符数）
+      contextChars = estimateContextChars(messages);
       contextMeasured = messages.length;
     }
     if (contextChars > maxContextChars) {
@@ -1227,6 +1291,30 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       lastTurnSig.split("##")[0] === preBusiness.map((c) => `${c.name}:${c.arguments ?? ""}`).join("|");
     // 本轮是否有工具失败：用于失败后「自省引导」（先分析原因再动手）
     let turnFailed = false;
+    // #5 并行只读工具调度：连续的低风险只读工具用 Promise.all 并发执行。
+    // 仅预执行位于 calls 前部的连续只读批次（不跨过任何写/执行工具），避免读到未落盘的旧内容。
+    // 结果缓存在 preExecuted Map，主循环按原顺序串行处理（状态更新/早退不变）。
+    const preExecuted = new Map<string, ToolResult>();
+    {
+      let pi = 0;
+      while (pi < calls.length && READ_ONLY_TOOLS.has(calls[pi].name)) {
+        const batch: typeof calls = [];
+        while (pi < calls.length && READ_ONLY_TOOLS.has(calls[pi].name)) {
+          batch.push(calls[pi]);
+          pi++;
+        }
+        if (batch.length >= 2) {
+          const results = await Promise.all(
+            batch.map((c) => {
+              const argText = rescueArguments(c.arguments ?? "", c.name);
+              const call: ToolCall = { name: c.name, args: parseArgs(argText) };
+              return executeTool(call, { ...toolCtx, requirement: opts.user });
+            }),
+          );
+          batch.forEach((c, idx) => preExecuted.set(c.id, results[idx]));
+        }
+      }
+    }
     for (const c of calls) {
       // 参数容错：半截 JSON / 尾随逗号 / 单引号 / 同义词键（content→code）都先整形一次
       const argText = rescueArguments(c.arguments ?? "", c.name);
@@ -1281,6 +1369,18 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           },
           elapsedMs: 0,
         };
+      } else if (READ_ONLY_TOOLS.has(c.name) && preExecuted.has(c.id)) {
+        result = preExecuted.get(c.id)!;
+      } else if (READ_ONLY_TOOLS.has(c.name)) {
+        // #7 跨轮去重：检查缓存
+        const cacheKey = `${c.name}::${argText}`;
+        const cached = readOnlyResultCache.get(cacheKey);
+        if (cached) {
+          result = cached;
+        } else {
+          result = await executeTool(call, { ...toolCtx, requirement: opts.user });
+          if (result.ok) readOnlyResultCache.set(cacheKey, result);
+        }
       } else {
         result = await executeTool(call, { ...toolCtx, requirement: opts.user });
         // open_project 可能在本轮切换项目根；锁定根的分析步骤绝不传播任何根变化。
@@ -1417,6 +1517,111 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           `[REV] ⛔ 拒绝覆盖（内容已被别的会话改过，先 read_file 再改）：${result.error.message.slice(0, 200)}`,
           "err",
         );
+      }
+      // #3 语义差异 + #1 跨轮去重：read_file 重复读取时返回差异而非全文；写盘成功时失效缓存。
+      if (result.ok && c.name === "read_file") {
+        const rd = result.data as { path?: string; code?: string; sha?: string } | undefined;
+        const p = rd?.path;
+        const code = rd?.code ?? "";
+        const sha = rd?.sha ?? "";
+        if (p && sha) {
+          const prev = fileReadCache.get(p);
+          if (prev && prev.sha === sha) {
+            // 文件未变化：返回精简标记，避免重复全文
+            result = {
+              ...result,
+              data: { path: p, unchanged: true, sha, note: "文件自上次读取以来未变化，复用缓存内容" },
+            };
+          } else if (prev && prev.sha !== sha) {
+            // 文件已变化：返回行级差异
+            const diffLines = simpleLineDiff(prev.code, code);
+            result = {
+              ...result,
+              data: {
+                path: p,
+                changed: true,
+                previousSha: prev.sha,
+                currentSha: sha,
+                diff: diffLines,
+                note: "文件已变化，仅返回差异（新增/删除行）",
+              },
+            };
+          }
+          // 更新缓存
+          if (!prev || prev.sha !== sha) {
+            fileReadCache.set(p, { code, sha });
+          }
+        }
+      }
+      // 写盘成功时失效所有只读缓存（文件可能已变化）
+      if (result.ok && WRITE_BACK_TOOLS.has(c.name)) {
+        readOnlyResultCache.clear();
+        fileReadCache.clear();
+        const wd = result.data as { path?: string; entryPath?: string } | undefined;
+        const wp = wd?.path ?? wd?.entryPath;
+        // #2 增量验证：写盘后自动对单文件做语法检查，把结果追加到工具回执。
+        // 仅 C/C++ 文件自动跑 g++ -fsyntax-only（通过 syntax_check 工具），其他语言留痕建议。
+        if (wp && /\.(cpp|cc|cxx|c|h|hpp)$/i.test(wp)) {
+          try {
+            const check = await executeTool(
+              { name: "syntax_check", args: {} },
+              { ...toolCtx, requirement: opts.user },
+            );
+            if (check.ok) {
+              const d = check.data as { errors?: unknown[] } | undefined;
+              const errCount = Array.isArray(d?.errors) ? d.errors.length : 0;
+              const hint = errCount > 0
+                ? `⚠ 增量验证：syntax_check 发现 ${errCount} 个错误，请根据错误信息修复`
+                : "✓ 增量验证：syntax_check 通过，无语法错误";
+              if (result.data && typeof result.data === "object") {
+                (result.data as Record<string, unknown>)._incrementalVerify = hint;
+                (result.data as Record<string, unknown>)._syntaxErrors = d?.errors ?? [];
+              }
+            }
+          } catch {
+            // 验证失败不阻断主流程，仅留痕
+          }
+        } else if (wp) {
+          if (result.data && typeof result.data === "object") {
+            (result.data as Record<string, unknown>)._incrementalVerify =
+              `建议对 ${wp} 运行对应语言的语法/类型检查`; }
+        }
+      }
+      // #8 工具能力自评估：更新成功率画像；低成功率时注入提示。
+      {
+        const perf = toolPerf.get(c.name) ?? { calls: 0, successes: 0 };
+        perf.calls += 1;
+        if (result.ok) perf.successes += 1;
+        else perf.lastError = result.error?.message?.slice(0, 120);
+        toolPerf.set(c.name, perf);
+        // #1 失败模式库：记录/匹配错误签名
+        if (!result.ok) {
+          const errCode = result.error?.code ?? "UNKNOWN";
+          const errFragment = (result.error?.message ?? "").slice(0, 80).replace(/\s+/g, " ");
+          const sig = `${c.name}::${errCode}::${errFragment}`;
+          const fp = failurePatterns.get(sig) ?? { count: 0, lastMsg: errFragment, fixes: [] };
+          fp.count += 1;
+          fp.lastMsg = errFragment;
+          failurePatterns.set(sig, fp);
+          // 重复失败提示：同一签名失败 2+ 次
+          if (fp.count >= 2) {
+            const hint = `🔁 该失败模式已出现 ${fp.count} 次（${c.name}/${errCode}）。请勿重复相同参数，换一种做法或先分析根因。`;
+            if (result.data && typeof result.data === "object") {
+              (result.data as Record<string, unknown>)._failurePatternHint = hint;
+            } else {
+              result = { ...result, data: { ...(result.data as object ?? {}), _failurePatternHint: hint } };
+            }
+          }
+        }
+        // 低成功率提示：3+ 次调用且成功率 < 50%
+        if (perf.calls >= 3 && perf.successes / perf.calls < 0.5 && result.ok) {
+          const hint = `⚠ 该工具最近 ${perf.calls} 次调用中 ${perf.calls - perf.successes} 次失败（主要：${perf.lastError ?? "未知"}），建议调整参数或换用其他工具`;
+          if (result.data && typeof result.data === "object") {
+            (result.data as Record<string, unknown>)._capabilityHint = hint;
+          } else {
+            result = { ...result, data: { ...(result.data as object ?? {}), _capabilityHint: hint } };
+          }
+        }
       }
       messages.push({
         role: "tool",

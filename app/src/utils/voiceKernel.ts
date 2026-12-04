@@ -72,6 +72,9 @@ class VoiceKernel {
   private recognition: SpeechRecognitionLike | null = null;
   private _listening = false;
 
+  // barge-in 手动触发挂点（L8 S2 精简版：仅手动，不自动 VAD）
+  private onBargeIn: (() => void) | null = null;
+
   /** 是否正在听（供 UI 显示麦克风状态） */
   get listening(): boolean {
     return this._listening;
@@ -218,6 +221,20 @@ class VoiceKernel {
       window.speechSynthesis.cancel();
     } catch {
       /* 忽略 */
+    }
+  }
+
+  /** 注册 barge-in 回调：VAD 检测到人声时调用（通常启动 listen）。 */
+  setBargeInHandler(cb: (() => void) | null): void {
+    this.onBargeIn = cb;
+  }
+
+  /** 主动触发 barge-in（取消 TTS + 通知回调）。 */
+  bargeIn(): void {
+    this.cancelSpeak();
+    const cb = this.onBargeIn;
+    if (cb) {
+      try { cb(); } catch { /* 忽略 */ }
     }
   }
 

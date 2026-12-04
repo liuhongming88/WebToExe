@@ -228,6 +228,49 @@ function baseName(file: string): string {
   return file.split("/").pop() || file;
 }
 
+/**
+ * LSP Diagnostic（vscode-languageserver 形状：{ uri, range:{start,end}, severity, message, source, code }）
+ * → StructuredDiagnostic。LSP 位置 0-based，转写为与编译器解析口径一致的 1-based。
+ * 用于「内建 LSP Server」提供的语义诊断接入问题面板 / 修复链路（与 gcc stderr 管线并列）。
+ */
+export function lspDiagnosticsToStructured(
+  diags: Array<Record<string, unknown>>,
+  root: string,
+): StructuredDiagnostic[] {
+  const out: StructuredDiagnostic[] = [];
+  for (const d of diags) {
+    const range = (d.range ?? {}) as {
+      start?: { line?: number; character?: number };
+      end?: { line?: number; character?: number };
+    };
+    const sevNum = Number(d.severity ?? 1);
+    const severity: DiagSeverity = sevNum === 1 ? "error" : sevNum === 2 ? "warning" : "note";
+    const message = String(d.message ?? "");
+    const code =
+      typeof d.code === "string"
+        ? d.code
+        : typeof d.code === "number"
+          ? `lsp-${d.code}`
+          : "lsp-semantic";
+    const uri = String(d.uri ?? "");
+    const rel = uri
+      .replace(/^file:\/\//, "")
+      .replace(/^\/+/, "")
+      .split(/[?#]/)[0];
+    out.push({
+      file: rel,
+      line: (Number(range?.start?.line ?? 0)) + 1,
+      column: (Number(range?.start?.character ?? 0)) + 1,
+      severity,
+      code,
+      category: "unknown",
+      message,
+      raw: JSON.stringify(d),
+    });
+  }
+  return out;
+}
+
 /** 单条诊断 → 给人看的短句 */
 export function describeDiagnostic(d: StructuredDiagnostic): string {
   const loc = d.file ? `${baseName(d.file)}${d.line ? `:${d.line}` : ""}` : "链接阶段";
