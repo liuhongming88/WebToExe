@@ -67,7 +67,6 @@ import { useVideoPluginStore } from "../../stores/videoPlugin";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import Assistant3D from "../assistant3d/Assistant3D.vue";
-import CyberSprite from "../common/CyberSprite.vue";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -2018,8 +2017,6 @@ onBeforeUnmount(() => {
     <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
-    <!-- L8 S4 赛博桌面精灵（CSS/SVG 悬浮球，状态来自 assistantPhase） -->
-    <CyberSprite />
     <!-- 3D 助手右键菜单（点开设置 / 收起展开 / 语音播报开关 / 切换形象） -->
     <template v-if="assistantMenu">
       <div class="assistant-menu-backdrop" @click="closeAssistantMenu" @contextmenu.prevent="closeAssistantMenu" />
