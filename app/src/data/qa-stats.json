@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-04 21:06",
+  "generatedAt": "2026-12-04 21:57",
   "rustTests": 1279,
   "rustIgnored": 33,
-  "frontendTests": 2747,
+  "frontendTests": 2752,
   "specFiles": 252,
   "ipcCommands": 412,
   "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 229553,
-  "frontendLines": 113359,
+  "codeLines": 229586,
+  "frontendLines": 113392,
   "rustLines": 116194,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1004,
-  "commitsLast7d": 191,
-  "commitsToday": 9,
+  "gitCommits": 1006,
+  "commitsLast7d": 193,
+  "commitsToday": 11,
   "recentCommits": [
+    {
+      "hash": "10e490b",
+      "date": "2026-12-04",
+      "subject": "fix(dev): 全新产物判别对语言解析偏置鲁棒，状态球按激活通道展示"
+    },
+    {
+      "hash": "4887c7a",
+      "date": "2026-12-04",
+      "subject": "docs(v9.2): 记录真机反馈修复轮与 9.2.0 修复包构建结果"
+    },
     {
       "hash": "c34430b",
       "date": "2026-12-04",
@@ -61,22 +71,12 @@
       "hash": "2f7d5de",
       "date": "2026-12-04",
       "subject": "docs(v9.2): 智能对齐优化报告——4 项修复、6 条线收敛、全量测试与后续方向"
-    },
-    {
-      "hash": "f7a5c55",
-      "date": "2026-12-04",
-      "subject": "chore(v9.2): 收敛工作区 6 条并行线 + 智能对齐 4 项修复 + 超时口径校准"
-    },
-    {
-      "hash": "91eb3f5",
-      "date": "2026-12-03",
-      "subject": "fix(ui): 儿童换色弹窗置顶 + 助手功能收进对话框头像 + 助手可拖动"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-21",
-      "n": 9
+      "n": 8
     },
     {
       "date": "11-22",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-04",
-      "n": 9
+      "n": 11
     }
   ],
   "tags": [
