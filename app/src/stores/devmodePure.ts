@@ -209,6 +209,18 @@ export function inferProjectLanguage(preview: string[] | null | undefined): stri
 }
 
 /**
+ * 是否「原生桌面/系统程序」请求（Win32 GUI / 控制台 / 桌面小程序 / 系统工具）。
+ * 与「网页转 exe」区分：不带通用 `\.exe`，只用明确的原生形态词，避免把
+ * 「把 index.html 打包成 exe」这类网页封装任务误判成原生产物。
+ */
+const DESKTOP_NATIVE_RE =
+  /(桌面(小程序|程序|应用|工具|软件)|windows|win32|gui|窗口程序|控制台程序|系统工具|独立窗口|桌面应用)/i;
+
+export function isDesktopNativeRequest(text: string): boolean {
+  return DESKTOP_NATIVE_RE.test(String(text || ""));
+}
+
+/**
  * 是否「全新产物」回合：本轮要的是一件与当前项目已有产物不同的新东西，
  * 必须另开独立项目，绝不在旧产物目录里动工。
  *
@@ -216,8 +228,11 @@ export function inferProjectLanguage(preview: string[] | null | undefined): stri
  * 模型先 read_file 旧游戏源码、再写「工程里只有旧游戏」——被用户看到
  * 「去分析前面生成的游戏」。根源是 CREATE 无产物名时复用了旧项目根。
  *
- * 判别要点：非修改、无只读目标、需求不带指代（这个/上面/再改）、
- * 项目里确有旧产物，且（本轮点名了产物 或 语言与旧产物不同）。
+ * 判别要点（对语言解析偏置鲁棒）：非修改、无只读目标、需求不带指代（这个/上面/再改）、
+ * 项目里确有旧产物，且满足任一：
+ *   - 本轮点名了产物（snake.exe / 贪吃蛇）；
+ *   - 本轮是明确的「原生桌面/系统程序」请求 且 项目是网页产物（html）——两者必然不同；
+ *   - 语言与旧产物不同（游戏 html → 工具 cpp）。
  * 语言未知 / 同语言且未点名 → 保守复用当前项目（可能是在旧产物上加功能）。
  */
 export function isNewProductTurn(
@@ -228,6 +243,7 @@ export function isNewProductTurn(
     projectHasFiles: boolean;
     requestLang: string;
     projectLang: string;
+    nativeRequest?: boolean;
   },
 ): boolean {
   if (ctx.modifying || ctx.hasTarget) return false;
@@ -235,6 +251,9 @@ export function isNewProductTurn(
   // 本轮明确点名产物（snake.exe / 贪吃蛇）→ 与旧项目无关，另开项目
   if (extractWantedProduct(body) || extractWantedCnTitle(body)) return true;
   if (!ctx.projectHasFiles) return false;
+  // 明确原生桌面产物 而 项目是网页产物 → 必然不同产品，另开（不依赖被记忆带偏的语言）
+  const native = ctx.nativeRequest ?? isDesktopNativeRequest(body);
+  if (native && ctx.projectLang === "html") return true;
   // 语言切换（游戏 html → 内存查看器 cpp）= 明确不同产物
   if (ctx.requestLang && ctx.projectLang && ctx.requestLang !== ctx.projectLang) return true;
   return false;

@@ -1063,12 +1063,24 @@ async function refreshChannelHealth() {
     agent.captchaPending ||
     /(网页不可用|网页状态异常|网页被风控|网页 45 秒无响应|站点均限流)/.test(agent.status || "");
 
+  // 用户 2026-12-04：状态球原先一律按「免费池不通 / 全部在线」口径展示，容易让用户以为正走免费池。
+  // 改成「当前激活通道」优先：正在用自己的 API 时，圆球反映 API 通道健康，免费池只作后备提示。
+  const onOwnApi = !dev.onFreePool;
+  if (onOwnApi) {
+    channelHealth.value = apiOk ? "green" : "red";
+    channelTip.value = apiOk
+      ? freeOk
+        ? "你的 API 在线 · 本地免费池后备正常"
+        : "你的 API 在线 · 本地免费池未启动（仅后备，不影响当前通道）"
+      : "API 通道不通（请检查 Base URL / Key / 模型名）";
+    return;
+  }
   if (!apiOk) {
     channelHealth.value = "red";
     channelTip.value = "API 通道不通";
   } else if (!freeOk) {
     channelHealth.value = "yellow";
-    channelTip.value = "免费池不通";
+    channelTip.value = "本地免费池不通（当前线路是免费池，请检查本地网关）";
   } else if (webDown) {
     channelHealth.value = "blue";
     channelTip.value = "兜底网页 AI 不通";

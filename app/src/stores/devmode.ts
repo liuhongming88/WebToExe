@@ -77,7 +77,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest } from "./devmodePure";
 // 流式缓冲（pending/raw/plan 去重/reason）已抽到 devStreamBuffer，这里只消费它的状态与刷新函数
 import {
   STREAM_FLUSH_MS,
@@ -2278,6 +2278,7 @@ export const useDevmodeStore = defineStore("devmode", {
             projectHasFiles: (prevProbe?.sourceFiles ?? 0) > 0,
             requestLang,
             projectLang,
+            nativeRequest: isDesktopNativeRequest(body),
           });
           if (freshProduct) {
             freshLabel = extractWantedProduct(body) || extractWantedCnTitle(body) || requestLang || "新产物";
@@ -3073,6 +3074,7 @@ export const useDevmodeStore = defineStore("devmode", {
             projectHasFiles: (prevProbe?.sourceFiles ?? 0) > 0,
             requestLang,
             projectLang,
+            nativeRequest: isDesktopNativeRequest(req),
           });
           if (freshProductTurn) {
             freshTurnLabel = extractWantedProduct(req) || extractWantedCnTitle(req) || requestLang || "新产物";

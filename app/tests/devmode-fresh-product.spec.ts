@@ -13,10 +13,57 @@ import { resolve } from "node:path";
 import {
   freshProductBlock,
   inferProjectLanguage,
+  isDesktopNativeRequest,
   isNewProductTurn,
+  resolveBrainGateway,
 } from "../src/stores/devmodePure";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
+
+// 用户真机配置（%APPDATA%/WebToExeLhm/brain.json + providers.json，2026-12-04 快照）：
+// activeProviderId="custom"（SenseNova），engine=api，四条通道都带 key。
+const USER_BRAIN = {
+  engine: "api",
+  baseUrl: "https://token.sensenova.cn/v1",
+  model: "sensenova-6.8-flash-lite",
+  apiKey: "sk-HWt7AqmJtS1nRWWC5jTgYEW6Adotb6xk",
+  activeProviderId: "custom",
+  providers: [
+    { id: "agnes", baseUrl: "https://api.agnes-ai.cn/v1", model: "agnes-3.0-flash", apiKey: "sk-agnes" },
+    { id: "siliconflow", baseUrl: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V4.1-Flash", apiKey: "sk-sf" },
+    { id: "custom", baseUrl: "https://token.sensenova.cn/v1", model: "sensenova-6.8-flash-lite", apiKey: "sk-HWt7AqmJtS1nRWWC5jTgYEW6Adotb6xk" },
+    { id: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "sk-ds" },
+  ],
+};
+
+describe("resolveBrainGateway · 用户真机配置判 API 通道", () => {
+  it("activeProviderId=custom（SenseNova 带 key）→ apiEnabled=true，走 API 非免费池", () => {
+    const r = resolveBrainGateway(USER_BRAIN);
+    expect(r.apiEnabled).toBe(true);
+    expect(r.baseUrl).toBe("https://token.sensenova.cn/v1");
+    expect(r.model).toBe("sensenova-6.8-flash-lite");
+  });
+
+  it("engine=api 且顶层带 key（getBrainConfig 不返回 providers 的兜底）→ apiEnabled=true", () => {
+    const r = resolveBrainGateway({
+      engine: "api",
+      baseUrl: "https://token.sensenova.cn/v1",
+      model: "sensenova-6.8-flash-lite",
+      apiKey: "sk-HWt7AqmJtS1nRWWC5jTgYEW6Adotb6xk",
+      activeProviderId: "custom",
+      providers: [],
+    });
+    expect(r.apiEnabled).toBe(true);
+  });
+
+  it("未配 key / 空配置 → 免费池（apiEnabled=false）", () => {
+    expect(resolveBrainGateway(null).apiEnabled).toBe(false);
+    expect(
+      resolveBrainGateway({ engine: "api", baseUrl: "", model: "", apiKey: "", activeProviderId: "", providers: [] })
+        .apiEnabled,
+    ).toBe(false);
+  });
+});
 
 describe("inferProjectLanguage", () => {
   it("按源码后缀推断主体语言", () => {
@@ -43,6 +90,33 @@ describe("isNewProductTurn · 全新产物判别", () => {
       isNewProductTurn("给我做一个 Windows 桌面小程序：内存查看器，一个完整的 exe", base),
     ).toBe(true);
     expect(isNewProductTurn("生成一个win桌面小程序，内存查看器", base)).toBe(true);
+  });
+
+  it("真机复现：语言被项目记忆带偏成 html（同为 html）但本轮是原生桌面程序 → 仍判全新产物", () => {
+    // 2026-12-04 21:32 真机：requirement.spec.language 解析成 html（旧游戏记忆偏置），
+    // 语言判别失效；必须靠「原生桌面请求 + 项目是网页产物」兜住。
+    expect(
+      isNewProductTurn("给我做一个 Windows 桌面小程序：内存查看器，一个完整的 exe", {
+        ...base,
+        requestLang: "html",
+        projectLang: "html",
+      }),
+    ).toBe(true);
+    // 原生请求 + 项目 html + 显式传 nativeRequest=true
+    expect(
+      isNewProductTurn("做一个 Windows 桌面小程序：内存查看器", {
+        ...base,
+        requestLang: "html",
+        projectLang: "html",
+        nativeRequest: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("网页封装（把 index.html 打包成 exe）不算原生桌面请求 → 不误判全新产物", () => {
+    expect(isDesktopNativeRequest("把这个网页打包成 exe")).toBe(false);
+    expect(isDesktopNativeRequest("把 index.html 封装成独立程序")).toBe(false);
+    expect(isDesktopNativeRequest("做一个 Windows 桌面小程序")).toBe(true);
   });
 
   it("本轮点名了产物名 → 全新产物（无论语言是否相同）", () => {
