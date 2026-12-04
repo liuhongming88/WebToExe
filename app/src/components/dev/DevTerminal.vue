@@ -33,6 +33,7 @@ import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { voice } from "../../utils/voiceKernel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLayoutStore } from "../../stores/layout";
+import { useWebchatStore } from "../../stores/webchat";
 import DevTimeline from "./DevTimeline.vue";
 
 /**
@@ -1079,6 +1080,17 @@ async function refreshChannelHealth() {
 
 onMounted(() => {
   void skills.ensure();
+  // 原生 WebView2 永远盖在 HTML 之上：进入终端时再硬隐藏一次中间网页，
+  // 避免从专业模式切过来 / 冷启动恢复时，DeepSeek 网页压住底部模型芯片与输入框
+  // （表现为「当前模型提示只有半截」）。modeHidden 让后续 bounds 自检也不再把它拉回来。
+  try {
+    const wc = useWebchatStore();
+    wc.modeHidden = true;
+    void wc.hardHideWebview();
+    void wc.applyVisibility();
+  } catch {
+    /* webchat store 未就绪：MainLayout 的 dev.enabled watcher 兜底 */
+  }
   // 芯片必须反映真实激活通道：设置页保存时本组件已被 v-if 卸载，
   // wte:brain-config-updated 事件收不到；不在这里重读一次，回到工作台就会一直显示旧模型
   //（用户看到的「换不了模型，手动/自动都一样」）。
@@ -1927,7 +1939,7 @@ function onBrainConfigUpdated() {
 }
 .box::placeholder { color: #6b7a90; }
 .box:disabled { opacity: 0.6; }
-.bar { display: flex; align-items: center; gap: 12px; }
+.bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; row-gap: 8px; }
 /* 工具岛触发区：鼠标移进来就弹甲板；甲板是它的绝对定位子节点，
    鼠标从工具条斜着移进甲板仍算「没离开」，不会闪断。 */
 /* ＋ / 🛡 的二级菜单：向上弹出，干净两列，不再铺一整块工具岛 */
@@ -1976,7 +1988,7 @@ function onBrainConfigUpdated() {
   color: #fff;
 }
 .dev-seg { margin-right: 2px; }
-.bar-right { flex-shrink: 0; display: flex; align-items: center; gap: 12px; }
+.bar-right { flex-shrink: 0; display: flex; align-items: center; gap: 12px; min-width: 0; margin-left: auto; flex-wrap: wrap; row-gap: 6px; justify-content: flex-end; }
 .icon {
   flex-shrink: 0; width: 32px; height: 32px;
   display: inline-flex; align-items: center; justify-content: center;

@@ -111,4 +111,20 @@ describe("开发者岗位分派消费健康度", () => {
 
     expect(dev.dispatchModels.coder).toBe("deepseek-ai/DeepSeek-V3");
   });
+
+  // 真机事故回归（用户 2026-12-04）：开发者模式已配置自己的 API，
+  // 却被健康度分派塞进免费池模型，表现为「先去免费逛一圈再去 API」。
+  // 已配置 API 时必须直连，免费池只能在主通道失败/无额度后由降级链兜底。
+  it("已配置 API 时直连用户通道，不被免费池岗位模型覆盖", async () => {
+    const health = useProviderHealthStore();
+    health.rows = [row("free-pool-model", 1, 80, 1000)];
+    const dev = useDevmodeStore();
+    dev.apiEnabled = true;
+    dev.gateway = { baseUrl: "https://api.example.com/v1", model: "my-model", apiKey: "sk-test" };
+
+    await dev.refreshTeamDispatch();
+
+    expect(dev.dispatchModels).toEqual({});
+    expect(dev.dispatchNote).toBe("直连用户 API");
+  });
 });

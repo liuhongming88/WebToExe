@@ -17,6 +17,7 @@ const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const LAYOUT = "../src/components/layout/MainLayout.vue";
 const DEVMODE = "../src/stores/devmode.ts";
 const WEBCHAT = "../src/stores/webchat.ts";
+const DEVTERM = "../src/components/dev/DevTerminal.vue";
 
 describe("开发者模式幽灵窗口防护", () => {
   it("MainLayout 的 dev watcher 进入开发者模式时调 hardHideWebview", () => {
@@ -58,6 +59,16 @@ describe("开发者模式幽灵窗口防护", () => {
     const attach = src.slice(src.indexOf("async attach"), src.indexOf("async switchSite"));
     expect(attach).toMatch(/if \(devOn && !force\) return null/);
     expect(attach).toMatch(/this\.modeHidden = true/);
+  });
+
+  it("DevTerminal 挂载即硬隐藏网页（第三层兜底，防底部模型芯片被压住）", () => {
+    const src = read(DEVTERM);
+    const start = src.indexOf("void skills.ensure()");
+    expect(start).toBeGreaterThan(-1);
+    const seg = src.slice(start, src.indexOf("void dev.loadGateway()", start));
+    expect(seg).toMatch(/hardHideWebview/);
+    expect(seg).toMatch(/modeHidden\s*=\s*true/);
+    expect(seg).toMatch(/applyVisibility/);
   });
 
   it("最小化联动：Rust window://minimized 事件监听 + 恢复时 updateBounds/applyVisibility 落位", () => {

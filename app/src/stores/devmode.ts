@@ -808,6 +808,9 @@ export const useDevmodeStore = defineStore("devmode", {
         const r = resolveBrainGateway(c);
         this.gateway = { baseUrl: r.baseUrl, model: r.model, apiKey: r.apiKey };
         this.apiEnabled = r.apiEnabled;
+        // 开发者模式优先级（用户 2026-12-04 拍板）：用户已配置 API → 直连该通道，
+        // 绝不让上一次任务残留的免费池岗位模型覆盖它。只有没配 API（走免费池）时才做健康度分派。
+        if (this.apiEnabled) this.dispatchModels = {};
         // 自动择优：芯片必须显示「自动择优」，不能显示代表通道的模型名——
         // 否则手动/自动看起来完全一样（用户看到的「手动、自动都一样」）。
         this.gatewayAuto = (c.activeProviderId ?? "").trim() === "auto";
@@ -2891,6 +2894,22 @@ export const useDevmodeStore = defineStore("devmode", {
         if (force || !health.rows.length) await health.refresh();
       } catch {
         /* 网关未启动：保持 auto，不阻断任务 */
+      }
+      // 开发者模式通道优先级（用户 2026-12-04 拍板）：
+      //   ① 用户设置的 API 直连（主通道，不做任何免费池岗位覆盖）
+      //   ② 主通道无额度 / 失败 → 其它已配置通道 → 内置免费池（Rust 降级链）
+      //   ③ 网页 AI 兜底（专业 / 儿童模式的最终兜底链路）
+      // 之前的实现无条件按健康度分派，未授权付费渠道时只剩内置免费节点，
+      // 于是岗位模型被替换成免费池模型、覆盖了用户刚配好的 API——这正是
+      // 「开发者模式先去免费逛一圈再去 API」的根因。
+      if (!this.onFreePool) {
+        this.dispatchModels = {};
+        this.dispatchNote = "直连用户 API";
+        this.log(
+          "sys",
+          `[TEAM] 开发者模式直连用户 API（${this.gatewayAuto ? "自动择优" : this.gateway.model || "当前通道"}）· 免费池仅在主通道无额度/失败后兜底`,
+        );
+        return;
       }
       // 与网关 auto 同口径：未授权付费渠道时，用户私有节点（自带 Key / 可能计费）
       // 一律不进岗位候选，只用内置免费池。否则会把活派给欠费 Key（实测硅基流动
