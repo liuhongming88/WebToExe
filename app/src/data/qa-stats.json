@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-04 06:46",
-  "rustTests": 1273,
+  "generatedAt": "2026-12-04 20:01",
+  "rustTests": 1279,
   "rustIgnored": 33,
-  "frontendTests": 2680,
-  "specFiles": 248,
-  "ipcCommands": 402,
-  "toolCount": 48,
+  "frontendTests": 2735,
+  "specFiles": 251,
+  "ipcCommands": 412,
+  "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 227371,
-  "frontendLines": 111860,
-  "rustLines": 115511,
+  "codeLines": 229401,
+  "frontendLines": 113207,
+  "rustLines": 116194,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 997,
-  "commitsLast7d": 184,
-  "commitsToday": 2,
+  "gitCommits": 999,
+  "commitsLast7d": 186,
+  "commitsToday": 4,
   "recentCommits": [
+    {
+      "hash": "7dc94e7",
+      "date": "2026-12-04",
+      "subject": "feat(v9.2): 对话纪律 + LSP 语义层 + 语音/精灵与工具链收口"
+    },
+    {
+      "hash": "f7635d5",
+      "date": "2026-12-04",
+      "subject": "feat(v9.2): P1-P3 落地——意图归一化文件补齐、flaky修复、task_plan编排桥梁、9.2签名链刷新"
+    },
     {
       "hash": "2f7d5de",
       "date": "2026-12-04",
@@ -61,22 +71,12 @@
       "hash": "63323ef",
       "date": "2026-12-03",
       "subject": "fix: 全局设置按钮点击不再被路由守卫卡死 - detach IPC 加 1.5s 超时上限 - 挂起也照常进入设置页 - 补 2 项守卫契约测试"
-    },
-    {
-      "hash": "adf88f8",
-      "date": "2026-12-03",
-      "subject": "chore: 同步 9.2.0 发版构建后的 QA 统计"
-    },
-    {
-      "hash": "2348203",
-      "date": "2026-12-03",
-      "subject": "fix: 全屏弹层统一收起原生网页防遮挡 - 首启引导/红线冻结/预算拍板/命令面板/Diff审阅接入 setOverlay - 新增 11 项弹层遮挡契约测试"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-21",
-      "n": 100
+      "n": 13
     },
     {
       "date": "11-22",
@@ -128,15 +128,14 @@
     },
     {
       "date": "12-04",
-      "n": 2
+      "n": 4
     }
   ],
   "tags": [
     {
       "tag": "v9.2.0",
       "date": "2026-12-04",
-      "subject": "当前版本（未打 tag）· 自 v8.4.44 以来 404 次提交",
-      "untagged": true
+      "subject": "feat(v9.2): P1-P3 落地——意图归一化文件补齐、flaky修复、task_plan编排桥梁、9.2签名链"
     },
     {
       "tag": "v8.4.44",
@@ -172,20 +171,15 @@
       "tag": "v6.3.0",
       "date": "2026-11-13",
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
-    },
-    {
-      "tag": "v6.0.0",
-      "date": "2026-11-11",
-      "subject": "feat: 合并三个并行AI的插件架构、主脑引擎与多Tab并发代码"
     }
   ],
-  "rustFiles": 151,
-  "stores": 103,
-  "components": 95,
-  "apiModules": 22,
+  "rustFiles": 154,
+  "stores": 104,
+  "components": 96,
+  "apiModules": 23,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（151 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（248 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（154 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（251 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
