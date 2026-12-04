@@ -130,7 +130,7 @@ onUnmounted(() => {
         <div class="avatar" aria-hidden="true">W</div>
         <div class="msg-main">
           <div class="msg-meta">
-            <span class="msg-name">WebToExe Agent</span>
+            <span class="msg-name">WebToExeLhm Agent</span>
             <span v-if="busy && isLastAssistant(b)" class="msg-state">
               <i class="state-dot" />生成中
             </span>
@@ -168,7 +168,7 @@ onUnmounted(() => {
       <div class="avatar" aria-hidden="true">W</div>
       <div class="msg-main">
         <div class="msg-meta">
-          <span class="msg-name">WebToExe Agent</span>
+          <span class="msg-name">WebToExeLhm Agent</span>
           <span class="msg-state"><i class="state-dot" />生成中</span>
         </div>
         <div class="pending-row">

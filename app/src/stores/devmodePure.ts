@@ -16,6 +16,7 @@ import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
 import { classifyExecutionMode, classifyUserIntent, decomposeRequirement, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { needsContext } from "../utils/intentUnderstanding";
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
 // 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
@@ -193,6 +194,64 @@ export function extractWantedCnTitle(req: string): string {
 }
 /** 断点续写时回灌给模型的尾部字符数（够它锚定断点，又不会挤占输出预算） */
 export const CONTINUE_TAIL_CHARS = 1200;
+
+/**
+ * 从磁盘体检文件列表推断项目主体语言（用于「新旧产物」判别）。
+ * 只看源码后缀；无源码 / 无法判断返回空串。
+ */
+export function inferProjectLanguage(preview: string[] | null | undefined): string {
+  const files = (preview ?? []).filter(Boolean);
+  if (!files.length) return "";
+  if (files.some((f) => /\.(c|cc|cpp|cxx|h|hpp)$/i.test(f))) return "cpp";
+  if (files.some((f) => /\.py$/i.test(f))) return "python";
+  if (files.some((f) => /\.(html?|htm|css|jsx?|tsx?|vue|svelte)$/i.test(f))) return "html";
+  return "";
+}
+
+/**
+ * 是否「全新产物」回合：本轮要的是一件与当前项目已有产物不同的新东西，
+ * 必须另开独立项目，绝不在旧产物目录里动工。
+ *
+ * 用户 2026-12-04 真机：项目里是上一个 HTML 游戏，让做「内存查看器」时，
+ * 模型先 read_file 旧游戏源码、再写「工程里只有旧游戏」——被用户看到
+ * 「去分析前面生成的游戏」。根源是 CREATE 无产物名时复用了旧项目根。
+ *
+ * 判别要点：非修改、无只读目标、需求不带指代（这个/上面/再改）、
+ * 项目里确有旧产物，且（本轮点名了产物 或 语言与旧产物不同）。
+ * 语言未知 / 同语言且未点名 → 保守复用当前项目（可能是在旧产物上加功能）。
+ */
+export function isNewProductTurn(
+  body: string,
+  ctx: {
+    modifying: boolean;
+    hasTarget: boolean;
+    projectHasFiles: boolean;
+    requestLang: string;
+    projectLang: string;
+  },
+): boolean {
+  if (ctx.modifying || ctx.hasTarget) return false;
+  if (needsContext(body)) return false;
+  // 本轮明确点名产物（snake.exe / 贪吃蛇）→ 与旧项目无关，另开项目
+  if (extractWantedProduct(body) || extractWantedCnTitle(body)) return true;
+  if (!ctx.projectHasFiles) return false;
+  // 语言切换（游戏 html → 内存查看器 cpp）= 明确不同产物
+  if (ctx.requestLang && ctx.projectLang && ctx.requestLang !== ctx.projectLang) return true;
+  return false;
+}
+
+/**
+ * 全新产物护栏：明确要求执行模型不得把工作区里已有的旧产物当成本轮分析对象。
+ * 用户 2026-12-04 真机：让做「内存查看器」时模型先 read_file 上一个 HTML 游戏再动工。
+ */
+export function freshProductBlock(productLabel: string): string {
+  return [
+    "【本轮是全新产物 · 与工作区已有文件无关】",
+    `用户本轮要交付的是「${productLabel}」，与项目里已存在的其它文件（可能是上一个产物）无关。`,
+    "铁律：不要分析、不要 review、不要先 read_file 旧文件找感觉；直接按需求规划并编写新源码，然后 compile 验证。",
+    "只有用户明确说「在旧产物基础上改/加」，才允许读取已有文件做增量修改。",
+  ].join("\n");
+}
 /** 拼接去重的最短重叠长度：低于它的重复多为标点/短标签，强行去重会吃掉真实代码 */
 export const STITCH_MIN_OVERLAP = 24;
 

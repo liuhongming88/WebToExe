@@ -1131,7 +1131,7 @@ function onBrainConfigUpdated() {
           <i class="tl" />
         </button>
       </span>
-      <span class="title"><span class="title-prompt" aria-hidden="true">❯</span>WebToExe Agent</span>
+      <span class="title"><span class="title-prompt" aria-hidden="true">❯</span>WebToExeLhm Agent</span>
       <span class="api-badge">API</span>
       <span class="path" :title="project.root || '尚未创建项目目录'">
         {{ projectPathLabel }}

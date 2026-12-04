@@ -77,7 +77,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock } from "./devmodePure";
 // 流式缓冲（pending/raw/plan 去重/reason）已抽到 devStreamBuffer，这里只消费它的状态与刷新函数
 import {
   STREAM_FLUSH_MS,
@@ -2258,6 +2258,31 @@ export const useDevmodeStore = defineStore("devmode", {
         // CREATE 且能命名产物（wantedNow 非空）→ 另开独立项目：生成什么就命名什么，
         // 绝不写进当前旧项目（真机「3D迷宫」被打进旧项目 proj_*，产物还是旧名「祝你好运」）。
         // 修改 / 无产物名 → 复用当前项目（用户明确要改的就是当前这个）。
+        // 全新产物判别（用户 2026-12-04 真机）：项目里是上一个 HTML 游戏，让做「内存查看器」
+        // 时模型先去 read_file 旧游戏再动工。只要本轮要的是一件与旧产物不同的新东西
+        // （点名了新产物名 / 语言不同），就另开独立项目，绝不在旧产物目录里分析/续写。
+        let freshProduct = false;
+        let freshLabel = "";
+        if (!modifying && !hasTarget) {
+          let prevProbe: Awaited<ReturnType<typeof project.probe>> = null;
+          try {
+            prevProbe = project.root ? await project.probe() : null;
+          } catch {
+            prevProbe = null;
+          }
+          const projectLang = inferProjectLanguage(prevProbe?.preview);
+          const requestLang = requirement.spec?.language || "";
+          freshProduct = isNewProductTurn(body, {
+            modifying,
+            hasTarget,
+            projectHasFiles: (prevProbe?.sourceFiles ?? 0) > 0,
+            requestLang,
+            projectLang,
+          });
+          if (freshProduct) {
+            freshLabel = extractWantedProduct(body) || extractWantedCnTitle(body) || requestLang || "新产物";
+          }
+        }
         if (hasTarget && !modifying) {
           // 目标只读 + 另开项目：ensureAuto 若拿到含目标路径的 req，会按
           // extractExplicitDir 把当前项目切到目标目录，随后 prepareProjectSrc 会清理目标源码。
@@ -2281,12 +2306,20 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
           }
-        } else if (!modifying && (wantedNow || (project.autoCreated && build.stage === "done"))) {
-          // CREATE 带产物名（AI 命名）或自动项目已完成上一轮 → 另开新项目目录
+        } else if (!modifying && (wantedNow || freshProduct || (project.autoCreated && build.stage === "done"))) {
+          // CREATE 带产物名（AI 命名）、全新产物、或自动项目已完成上一轮 → 另开新项目目录
           const ok = await project.ensureAuto(body, true);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
+          }
+          if (freshProduct) {
+            // 全新产物另开独立项目：历史里还带着上一个产物的对话，会诱导模型回答旧题
+            this.history = [];
+            this.log(
+              "sys",
+              `[TARGET] 全新产物「${freshLabel}」已另开独立项目（旧产物目录不进入本轮工作区，不会再去读/分析旧文件）`,
+            );
           }
         }
         const root = project.root;
@@ -2414,6 +2447,7 @@ export const useDevmodeStore = defineStore("devmode", {
           "【用户原始需求】",
           req,
           projectRealityBlock,
+          freshProduct ? `\n${freshProductBlock(freshLabel)}` : "",
           failureBlock ? `\n${failureBlock}` : "",
           domainLock,
           brainSemanticBlock,
@@ -3018,6 +3052,32 @@ export const useDevmodeStore = defineStore("devmode", {
               isDashboardRequirement(req) ||
               /(生成|做成|输出|写出|搭建|实现|写个|做一个).{0,14}(html|网页|页面|大屏|看板|网站|h5|程序|应用|exe|apk)/i.test(req)
             );
+        // 全新产物护栏（generate 纯 API 回退路径同样生效）：项目里已有上一个产物、
+        // 本轮要的是不同新东西时，历史/记忆里的旧产物会诱导模型回答旧题。
+        // 目录切换由 generateWithTools 负责；generate 是工具闭环失败后的回退，
+        // 项目根此时多半已是新目录（旧产物已隔离），此处只做「提示抑制 + 护栏注入」。
+        let freshProductTurn = false;
+        let freshTurnLabel = "";
+        if (!analyze && project.root) {
+          let prevProbe: Awaited<ReturnType<typeof project.probe>> = null;
+          try {
+            prevProbe = await project.probe();
+          } catch {
+            prevProbe = null;
+          }
+          const projectLang = inferProjectLanguage(prevProbe?.preview);
+          const requestLang = requirement.spec?.language || "";
+          freshProductTurn = isNewProductTurn(req, {
+            modifying: false,
+            hasTarget: !!analysisTarget,
+            projectHasFiles: (prevProbe?.sourceFiles ?? 0) > 0,
+            requestLang,
+            projectLang,
+          });
+          if (freshProductTurn) {
+            freshTurnLabel = extractWantedProduct(req) || extractWantedCnTitle(req) || requestLang || "新产物";
+          }
+        }
         // 附加目标优先于左侧构建项目：用户明确说了「本次只分析这个目录/文件」。
         // 这里只读目标，绝不改 project.root，也不初始化 / 清理任何项目。
         const analysisRoot = analysisTarget
@@ -3069,10 +3129,13 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         // 强制降级开关：用户开启后，在 MODEL_FALLBACK_RULE 之后叠加更硬的降级约束
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
-        const historyCtx = formatDevHistory(this.history);
+        // 全新产物：旧产物对话/记忆会诱导模型回答旧题，本轮一律不注入，改用护栏块
+        const historyCtx = freshProductTurn ? "" : formatDevHistory(this.history);
         const memoryRoot = analyze ? analysisRoot : project.root;
-        const projectMem = memoryRoot ? useMemoryStore().projectPromptBlock(memoryRoot) : "";
+        const projectMem =
+          freshProductTurn || !memoryRoot ? "" : useMemoryStore().projectPromptBlock(memoryRoot);
         const memCtx = projectMem ? `\n${projectMem}\n` : "";
+        const freshTurnCtx = freshProductTurn ? `\n${freshProductBlock(freshTurnLabel)}\n` : "";
         // 🧭 参谋口径进任务书：团队按参谋定的路线与边界干，而不是各自猜。
         // 参谋说「无额外硬边界」时如实写清，避免模型自己脑补一堆限制。
         const scoutBlock =
@@ -3131,7 +3194,7 @@ export const useDevmodeStore = defineStore("devmode", {
         // 【架构师心智铁律】开发模式主生成的最前端注入（与网页通道同一份铁律，不另写一套）：
         // 先勘察→找根因→出 Plan→才动手；失败必须诚实回报。后续所有块（技能/约束/记忆/需求）都排在它之后。
         const creed = creedBlock();
-        let prompt = `${creed}\n\n${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${matMount.block ? `${matMount.block}\n\n` : ""}${logoMount.block ? `${logoMount.block}\n\n` : ""}${mwgMount.block ? `${mwgMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
+        let prompt = `${creed}\n\n${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${matMount.block ? `${matMount.block}\n\n` : ""}${logoMount.block ? `${logoMount.block}\n\n` : ""}${mwgMount.block ? `${mwgMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${freshTurnCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
         // L7 缺口 #4 · Eval 回流：同一考卷下 evolved 明显更优时，才把强化约束前置。
         // 没有证据 / evolved 更差 → 保持历史行为（绝不凭感觉改 Prompt）。
         const evalBias = evalScheduleBias();
