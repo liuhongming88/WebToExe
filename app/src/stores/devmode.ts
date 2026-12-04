@@ -3068,7 +3068,7 @@ export const useDevmodeStore = defineStore("devmode", {
           const projectLang = inferProjectLanguage(prevProbe?.preview);
           const requestLang = requirement.spec?.language || "";
           freshProductTurn = isNewProductTurn(req, {
-            modifying: false,
+            modifying: classifyUserIntent(req) === "MODIFY",
             hasTarget: !!analysisTarget,
             projectHasFiles: (prevProbe?.sourceFiles ?? 0) > 0,
             requestLang,
@@ -3076,6 +3076,8 @@ export const useDevmodeStore = defineStore("devmode", {
           });
           if (freshProductTurn) {
             freshTurnLabel = extractWantedProduct(req) || extractWantedCnTitle(req) || requestLang || "新产物";
+            // 历史里还带着上一个产物的对话，会诱导模型回答旧题；全新产物一律作废
+            this.history = [];
           }
         }
         // 附加目标优先于左侧构建项目：用户明确说了「本次只分析这个目录/文件」。
