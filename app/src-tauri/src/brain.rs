@@ -6276,10 +6276,11 @@ pub fn parse_models(raw: &str) -> Vec<String> {
 
 /// 路由候选站点（按 id 过滤 adapters.json；扩展只需改这一行）。
 /// 顺序仅作说明：实际候选顺序沿用 adapters.json。冷启动无战绩时，
-/// 本地兜底默认豆包（DeepSeek 网页端已限流），UI 类需求仍优先通义千问。
+/// 本地兜底默认豆包（DeepSeek 网页端已限流）。
+/// 通义千问（tongyi）已下线：站点本身已从 adapters.json 移除，这里不再作为候选，
+/// 避免路由把任务派给一个不存在的站点导致必失败。
 pub const ROUTE_TARGET_IDS: &[&str] = &[
-    "doubao",   // 默认主力（语音 + 通用）
-    "tongyi",   // UI / 前端
+    "doubao",   // 默认主力（语音 + 通用 + 前端/UI）
     "deepseek", // 备用（网页端限流，仅手动点名时用）
 ];
 
@@ -7460,12 +7461,12 @@ fn local_intent(raw: &str) -> IntentOutcome {
 
 /// 用户明确点名站点或选择语音模式时的定向规则：
 /// - 「豆包 / doubao / 语音 / 麦克风 / voice」→ 语音首选站点（doubao）
-/// - 「深度求索 / deepseek」→ deepseek；「千问 / 通义 / qwen」→ tongyi
+/// - 「深度求索 / deepseek」→ deepseek
+/// - 千问 / 通义 / qwen：站点已下线，不再定向（交给下面的默认兜底，落到豆包）
 fn explicit_target(raw: &str, allowed: &[(String, String, String)]) -> Option<String> {
     const VOICE_WORDS: &[&str] = &["语音", "麦克风", "口述", "说话", "voice", "mic"];
     const DOUBAO_WORDS: &[&str] = &["豆包", "doubao"];
     const DEEPSEEK_WORDS: &[&str] = &["深度求索", "deepseek"];
-    const TONGYI_WORDS: &[&str] = &["千问", "通义", "qwen"];
 
     let lower = raw.to_lowercase();
     let pick = |id: &str| {
@@ -7482,33 +7483,16 @@ fn explicit_target(raw: &str, allowed: &[(String, String, String)]) -> Option<St
     if DEEPSEEK_WORDS.iter().any(|k| lower.contains(*k)) {
         return pick("deepseek");
     }
-    if TONGYI_WORDS.iter().any(|k| lower.contains(*k)) {
-        return pick("tongyi");
-    }
     None
 }
 
-/// 本地兜底路由：明确点名/语音优先；否则 UI 类需求给通义千问，其余默认豆包。
-/// （DeepSeek 网页端已限流，不再作为默认主力，仅用户点名时路由过去。）
+/// 本地兜底路由：明确点名/语音优先；其余一律默认豆包。
+/// （DeepSeek 网页端已限流，仅点名时路由过去；通义千问站点已下线，UI 类需求同样给豆包。）
 fn local_route(raw: &str, allowed: &[(String, String, String)]) -> (String, String) {
-    const UI_WORDS: &[&str] = &[
-        "前端", "界面", "网页", "页面", "html", "css", "javascript", "js", "交互", "动画",
-        "样式", "布局", "原型", "设计稿", "长文", "文档", "报告",
-    ];
-    const ALGO_WORDS: &[&str] = &[
-        "c++", "cpp", "算法", "控制台", "命令行", "游戏", "数据结构", "排序", "编译", "exe",
-        "贪吃蛇", "五子棋", "井字棋", "扫雷", "计算器",
-    ];
-
     if let Some(id) = explicit_target(raw, allowed) {
         return (id, raw.trim().to_string());
     }
-
-    let lower = raw.to_lowercase();
-    let ui = UI_WORDS.iter().filter(|k| lower.contains(*k)).count();
-    let algo = ALGO_WORDS.iter().filter(|k| lower.contains(*k)).count();
-
-    let preferred = if ui > algo { "tongyi" } else { "doubao" };
+    let preferred = "doubao";
     let target = allowed
         .iter()
         .find(|(id, _, _)| id.eq_ignore_ascii_case(preferred))
@@ -9721,23 +9705,27 @@ mod tests {
     }
 
     fn allowed() -> Vec<(String, String, String)> {
+        // 通义千问已下线（站点从 adapters.json 移除），白名单只剩豆包 / DeepSeek
         vec![
             ("deepseek".to_string(), "DeepSeek".to_string(), "C++ / 算法".to_string()),
             ("doubao".to_string(), "豆包".to_string(), "通用 / 语音交互".to_string()),
-            ("tongyi".to_string(), "通义千问".to_string(), "前端 / 界面原型".to_string()),
         ]
     }
 
-    /// 副大脑不可用时：前端 UI 需求给通义千问，其余（含 C++ / 算法）默认豆包。
+    /// 副大脑不可用时：UI 需求与算法需求都默认豆包（千问已下线，不再分流过去）。
     #[test]
     fn local_route_picks_site_by_keywords() {
         let list = allowed();
         let ui = local_route("帮我做一个登录页面，带 CSS 动画", &list);
-        assert_eq!(ui.0, "tongyi");
+        assert_eq!(ui.0, "doubao");
         assert_eq!(ui.1, "帮我做一个登录页面，带 CSS 动画");
 
         let algo = local_route("写个 C++ 控制台五子棋", &list);
         assert_eq!(algo.0, "doubao");
+
+        // 点名千问不会再派给已下线站点：回到默认豆包
+        let gone = local_route("用千问做个登录页", &list);
+        assert_eq!(gone.0, "doubao");
     }
 
     /// 语音模式 / 明确点名豆包时优先路由到豆包，未点名时保持既有规则。
@@ -9750,12 +9738,12 @@ mod tests {
                 "豆包".to_string(),
                 "语音交互（强项：语音交互、快速响应）".to_string(),
             ),
-            ("tongyi".to_string(), "通义千问".to_string(), "前端 / 界面原型".to_string()),
         ];
         assert_eq!(local_route("用语音说：写个 C++ 贪吃蛇", &list).0, "doubao");
         assert_eq!(local_route("让豆包帮我写个贪吃蛇", &list).0, "doubao");
         assert_eq!(explicit_target("写个 C++ 控制台贪吃蛇", &list), None);
-        assert_eq!(explicit_target("用千问做个登录页", &list).as_deref(), Some("tongyi"));
+        // 千问已下线：点名它也不再定向（落到默认豆包）
+        assert_eq!(explicit_target("用千问做个登录页", &list), None);
         assert_eq!(
             explicit_target("还是用 deepseek 来修一下", &list).as_deref(),
             Some("deepseek")
@@ -9765,9 +9753,9 @@ mod tests {
     /// 解析副大脑回复：容忍 ```json 围栏与 target 大小写差异。
     #[test]
     fn parse_route_accepts_fenced_json() {
-        let content = "```json\n{\"target\":\"Tongyi\",\"prompt\":\"做一个登录页\"}\n```";
+        let content = "```json\n{\"target\":\"Doubao\",\"prompt\":\"做一个登录页\"}\n```";
         let parsed = parse_route(content, &allowed()).expect("应能解析路由 JSON");
-        assert_eq!(parsed.0, "tongyi");
+        assert_eq!(parsed.0, "doubao");
         assert_eq!(parsed.1, "做一个登录页");
     }
 

@@ -281,6 +281,18 @@ const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
 /** 被用户删除（隐藏）的内置站点 id，本地持久化；内置适配器在安装目录不可写，故用隐藏代替真删 */
 const HIDDEN_SITES_KEY = "__wte_hidden_sites";
+
+/**
+ * 已下线的内置站点：后端 adapters.json 已移除，但老安装包 / 老配置里可能还残留，
+ * 前端这里再兜一刀，保证站点列表、切换弹窗、自动路由都看不到也选不到。
+ * tongyi（通义千问）：页面结构频繁变、注入常失败，按产品要求下线。
+ */
+export const RETIRED_SITE_IDS: readonly string[] = ["tongyi"];
+
+/** 站点是否已被产品下线（不应出现在任何列表里） */
+export function isRetiredSite(id: string): boolean {
+  return RETIRED_SITE_IDS.includes(String(id ?? "").trim().toLowerCase());
+}
 function readHiddenSites(): string[] {
   try {
     const raw = localStorage.getItem(HIDDEN_SITES_KEY);
@@ -420,12 +432,17 @@ export const useWebchatStore = defineStore("webchat", {
       try {
         const r = await api.getWebSites();
         const hidden = this.hiddenSites;
-        this.sites = r.sites.filter((s) => !hidden.includes(s.id));
+        // 三重过滤：已下线站点（如千问）> 用户隐藏 > 其余照常
+        this.sites = r.sites.filter((s) => !isRetiredSite(s.id) && !hidden.includes(s.id));
         // 用户在「🌐 网页 AI 站点」里点过「设为默认」→ 以本地设置为准（后端内置值只作兜底）
         const savedDefault = readDefaultSite();
         const visibleIds = new Set(this.sites.map((s) => s.id));
+        // 后端默认站也可能是已下线站点（老配置）→ 落回第一个可用站点
+        const backendDefault = isRetiredSite(r.defaultSite) ? "" : r.defaultSite;
         this.defaultSite =
-          savedDefault && visibleIds.has(savedDefault) ? savedDefault : r.defaultSite;
+          savedDefault && visibleIds.has(savedDefault)
+            ? savedDefault
+            : backendDefault || this.sites[0]?.id || "";
         const visible = (id: string) => this.sites.some((s) => s.id === id);
         // 当前站点被删除（隐藏）时，自动落到默认站或第一个还存在的站点
         if (!this.currentSite || !visible(this.currentSite)) {

@@ -23,6 +23,7 @@ import {
   KID_STEPS,
   kidCompoundNotice,
   kidProgressStep,
+  kidShouldBuild,
   shade,
   softBg,
   useKidmodeStore,
@@ -31,6 +32,7 @@ import {
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
+import { useChatStore } from "../../stores/chat";
 import { voice } from "../../utils/voiceKernel";
 
 const agent = useAgentStore();
@@ -38,6 +40,7 @@ const build = useBuildStore();
 const kid = useKidmodeStore();
 const project = useProjectStore();
 const webchat = useWebchatStore();
+const chat = useChatStore();
 const toast = useToastStore();
 
 /**
@@ -68,6 +71,30 @@ const kidStyle = computed<CSSProperties>(() => ({
 
 // 调色盘开关 + 点击外部关闭
 const paletteOpen = ref(false);
+
+/**
+ * 🎨 调色弹窗的定位（根因修复）：
+ * 面板原来嵌在 .top-actions(z-index:5) → .kid-intro(z-index:1) 的层叠上下文里，
+ * 自身 z-index 提到 9999 也没用——父级只有 1，DOM 靠后的 .hero(z-index:1) 照样盖住它，
+ * 表现就是「弹窗被下面的输入框/对话区压掉一半」。所以改成 Teleport 到 body + fixed 定位，
+ * 彻底跳出父级层叠上下文；位置按按钮的真实矩形实时算，窗口缩放/滚动时跟着走。
+ */
+const paletteBtnRef = ref<HTMLButtonElement | null>(null);
+const palettePos = ref<{ top: number; right: number }>({ top: 0, right: 0 });
+function syncPalettePos() {
+  const el = paletteBtnRef.value;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  palettePos.value = {
+    top: Math.round(r.bottom + 8),
+    right: Math.max(8, Math.round(window.innerWidth - r.right)),
+  };
+}
+function togglePalette() {
+  playMagicSfx();
+  paletteOpen.value = !paletteOpen.value;
+  if (paletteOpen.value) syncPalettePos();
+}
 function onDocClick() {
   paletteOpen.value = false;
 }
@@ -382,9 +409,22 @@ onMounted(() => {
   // 输入框里的点子每 4 秒换一句
   ideaTimer = window.setInterval(() => (ideaIdx.value += 1), 4000);
 });
+// 弹窗开着时跟随窗口变化重算位置（缩放 / 滚动都不跑偏）
+watch(paletteOpen, (open) => {
+  if (open) {
+    syncPalettePos();
+    window.addEventListener("resize", syncPalettePos);
+    window.addEventListener("scroll", syncPalettePos, true);
+  } else {
+    window.removeEventListener("resize", syncPalettePos);
+    window.removeEventListener("scroll", syncPalettePos, true);
+  }
+});
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("resize", syncPalettePos);
+  window.removeEventListener("scroll", syncPalettePos, true);
   window.clearInterval(ideaTimer);
   clearTimers();
   voice.stop(); // 离开儿童面板时停止收音（统一内核，避免残留监听）
@@ -643,6 +683,50 @@ const askText = computed(() =>
 
 const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !repairing.value);
 
+/**
+ * 💬 闲聊 / 问答系统提示：只陪孩子说话，不写代码、不承诺做事。
+ * 走网关免费池（127.0.0.1:8787，role=chat → fast 档），不消耗网页 AI 通道。
+ */
+const KID_CHAT_SYSTEM = [
+  "你是「小 W」，一个陪 4~10 岁小朋友聊天的可爱机器人，住在 W 星球创造乐园。",
+  "语气：温暖、短句、多用简单词，可以带 1 个表情；每次回答不超过 80 个字。",
+  "边界：只聊知识、情绪、鼓励和创造灵感；不写代码、不讲编程、不承诺帮孩子做东西。",
+  "遇到暴力、隐私、陌生人约见等话题：温和拒绝，并建议「找爸爸妈妈一起看」。",
+  "孩子说想做什么游戏/作品时：用一句话鼓励他点「🚀 变出游戏」，不要自己开始做。",
+].join("\n");
+
+/** 闲聊进行中：和「制作中」区分开，避免孩子以为在给他做游戏 */
+const chatBusy = ref(false);
+
+/** 闲聊回合：免费池直接回话，不建项目、不写盘、不编译、不碰网页 AI。 */
+async function kidChat(text: string) {
+  if (chatBusy.value) return;
+  chatBusy.value = true;
+  try {
+    const r = await api.chatWithTools(
+      [
+        { role: "system", content: KID_CHAT_SYSTEM },
+        { role: "user", content: text },
+      ],
+      [],
+      600,
+      "chat",
+    );
+    const reply = (r.content ?? "").trim() || "我还在想怎么回答你，再问我一次好不好？";
+    chat.push("ai", reply);
+    chat.showReply(reply);
+    draft.value = "";
+  } catch (e) {
+    // 网关没起来 / 免费池排队失败：不给孩子看技术报错，只给一句人话 + 引导
+    console.warn("kid chat failed", errMsg(e));
+    const gentle = "我现在有点答不上来～ 要不先告诉我你想做什么游戏，我马上开工！";
+    chat.push("status", `对话通道不可用：${errMsg(e)}`);
+    chat.showReply(gentle);
+  } finally {
+    chatBusy.value = false;
+  }
+}
+
 /** 🚀 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针）。
  *  已选照片时走「图片 + 文字」多模态链路（sendWebImage 注入网页附件框并自动发送）；
  *  纯文字则走主循环：API 通道优先 → 三模式最终兜底（儿童=网页 AI）接管。 */
@@ -658,6 +742,13 @@ async function dispatch() {
   }
   noticeText.value = "";
   playMagicSfx();
+  // 💬 先分清「聊天」和「做东西」：
+  //   - 纯闲聊 / 问答（你好、为什么天是蓝的、我有点难过…）→ 免费池直接回话，不建项目、不编译、不占网页 AI；
+  //   - 只要带制作意图（游戏/动画/软件/工具…）→ 继续走下面 API → 豆包 / DeepSeek 网页 AI 的出码链路。
+  if (!pendingImage.value && !kidShouldBuild(draft.value.trim())) {
+    await kidChat(draft.value.trim());
+    return;
+  }
   // 游戏要有个家：没有目录时平台自动建一个，不再弹系统对话框
   if (!project.root) {
     const ok = await project.ensureAuto(draft.value.trim());
@@ -846,14 +937,11 @@ const kidBotFace = computed(() => {
     default: return botHappy;
   }
 });
-const helperSpeech = computed(() => {
-  switch (helperState.value) {
-    case "failed": return "没关系，我们再试一次！";
-    case "celebrate": return "做好啦，快去玩吧！";
-    case "listening": return "我在认真听，慢慢说～";
-    case "working": return "正在把想法变成游戏…";
-    default: return "我准备好啦！";
-  }
+/** 头像下方的一句话：告诉孩子这个图标现在在干什么、点它会怎样 */
+const avatarLabel = computed(() => {
+  if (listening.value) return "在听…";
+  if (helperState.value === "working") return "正在做…";
+  return "点我说话";
 });
 
 </script>
@@ -914,40 +1002,51 @@ const helperSpeech = computed(() => {
           </button>
           <div class="palette-wrap">
             <button
+              ref="paletteBtnRef"
               class="palette-toggle"
               :class="{ open: paletteOpen }"
               title="魔法换色"
               aria-label="魔法换色"
               :aria-expanded="paletteOpen"
-              @click.stop="playMagicSfx(); paletteOpen = !paletteOpen"
+              @click.stop="togglePalette"
             >
               <LineIcon name="palette" :size="20" />
             </button>
-            <Transition :name="'kid-pop'">
-              <div v-if="paletteOpen" class="palette-panel" @click.stop>
-                <button
-                  v-for="p in palette"
-                  :key="p.color"
-                  class="swatch"
-                  :title="p.hint ? `${p.name} · ${p.hint}` : p.name"
-                  :style="{ background: p.color, color: contrastText(p.color) }"
-                  @click="applyColor(p.color)"
+            <!-- 面板 Teleport 到 body：跳出 .kid-intro 的层叠上下文，永远在最上层 -->
+            <Teleport to="body">
+              <Transition :name="'kid-pop'">
+                <div
+                  v-if="paletteOpen"
+                  class="palette-panel"
+                  :style="[{ top: palettePos.top + 'px', right: palettePos.right + 'px' }, kidStyle]"
+                  role="dialog"
+                  aria-label="魔法换色"
+                  @click.stop
                 >
-                  <span class="swatch-dot" :style="{ background: p.color }"></span>
-                  <span class="swatch-name">{{ p.name }}</span>
-                </button>
-                <!-- 家长专属：任意颜色 -->
-                <label class="swatch custom" title="选任意颜色">
-                  <input
-                    type="color"
-                    :value="themeColor"
-                    @input="applyColor(($event.target as HTMLInputElement).value)"
-                  />
-                  <span class="swatch-dot rainbow"></span>
-                  <span class="swatch-name">任意色</span>
-                </label>
-              </div>
-            </Transition>
+                  <button
+                    v-for="p in palette"
+                    :key="p.color"
+                    class="swatch"
+                    :title="p.hint ? `${p.name} · ${p.hint}` : p.name"
+                    :style="{ background: p.color, color: contrastText(p.color) }"
+                    @click="applyColor(p.color)"
+                  >
+                    <span class="swatch-dot" :style="{ background: p.color }"></span>
+                    <span class="swatch-name">{{ p.name }}</span>
+                  </button>
+                  <!-- 家长专属：任意颜色 -->
+                  <label class="swatch custom" title="选任意颜色">
+                    <input
+                      type="color"
+                      :value="themeColor"
+                      @input="applyColor(($event.target as HTMLInputElement).value)"
+                    />
+                    <span class="swatch-dot rainbow"></span>
+                    <span class="swatch-name">任意色</span>
+                  </label>
+                </div>
+              </Transition>
+            </Teleport>
           </div>
         </div>
       </div>
@@ -995,17 +1094,43 @@ const helperSpeech = computed(() => {
       </div>
       </Transition>
 
-      <textarea
-        v-model="draft"
-        class="big-input"
-        rows="3"
-        aria-label="告诉小 W 你想做什么游戏"
-        aria-describedby="kid-composer-hint"
-        spellcheck="false"
-        :placeholder="placeholderText"
-        :disabled="busy || repairing"
-        @keydown.enter.exact.prevent="dispatch"
-      />
+      <!-- 💬 闲聊回复：小 W 自己说的话（走免费池，不写盘不编译），气泡贴在输入框上方 -->
+      <Transition :name="'kid-pop'">
+        <div v-if="chat.replyCard" class="w-reply" role="status" aria-live="polite">
+          <img class="w-reply-face" :src="kidBotFace" alt="小 W" />
+          <p class="w-reply-text">{{ chat.replyCard.text }}</p>
+          <button class="w-reply-close" title="知道啦" aria-label="关闭回复" @click="chat.dismissReply()">
+            <LineIcon name="close" :size="14" />
+          </button>
+        </div>
+      </Transition>
+
+      <div class="ask-row">
+        <!-- 🤖 小 W 头像 = 助手入口：点一下直接说话（右下角重复助手已删除，功能统一收在这里） -->
+        <button
+          class="w-avatar"
+          :class="helperState"
+          :title="speechSupported ? (listening ? '点我停止说话' : '点我说话，小 W 在听') : '这个系统暂时不支持语音，打字也可以'"
+          :aria-label="listening ? '停止录音' : '开始语音输入'"
+          :aria-pressed="listening"
+          @click="toggleVoice"
+        >
+          <img :src="kidBotFace" alt="小 W 助手" />
+          <span class="w-avatar-label">{{ avatarLabel }}</span>
+        </button>
+
+        <textarea
+          v-model="draft"
+          class="big-input"
+          rows="3"
+          aria-label="告诉小 W 你想做什么游戏"
+          aria-describedby="kid-composer-hint"
+          spellcheck="false"
+          :placeholder="placeholderText"
+          :disabled="busy || repairing"
+          @keydown.enter.exact.prevent="dispatch"
+        />
+      </div>
 
       <!-- 主按钮与辅助工具同层排列：主要动作最大，工具保持可点面积 -->
       <div class="action-shelf">
@@ -1015,15 +1140,6 @@ const helperSpeech = computed(() => {
         </button>
       </div>
       <div class="small-actions">
-        <button
-          class="big-btn jelly voice"
-          :class="{ recording: listening }"
-          :title="speechSupported ? (listening ? '点我停止录音' : '点我开始说话') : '当前环境不支持语音识别，请打字'"
-          @click="toggleVoice"
-        >
-          <span v-if="listening">🔴 录音中</span>
-          <span v-else>💬 语音说话</span>
-        </button>
         <button
           class="big-btn jelly photo"
           :class="{ picked: !!pendingImage }"
@@ -1080,15 +1196,6 @@ const helperSpeech = computed(() => {
         <span class="creator-safe"><LineIcon name="shield" :size="13" />儿童安全模式已开启</span>
       </div>
       </div>
-      <aside class="helper" :class="helperState">
-        <div class="helper-speech" role="status" aria-live="polite">{{ helperSpeech }}</div>
-        <div class="helper-orbit">
-          <img :src="kidBotFace" alt="小 W 机器人" />
-          <span class="helper-star" aria-hidden="true"><LineIcon name="sparkle" :size="14" /></span>
-        </div>
-        <div class="helper-name">你的创造伙伴 · 小 W</div>
-        <div class="helper-sub">会听、会看，也会一起想办法</div>
-      </aside>
     </div>
 
     <!-- 🎊 做好了：彩纸（纯 CSS，一小会儿就散） -->
@@ -1705,10 +1812,11 @@ const helperSpeech = computed(() => {
 .palette-toggle.open { transform: scale(1.08); }
 
 .palette-panel {
-  position: absolute; right: 0; top: 54px;
-  /* 🎨 魔法换色弹窗：必须最顶层 —— z-index 从 30 提到 9999，确保对话框/对话窗口
-     及助手浮层之上都不被盖住（对话窗口同层 HTML 靠 z-index 压得死是常态） */
-  z-index: 9999;
+  /* 🎨 魔法换色弹窗：Teleport 到 body + fixed 定位，位置由按钮矩形实时算出。
+     只有跳出 .kid-intro/.top-actions 的层叠上下文，才不会被下面的对话区压住；
+     z-index 取到应用最高层（顶栏 10000 之上），弹窗必须永远在最上面。 */
+  position: fixed;
+  z-index: 2147483000;
   display: flex; flex-wrap: wrap; gap: 10px;
   padding: 14px; border-radius: var(--r-lg);
   background: #ffffff; border: 2px solid var(--kid-primary-light);
@@ -1758,7 +1866,7 @@ const helperSpeech = computed(() => {
 }
 @media (max-width: 720px) {
   .cards { grid-template-columns: repeat(2, 1fr); }
-  .palette-panel { max-width: 260px; right: -6px; }
+  .palette-panel { max-width: 260px; }
   .games { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
 
@@ -1819,7 +1927,7 @@ const helperSpeech = computed(() => {
 .palette-toggle { background: var(--kid-primary); color: var(--kid-on-primary); }
 .sound-toggle:hover, .palette-toggle:hover { transform: translateY(-2px) rotate(-4deg); border-color: var(--kid-primary); }
 .sound-toggle:active, .palette-toggle:active { transform: scale(0.92); }
-.palette-panel { top: 46px; z-index: 9999; width: 300px; padding: 12px; border-radius: 16px; border: 2px solid var(--kid-primary-light); animation: none; }
+.palette-panel { width: 300px; padding: 12px; border-radius: 16px; border: 2px solid var(--kid-primary-light); animation: none; }
 .swatch { border-radius: 16px; }
 .swatch:focus-visible { outline: 2px solid var(--kid-primary-deep); outline-offset: 2px; }
 
@@ -1886,24 +1994,44 @@ const helperSpeech = computed(() => {
 .big-btn.jelly.voice.recording { border-color: #e03131; background: #ff6b6b; color: #fff; animation: kid-record-pulse 1.25s ease-in-out infinite; }
 .creator-foot { min-height: 22px; margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #978698; font-size: var(--fs-12); }
 .creator-safe { display: inline-flex; align-items: center; gap: 5px; color: #668b74; }
-.helper {
-  position: relative; flex: 0 0 158px; margin-left: 2px; padding-left: 17px;
-  border-left: 1px dashed #e6d6e2; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  text-align: center;
+/* —— 🤖 小 W 头像：助手唯一入口（语音收进这里），取代原来的右下角助手卡片 —— */
+.ask-row { display: flex; align-items: flex-start; gap: 12px; }
+/* 输入框在 flex 行里按剩余宽度自适应，不能被 width:100% 顶出容器 */
+.ask-row .big-input { flex: 1 1 auto; width: auto; min-width: 0; }
+.w-avatar {
+  flex: 0 0 76px; height: 76px; margin-top: 6px; padding: 5px 0 0;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  border: 2px solid var(--kid-primary-light); border-radius: 50%;
+  background: linear-gradient(150deg, #ffffff, var(--kid-primary-bg));
+  box-shadow: 0 4px 0 var(--kid-primary-light); cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
-.helper-speech { min-height: 32px; padding: 7px 10px; border: 1px solid #eadde7; border-radius: 16px; background: #fff; color: #806d83; font-size: var(--fs-12); box-shadow: 0 3px 10px rgba(83, 56, 87, 0.06); }
-.helper-orbit { position: relative; width: 112px; height: 112px; margin-top: 12px; display: grid; place-items: center; border: 1px solid #e4e4f1; border-radius: 50%; background: linear-gradient(145deg, #f3f7ff, var(--kid-primary-bg)); }
-.helper-orbit::before { content: ""; position: absolute; inset: -7px; border: 1px dashed #d9d3e7; border-radius: 50%; animation: kid-orbit 14s linear infinite; }
-.helper-orbit img { width: 94px; height: 94px; border-radius: 50%; object-fit: cover; animation: kid-helper-float 3.2s ease-in-out infinite; }
-.helper-star { position: absolute; right: -3px; top: 8px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: #fff3c9; color: #c58b22; box-shadow: 0 3px 8px rgba(110, 76, 39, 0.1); }
-.helper-name { margin-top: 13px; color: #5e4c66; font-size: var(--fs-13); font-weight: 800; }
-.helper-sub { margin-top: 4px; color: #9c8c9e; font-size: var(--fs-12); line-height: 1.45; }
-.helper.working .helper-orbit img { animation: kid-helper-work 0.85s ease-in-out infinite; }
-.helper.working .helper-star { animation: kid-soft-pulse 1s ease-in-out infinite; }
-.helper.listening .helper-orbit { box-shadow: 0 0 0 6px rgba(90, 141, 225, 0.1); }
-.helper.listening .helper-orbit::before { border-color: #74a7eb; animation-duration: 3s; }
-.helper.celebrate .helper-orbit img { animation: kid-helper-celebrate 0.7s ease-in-out 3; }
-.helper.failed .helper-orbit { filter: saturate(0.72); }
+.w-avatar:hover { transform: translateY(-2px) scale(1.03); border-color: var(--kid-primary); }
+.w-avatar:active { transform: scale(0.94); }
+.w-avatar img {
+  width: 48px; height: 48px; border-radius: 50%; object-fit: cover;
+  animation: kid-helper-float 3.2s ease-in-out infinite;
+}
+.w-avatar-label { color: #8a7890; font-size: var(--fs-12); font-weight: 800; line-height: 1.2; }
+.w-avatar.listening { border-color: #4dabf7; box-shadow: 0 0 0 5px rgba(77, 171, 247, 0.18); }
+.w-avatar.listening img { animation: kid-soft-pulse 1s ease-in-out infinite; }
+.w-avatar.working img { animation: kid-helper-work 0.85s ease-in-out infinite; }
+.w-avatar.celebrate img { animation: kid-helper-celebrate 0.7s ease-in-out 3; }
+.w-avatar.failed { filter: saturate(0.72); }
+
+/* —— 💬 小 W 的闲聊回复气泡：贴着输入框上方，孩子一眼能读到 —— */
+.w-reply {
+  display: flex; align-items: flex-start; gap: 10px; margin: 0 0 10px;
+  padding: 12px 14px; border: 2px solid var(--kid-primary-light); border-radius: 16px;
+  background: var(--kid-primary-bg); animation: kid-pop-in 0.22s ease both;
+}
+.w-reply-face { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; flex: 0 0 34px; }
+.w-reply-text { flex: 1 1 auto; min-width: 0; margin: 0; color: #4d3f52; font-size: var(--fs-15); line-height: 1.6; }
+.w-reply-close {
+  flex: 0 0 26px; height: 26px; display: grid; place-items: center;
+  border: 0; border-radius: 50%; background: #ffffff; color: #8a7890; cursor: pointer;
+}
+.w-reply-close:hover { color: var(--kid-primary-deep); }
 
 .kid-notice { max-width: none; margin: 0 0 10px; border-radius: 16px; border-width: 2px; font-size: var(--fs-13); animation: kid-pop-in 0.24s ease both; }
 .kid-progress { justify-content: flex-start; margin: 0 0 10px; padding: 9px 12px; border-radius: 16px; background: #fffafc; animation: kid-pop-in 0.26s ease both; }

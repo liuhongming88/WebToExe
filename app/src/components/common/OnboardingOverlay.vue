@@ -51,7 +51,6 @@ const PLATFORM_OPTIONS = [
 
 const STEPS = [
   { id: "doubao", name: "豆包", role: "日常对话 · 语音首选" },
-  { id: "tongyi", name: "千问", role: "前端样式 · 交互原型" },
   { id: "deepseek", name: "DeepSeek", role: "复杂逻辑 · C++ 主生成" },
 ] as const;
 

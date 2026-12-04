@@ -4,6 +4,7 @@
 // 绝不弹控制台黑框，也绝不走 C++/APK 链路。
 import { defineStore } from "pinia";
 import { buildIntake } from "./intake";
+import { isPureChatTurn } from "./requirement";
 import { useSkillsStore } from "./skills";
 
 /** 进入儿童模式前的大人技能，退出时还原 */
@@ -133,6 +134,37 @@ export function kidCompoundNotice(text: string): string {
   const makingGame = /(游戏|小游戏|动画|故事|画)/.test(t) && /(做|写|画|变|编|创建)/.test(t);
   if (r.mode !== "multi" && !r.targetDir && makingGame) return "";
   return KID_COMPOUND_NOTICE;
+}
+
+/**
+ * 儿童模式的「要做东西」判据 —— 决定这一句话走哪条通道：
+ *   - false（闲聊 / 问答 / 情绪表达）→ 免费池直接回话，不建项目、不写盘、不占网页 AI；
+ *   - true（游戏 / 软件 / 工具 / 改现有作品）→ 交给 API → 豆包 / DeepSeek 网页 AI 出码。
+ *
+ * 为什么不直接用 buildIntake().mode：它把「我今天有点不开心」这类情绪表达归到 analyze，
+ * 在成人链路里没问题，但在儿童模式会被当成任务去开工。这里补一层儿童语义：
+ * 只有明确提到产物名词，或同时命中「制作/修改动词 + build/modify 目标」才算要制作。
+ */
+const KID_PRODUCT_RE =
+  /游戏|小游戏|动画|电子宠物|宠物|小工具|工具|软件|程序|网页|网站|小程序|app\b|应用|画板|画图|海报|贺卡|卡片|绘本|故事书|钢琴|迷宫|计算器|时钟|闹钟|日历|播放器|地图|机器人|小车|积木|拼图|消消乐|扫雷|贪吃蛇|打地鼠|俄罗斯方块|五子棋|井字棋|赛车|飞机/i;
+
+/** 制作 / 修改动词：出现且确实有 build/modify 目标时，才认定「要开工」 */
+const KID_MAKE_RE =
+  /做|画|写|设计|生成|制作|开发|实现|搭建|创建|编|变|改|加|换|删|去掉|修|优化|放大|缩小/;
+
+/** 这一句话是要「做东西」（true）还是「聊聊天」（false） */
+export function kidShouldBuild(text: string): boolean {
+  const t = String(text ?? "").trim();
+  if (!t) return false;
+  // 打招呼 / 感谢 / 情绪 / 陪伴：一律按聊天处理（先让孩子被听见，不急着开工）
+  if (isPureChatTurn(t)) return false;
+  // 明确提到产物名词（游戏、动画、小工具…）→ 要做
+  if (KID_PRODUCT_RE.test(t)) return true;
+  const r = buildIntake(t);
+  if (r.mode === "chat") return false;
+  // 没有真正的「做/改」目标时（多为分析、询问），儿童模式按聊天处理
+  if (!r.goals.some((g) => g.kind === "build" || g.kind === "modify")) return false;
+  return KID_MAKE_RE.test(t);
 }
 
 /** 制作过程的四步（只按真实阶段映射，不编百分比） */

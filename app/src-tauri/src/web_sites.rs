@@ -466,14 +466,16 @@ mod tests {
     #[test]
     fn builtin_adapters_are_valid() {
         let adapters = Adapters::builtin().expect("内置 adapters.json 应能通过校验");
-        assert_eq!(adapters.sites.len(), 3);
+        // 豆包 + DeepSeek；通义千问（tongyi）已按要求下线，不再随包分发
+        assert_eq!(adapters.sites.len(), 2);
         // 默认站点：豆包（平台主力，语音 + 通用）。DeepSeek 网页端已限流，降为手动选用的备用站点。
         assert_eq!(adapters.default_site, "doubao");
         // 默认站点必须存在于站点列表里，防止以后改 default 忘了加站点
         assert!(adapters.sites.iter().any(|s| s.id == adapters.default_site));
         assert!(adapters.resolve(Some("deepseek")).is_ok());
         assert!(adapters.resolve(Some("doubao")).is_ok());
-        assert!(adapters.resolve(Some("tongyi")).is_ok());
+        // 已下线的千问不能再被解析（老配置里残留的 id 一律失效）
+        assert!(adapters.resolve(Some("tongyi")).is_err());
         // 已下线 / 未接入站点不能再被解析出来
         assert!(adapters.resolve(Some("kimi")).is_err());
         assert!(adapters.resolve(Some("inscode")).is_err());
