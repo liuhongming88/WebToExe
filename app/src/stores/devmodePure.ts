@@ -40,10 +40,6 @@ import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
 import { NAMED_ALIAS } from "../utils/intentContract";
-import {
-  designIntelligenceBlock,
-  shouldApplyDesignIntelligence,
-} from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
 import { loadSkillMount, loadUiMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";

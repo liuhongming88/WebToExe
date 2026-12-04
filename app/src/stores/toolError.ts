@@ -46,7 +46,12 @@ export type ToolErrorCode =
    */
   | "REPEATED_CALL"
   /** V9.0 MWG 门禁：产物违反现代 Web 规范（如 div onclick 无键盘支持、手写模态代替 <dialog>） */
-  | "REJECTED_BY_MODERN_WEB_RULES";
+  | "REJECTED_BY_MODERN_WEB_RULES"
+  /**
+   * Apple HIG 设计门禁：网页产物落盘即自动审查（无需用户点名），
+   * 高危项（对比度不足 / 字号过小 / 触控目标过小 / 焦点不可见 / 内嵌私有字体）打回。
+   */
+  | "REJECTED_BY_DESIGN_GATE";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

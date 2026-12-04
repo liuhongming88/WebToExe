@@ -101,6 +101,39 @@ export const DESIGN_TOKEN_PRESETS: Record<DesignTokenId, DesignTokenPreset> = {
 };
 
 /**
+ * Apple HIG 设计令牌块（叠加块，不占三模式槽位）。
+ *
+ * 来源：apple-design-skill 的 apple-tokens.css，只保留 Web 产物可用的变量级数值。
+ * 定位：用户明确要「苹果风 / Apple 式 / iOS 感 / 原生质感」时，在现有基调块之后追加，
+ *       用真实系统色与尺寸覆盖泛化的视觉描述；不改变三模式（minimal/dashboard/kid）映射。
+ */
+export const APPLE_HIG_TOKEN_BLOCK = [
+  "【界面设计基调：Apple HIG（叠加，优先级高于泛化描述）】",
+  "- 配色（浅 / 深双值，用 CSS 变量 + light-dark() 或 prefers-color-scheme 实现）：",
+  "  --tint: #0088FF / #0091FF（system-blue）；--tint-fill: #0A6FE0（蓝底白字必须用它，4.75:1）",
+  "  --bg: #FFFFFF / #000000；--bg-secondary: #F2F2F7 / #1C1C1E",
+  "  --label: #000000 / #FFFFFF；--label-secondary: rgba(60,60,67,.6) / rgba(235,235,245,.6)",
+  "  --separator: rgba(60,60,67,.29) / rgba(84,84,88,.6)；--fill: rgba(120,120,128,.2) / rgba(120,120,128,.36)",
+  "  状态色：红 #FF383C/#FF4245、绿 #34C759/#30D158、橙 #FF8D28/#FF9230、黄 #FFCC00/#FFD600",
+  "- 字体：-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+  "  正文 17px / 行高 22px；标题 28px；脚注 13px；≥20px 标题用字距 -0.02em ~ -0.026em",
+  "- 间距：4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48 / 64；页面边距 16 或 20px；阅读宽度 ≤ 42rem",
+  "- 圆角：6 / 8 / 12 / 20 / 26 / 999(capsule)；主按钮胶囊形 999px",
+  "- 触控：≥ 44×44px；相邻可点元素间距 ≥ 8px",
+  "- 动效：200ms（反馈）/ 450ms（转场），cubic-bezier(.22,1,.36,1)；必写 prefers-reduced-motion 兜底",
+  "- 材质：backdrop-filter: blur(24px) saturate(180%)，必须同时写 -webkit- 前缀与 @supports 实色降级",
+  "- 深色模式：color-scheme: light dark 必声明，颜色走 light-dark() 双值",
+].join("\n");
+
+/** 需求里是否明确点名了 Apple 风格（用于决定是否叠加 APPLE_HIG_TOKEN_BLOCK） */
+export function isAppleHigRequest(requirement?: string): boolean {
+  const text = String(requirement ?? "");
+  return /苹果风|苹果设计|Apple\s*(风|式|风格|design)|iOS\s*(风|感|风格)|macOS\s*(风|感|风格)|原生质感|HIG|human\s+interface/i.test(
+    text,
+  );
+}
+
+/**
  * 根据当前三模式返回对应 design tokens 块。
  * 映射（按产品实际三态 kid/dev/pro，与 ModeSwitch.vue 完全一致）：
  *   - 儿童模式 (kid) → 儿童：马卡龙色系 + 超大圆角 + 糖果色（强制注入）

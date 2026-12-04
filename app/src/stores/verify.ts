@@ -11,6 +11,7 @@ import {
   type IntentContract,
   type MechanicalResult,
 } from "../utils/intentContract";
+import { auditDesignCode, auditSummary, type DesignFinding } from "../utils/designAudit";
 
 export interface CppProbeResult {
   ok: boolean;
@@ -78,6 +79,13 @@ export interface H5ProbeResult {
   ok: boolean;
   assertions: H5Assertion[];
   summary: string;
+  /** HIG 设计审查结果（见 designAudit.ts）。默认只做可见性提示，不参与 ok 判定。 */
+  design?: {
+    findings: DesignFinding[];
+    summary: string;
+    /** 是否无高危项 */
+    passes: boolean;
+  };
 }
 
 const BUILTIN_HANDLERS = new Set(["alert", "confirm", "prompt", "console", "location", "history", "open"]);
@@ -89,8 +97,15 @@ const BUILTIN_HANDLERS = new Set(["alert", "confirm", "prompt", "console", "loca
  *   ③ 内联事件：onclick="foo()" 的 foo 必须有定义（或内置函数）；
  *   ④ 脚本：存在事件监听时必须有 <script>。
  * 这些是真机浏览器最容易报「null 属性 / foo is not defined」的前置条件。
+ *
+ * 另附 Apple HIG 设计审查（WB001–WB015）：
+ *   - 默认 advisory：问题写入 design.findings 与 summary，不改变 ok；
+ *   - strictDesign=true 时才把高危项并入 ok（用于「必须过 HIG」的交付场景）。
  */
-export function probeHtml(code: string): H5ProbeResult {
+export function probeHtml(
+  code: string,
+  opts: { strictDesign?: boolean } = {},
+): H5ProbeResult {
   const source = String(code ?? "");
   const index = indexHtml(source);
   const assertions: H5Assertion[] = [];
@@ -127,12 +142,23 @@ export function probeHtml(code: string): H5ProbeResult {
     "存在事件监听但缺少 <script> 块",
   );
 
+  // Apple HIG 设计审查：默认只记录（advisory），strictDesign 时才阻断
+  const findings = auditDesignCode(source);
+  const designPasses = !findings.some((f) => f.severity === "high");
+  const structuralOk = assertions.every((a) => a.ok);
+  const designBlocks = opts.strictDesign === true && !designPasses;
+
+  const problems: string[] = [];
+  if (!structuralOk) problems.push(...assertions.filter((a) => !a.ok).map((a) => a.message));
+  if (designBlocks) problems.push(auditSummary(findings));
+
   return {
-    ok: assertions.every((a) => a.ok),
+    ok: structuralOk && !designBlocks,
     assertions,
-    summary: assertions.every((a) => a.ok)
-      ? "H5 结构 / DOM 引用 / 事件处理器断言全部通过"
-      : assertions.filter((a) => !a.ok).map((a) => a.message).join("；"),
+    summary: problems.length
+      ? problems.join("；")
+      : `H5 结构 / DOM 引用 / 事件处理器断言全部通过（${auditSummary(findings)}）`,
+    design: { findings, summary: auditSummary(findings), passes: designPasses },
   };
 }
 

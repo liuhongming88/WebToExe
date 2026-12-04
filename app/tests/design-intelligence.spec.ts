@@ -41,6 +41,50 @@ describe("design intelligence · 触发条件", () => {
       }),
     ).toBe(true);
   });
+
+  // 「只要用户有 UI 设计要求就自动调用」：不靠用户点名 Apple，也不靠「界面」二字
+  it("用户可见应用（没有界面字眼）自动注入", () => {
+    for (const requirement of [
+      "做一个番茄钟，能计时、暂停、重置",
+      "写个扫雷小游戏",
+      "实现一个记账小工具",
+      "帮我写个 Markdown 笔记 app",
+    ]) {
+      expect(shouldApplyDesignIntelligence({ language: "cpp", skill: "cpp_console", requirement })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("用户提出设计要求时自动注入（配色/排版/动效/美化）", () => {
+    for (const requirement of [
+      "这个程序的配色和排版再讲究一点",
+      "加个深色模式，圆角统一",
+      "按钮动效做得自然些",
+      "整体视觉要高级感",
+    ]) {
+      expect(shouldApplyDesignIntelligence({ language: "cpp", skill: "cpp_console", requirement })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("纯控制台/算法任务仍然不注入（不浪费 token）", () => {
+    expect(
+      shouldApplyDesignIntelligence({
+        language: "cpp",
+        skill: "cpp_console",
+        requirement: "写个命令行工具，把 CSV 转成 JSON",
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyDesignIntelligence({
+        language: "cpp",
+        skill: "cpp_console",
+        requirement: "实现一个 LRU 缓存数据结构",
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("design intelligence · 提示词内容", () => {

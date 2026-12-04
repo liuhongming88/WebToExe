@@ -54,7 +54,7 @@ import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, isNoSourceBuild, NO_SOURCE_TOAST_TEXT, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
-import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
+import { APPLE_HIG_TOKEN_BLOCK, currentDesignTokenBlock, hasCloneTokens, isAppleHigRequest } from "./designTokens";
 import {
   designIntelligenceBlock,
   shouldApplyDesignIntelligence,
@@ -1084,7 +1084,12 @@ export function liteProtocol(requirement: string, siteId: string, contextBlock =
     wrapper = "```cpp";
   }
   const uiSkill = language === "html";
-  const designTokens = uiSkill ? currentDesignTokenBlock() : "";
+  // 用户点名 Apple 时叠加真实系统令牌（优先级高于泛化描述）；未点名时由设计智能层的 HIG 节兜底。
+  const designTokens = uiSkill
+    ? [currentDesignTokenBlock(), isAppleHigRequest(requirement) ? APPLE_HIG_TOKEN_BLOCK : ""]
+        .filter(Boolean)
+        .join("\n\n")
+    : "";
   // UI 设计智能层（Taste Skill + UI UX Pro Max 蒸馏）：只在 UI 任务注入，纯控制台不浪费 token。
   const designIntel = shouldApplyDesignIntelligence({
     language,
@@ -1157,6 +1162,8 @@ export function systemProtocol(requirement: string, siteId?: string, contextBloc
     : "";
   const designTokensBlock = [
     uiSkill || hasCloneTokens() ? currentDesignTokenBlock() : "",
+    // 点名 Apple 风时叠加系统令牌块（真实色值/尺寸），把「苹果风」从形容词落成可执行数值
+    isAppleHigRequest(requirement) ? APPLE_HIG_TOKEN_BLOCK : "",
     designIntelBlock,
   ]
     .filter(Boolean)

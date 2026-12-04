@@ -33,6 +33,7 @@ import {
 } from "../utils/capabilityGap";
 import { mcpMountForIntent } from "../utils/engineeringIntelligence";
 import { isModernWebTarget, judgeModernWeb } from "../utils/modernWeb";
+import { auditSummary, designGate } from "../utils/designAudit";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
 // A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
@@ -502,6 +503,14 @@ function str(v: unknown): string {
 
 /** 需要「写完立刻读回」的写盘类工具：自报成功不算数，内容必须能读出来。 */
 const WRITE_BACK_TOOLS = new Set(["write_text", "write_file", "apply_patch"]);
+
+/**
+ * 设计门禁（Apple HIG）对同一文件的打回上限。
+ * 达到上限后降级为「只记录不阻断」——宁可交付一个已知有瑕疵的页面，
+ * 也不能让模型在补救循环里反复重写同一个文件停不下来。
+ */
+const DESIGN_GATE_MAX_STRIKES = 2;
+const designGateStrikes = new Map<string, number>();
 
 function parseArgs(raw: string): Record<string, unknown> {
   if (!raw || !raw.trim()) return {};
@@ -1419,20 +1428,47 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
                 elapsedMs: 0,
               };
             } else if (isModernWebTarget(targetPath)) {
-              // MWG 门禁（层 2）：网页产物落盘即扫，违反现代 Web 规范直接打回。
+              // 落盘即审（两层，均自动执行，不需要用户点名或额外要求）：
+              //   层 2 MWG：现代 Web 写法（语义标签 / 事件绑定 / 表单标签…），命中即打回；
+              //   层 3 HIG：Apple 设计规范（对比度 / 字号 / 触控 / 焦点…），高危项打回，中低危只留痕。
               const verdict = judgeModernWeb(targetPath, body);
-              if (!verdict.ok) {
+              const design = designGate(body);
+              const strikes = designGateStrikes.get(targetPath) ?? 0;
+              const designBlocks = !design.ok && strikes < DESIGN_GATE_MAX_STRIKES;
+              if (!verdict.ok || designBlocks) {
+                const parts: string[] = [];
+                if (!verdict.ok && verdict.message) parts.push(verdict.message);
+                if (designBlocks) parts.push(design.message);
                 result = {
                   ok: false,
                   tool: c.name,
-                  error: { code: verdict.code as "REJECTED_BY_MODERN_WEB_RULES", message: verdict.message ?? "" },
+                  error: {
+                    code: verdict.ok
+                      ? "REJECTED_BY_DESIGN_GATE"
+                      : (verdict.code as "REJECTED_BY_MODERN_WEB_RULES"),
+                    message: parts.join("\n\n"),
+                  },
                   elapsedMs: 0,
                 };
+                if (designBlocks) designGateStrikes.set(targetPath, strikes + 1);
                 try {
                   useLogStore().push(
                     "ORCHESTRATOR",
-                    `🛑 MWG 门禁打回：${targetPath} 有 ${verdict.violations.length} 处违规，清单已交给 @Healer`,
+                    designBlocks
+                      ? `🛑 设计门禁打回：${targetPath} 有 ${design.blocking.length} 处高危 HIG 问题（对比度/字号/触控/焦点），清单已交给 @Healer`
+                      : `🛑 MWG 门禁打回：${targetPath} 有 ${verdict.violations.length} 处违规，清单已交给 @Healer`,
                     "warn",
+                  );
+                } catch {
+                  /* 单测 / 非 Pinia 环境忽略 */
+                }
+              } else if (design.findings.length) {
+                // 自动审查确实跑了：中低危只留痕，不阻断、不打断流程
+                try {
+                  useLogStore().push(
+                    "ORCHESTRATOR",
+                    `🎨 HIG 自动审查：${targetPath} ${auditSummary(design.findings)}（不阻断，可按建议打磨）`,
+                    "info",
                   );
                 } catch {
                   /* 单测 / 非 Pinia 环境忽略 */
@@ -1788,17 +1824,21 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       }
       // 备选路径跳过是“主动不执行”，不是失败：不计失败次数，也不触发自省/缺口引导
       if (!result.ok && !skipReason) {
-        const retryable =
-          result.error?.code === "REJECTED_BY_MODERN_WEB_RULES" ||
-          (!!result.error?.message && TRUNC_RE.test(result.error.message));
+        const gateCode = result.error?.code;
+        // 两类门禁都是「可重试提示」：设计门禁与 MWG 一样走原地修正，不计失败、不掐计划。
+        const gateRetry =
+          gateCode === "REJECTED_BY_MODERN_WEB_RULES" || gateCode === "REJECTED_BY_DESIGN_GATE";
+        const retryable = gateRetry || (!!result.error?.message && TRUNC_RE.test(result.error.message));
         if (retryable && retryableStreak < 3) {
           // 门禁/截断是可重试提示，不是掐断计划的凶手：不置 turnFailed，不累计 failures。
           retryableStreak++;
           pendingRetryable = {
             message:
-              (result.error?.code === "REJECTED_BY_MODERN_WEB_RULES"
-                ? "【现代 Web 门禁 · 原地重试】本轮网页落盘不合规，未计失败。请按下面清单在原文上定点改，再重新落盘；不要跳到别的步骤。\n"
-                : "【输出被截断 · 原地重试】本轮写盘被拒绝，未计失败。绝对不要重写整份代码：只输出缺失的尾部片段，用 apply_patch 追加；或改用 write_text 分块（先写 HTML+CSS 头，再 append 脚本尾）。\n") +
+              (gateCode === "REJECTED_BY_DESIGN_GATE"
+                ? "【设计门禁 · 原地修正】本轮网页未过 Apple HIG 硬门禁（对比度/字号/触控/焦点），未计失败。请按清单只改这几处再重新落盘，不要重写整份页面。\n"
+                : gateCode === "REJECTED_BY_MODERN_WEB_RULES"
+                  ? "【现代 Web 门禁 · 原地重试】本轮网页落盘不合规，未计失败。请按下面清单在原文上定点改，再重新落盘；不要跳到别的步骤。\n"
+                  : "【输出被截断 · 原地重试】本轮写盘被拒绝，未计失败。绝对不要重写整份代码：只输出缺失的尾部片段，用 apply_patch 追加；或改用 write_text 分块（先写 HTML+CSS 头，再 append 脚本尾）。\n") +
               (result.error?.message ?? ""),
           };
         } else {

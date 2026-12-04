@@ -53,11 +53,6 @@ import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, isNoSourceBuild, NO_SOURCE_TOAST_TEXT, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
-import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
-import {
-  designIntelligenceBlock,
-  shouldApplyDesignIntelligence,
-} from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { loadSkillMount, loadUiMount, loadMaterialMount, loadLogoMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 import {

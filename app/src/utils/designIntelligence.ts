@@ -8,9 +8,11 @@
 //   ③ Impeccable —— 负责交付前的「逐项打磨」：排版层级、间距节奏、状态齐全、交互反馈。
 //
 // 注入原则：
-//   - 只在 UI/页面/窗口类任务注入，纯控制台/算法/脚本不注入，避免浪费 token。
+//   - 自动化：只要需求涉及界面 / 用户可见产物 / 设计要求，就自动注入（见 shouldApplyDesignIntelligence），
+//     不要求用户点名「Apple 风」或明确说「帮我做设计」；纯控制台/算法/脚本不注入，避免浪费 token。
 //   - 现有【界面设计基调】/ UI Cloner 令牌负责「视觉方向」，本层负责「质量底线 + 反 AI 味」。
 //   - 视觉方向冲突时听设计基调；可访问性 / 触控 / 排版 / 性能 / 图表底线不可让步。
+//   - 除本层（软约束）外，落盘阶段还有 designAudit（硬检查）自动兜底，见 utils/designAudit.ts。
 
 export type DesignFlavor = "kid" | "pro" | "dev";
 export type DesignSurface = "web" | "desktop";
@@ -36,6 +38,21 @@ const UI_INTENT_RE =
 const NON_UI_RE =
   /控制台程序|命令行|算法|数据结构|脚本|爬虫|批处理|定时任务|守护进程|server|api\s*服务|数据库|编译器|解释器|leetcode/i;
 
+/**
+ * 用户可见应用：需求里没有「界面 / 页面」这类字眼，但产物必然是给人看、给人点的。
+ * 典型：「做一个番茄钟」「写个扫雷」「做个记账小工具」——这类一律按 UI 任务对待，
+ * 否则模型会交出一个纯功能壳子（无排版、无状态、无触控尺寸），这是历史返工的主要原因。
+ */
+const USER_VISIBLE_APP_RE =
+  /计算器|记事本|文本编辑|待办|to-?do|清单|番茄|时钟|闹钟|日历|备忘|笔记|播放器|音乐|视频|相册|图库|聊天|通讯|博客|论坛|商城|购物车|电商|点餐|记账|密码管理|天气|地图|导航|问卷|投票|简历|作品集|官网|个人主页|小游戏|贪吃蛇|扫雷|五子棋|俄罗斯方块|连连看|2048|打砖块|飞机大战|桌面程序|桌面应用|工具软件|小工具|app\b|小程序/i;
+
+/**
+ * 明确的设计要求：配色 / 排版 / 视觉 / 交互 / 美化 / 风格 … 出现即视为「用户要设计」，
+ * 哪怕当前技能是控制台技能，也要把质量门禁带上（用户既然提了设计，就不能只给功能）。
+ */
+const UI_DESIGN_RE =
+  /配色|排版|版式|圆角|字号|字体|动效|动画|交互|视觉|样式|美化|美观|好看|高级感|设计感|UI\s*设计|视觉稿|高保真|响应式|深色模式|暗色模式|亮色模式|主题色|布局|间距|图标风格|拟物|扁平化/i;
+
 /** 当前技能是否天然属于 UI 技能 */
 function isUiSkill(skill?: string): boolean {
   if (!skill) return false;
@@ -59,15 +76,25 @@ function isUiSkill(skill?: string): boolean {
  * 是否需要注入设计智能层。
  * - HTML 一律视为 UI（单文件网页/套壳程序）；
  * - UI 技能直接命中；
- * - 其它技能只有需求里出现 UI 强特征、且不是纯后端/算法任务时才命中。
+ * - 其余按需求文本判定（三层，任一命中即注入）：
+ *   ① UI 强特征（界面/页面/网页…）
+ *   ② 用户可见应用（计算器/待办/扫雷…，没有 UI 字眼也算）
+ *   ③ 明确的设计要求（配色/排版/动效/美化…）
+ * - 纯控制台/算法任务仍然排除，避免给「排序算法」白烧 token；
+ *   但这条优先级低于 ①②：需求里真的提到界面或用户可见产物时不排除。
  */
 export function shouldApplyDesignIntelligence(opts: DesignIntelOptions): boolean {
   if (opts.language === "html") return true;
   if (isUiSkill(opts.skill)) return true;
   const text = (opts.requirement ?? "").trim();
   if (!text) return false;
-  if (!UI_INTENT_RE.test(text)) return false;
-  return !NON_UI_RE.test(text);
+  const uiIntent = UI_INTENT_RE.test(text);
+  const visibleApp = USER_VISIBLE_APP_RE.test(text);
+  const designTalk = UI_DESIGN_RE.test(text);
+  if (!uiIntent && !visibleApp && !designTalk) return false;
+  // 纯后端/算法：只有「界面」或「用户可见应用」这类硬信号才破例；单纯聊排版不算。
+  if (NON_UI_RE.test(text) && !uiIntent && !visibleApp) return false;
+  return true;
 }
 
 /** Taste Skill：反 AI 味与页面艺术指导（蒸馏版，非全文） */
@@ -175,6 +202,60 @@ const ICON_RULES = [
 ].join("\n");
 
 /**
+ * Apple Design（HIG）蒸馏版 —— 第七块。
+ *
+ * 来源：apple-design-skill（BDEfvox，MIT）的 apple-tokens.css + audit.py（WB001–WB015）。
+ * 只蒸馏「Web 产物可执行」的硬数值；SwiftUI 平台专属规则不搬（平台不产 Swift）。
+ *
+ * 用法定位：用户明确要「苹果风 / Apple 式 / iOS 感 / 原生质感 / HIG」时按本节执行；
+ * 没点名时作为「高质量基线」参考，与视觉基调冲突时听用户明确要求。
+ */
+const APPLE_HIG_RULES = [
+  "【七、Apple Design（HIG 蒸馏 · 可执行硬数值）】",
+  "触发：用户提及苹果风 / Apple 式 / iOS 感 / 原生质感 / HIG；未点名时作高质量基线，与视觉基调冲突听用户。",
+  "",
+  "1. 字体（系统栈，不引 CDN、不内嵌 SF 字体文件）：",
+  '   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;',
+  "   - 正文 17px / 行高 22px（iOS 基准）；紧凑面板可降到 13px / 16px（macOS 密度）。不要用 16px「凑整」当默认正文。",
+  "   - 字号阶梯(px)：34 大标题 / 28 标题1 / 22 标题2 / 20 标题3 / 17 标题(600) / 17 正文 / 16 呼出 / 15 副标题 / 13 脚注 / 12 说明1 / 11 说明2。",
+  "   - ≥20px 标题用负字距（-0.02em ~ -0.026em）；中文不额外加字距。单行文字用换行/clamp 适配，禁止 transform: scale 缩放。",
+  "",
+  "2. 间距只走 4px 网格：4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48 / 64。禁用 5/7/10/15 这类非网格值。",
+  "   页面左右边距 16px（紧凑）或 20px（常规）；正文阅读宽度上限 42rem。",
+  "",
+  "3. 触控目标 ≥ 44×44px；同界面内不得混用两套尺寸；相邻可点元素间距 ≥ 8px。",
+  "",
+  "4. 圆角阶梯：6 / 8 / 12 / 20 / 26 / 999(capsule)。主按钮胶囊形用 999px。",
+  "   禁止 12–200px 之间的「半圆不圆」硬弧；禁止给整列卡片逐项套 26px 大圆角。",
+  "",
+  "5. 颜色语义化，禁止裸 hex 散落：",
+  "   - 文字层级：主 #000/#FFF、次 rgba(60,60,67,.6)、三级 rgba(60,60,67,.3)、占位同三级。",
+  "   - 背景：background #FFF/#000、secondary-background #F2F2F7/#1C1C1E、分隔线 rgba(60,60,67,.29)、填充 rgba(120,120,128,.2)。",
+  "   - 强调 tint = system-blue：浅 #0088FF / 深 #0091FF。",
+  "   - 蓝底白字必须用填充态 --tint-fill #0A6FE0（#0088FF 配白字仅 3.42:1，过不了 WCAG；#0A6FE0 为 4.75:1）。",
+  "   - 状态色(浅/深)：红 #FF383C/#FF4245、橙 #FF8D28/#FF9230、绿 #34C759/#30D158、黄 #FFCC00/#FFD600。",
+  "   - 禁用 2025 前旧值：#007AFF、#FF3B30、#FF9500、#5856D6、#AF52DE。",
+  "",
+  "6. 深色模式必须支持：用 light-dark(浅,深) 双值或 @media (prefers-color-scheme: dark)，并声明 color-scheme: light dark。只做浅色不算完成。",
+  "",
+  "7. 动效只两档：200ms（quick，悬停/反馈）/ 450ms（base，转场/展开）。缓动用弹簧近似 cubic-bezier(.22,1,.36,1)（smooth）或 cubic-bezier(.34,1.56,.64,1)（snappy）。",
+  "   必须写 @media (prefers-reduced-motion: reduce) 兜底；禁止 repeatForever 类装饰动画与 1s 以上循环。",
+  "",
+  "8. 毛玻璃（Liquid Glass 简化）：backdrop-filter 必须同时写 -webkit-backdrop-filter，并配 @supports not (backdrop-filter: blur(1px)) 实色降级。",
+  "   玻璃只用于浮层/工具栏/侧栏等功能层；禁止整页卡片全玻璃化；同一屏玻璃元素 ≤ 4 个。",
+  "",
+  "9. 可访问性阈值：正文对比度 ≥ 4.5:1；≥18px 或字重 ≥600 的大字 ≥ 3:1。图标按钮必须有 aria-label，装饰图标 aria-hidden=\"true\"。",
+  "   禁止 outline:none 而不给 :focus-visible 替代；禁止 user-scalable=no / maximum-scale=1。",
+  "",
+  "10. 反模式（命中即返工）：",
+  "   - 首屏「大标题 + 副标题 + 两个胶囊按钮」的模板 hero；满屏玻璃卡片配紫蓝渐变。",
+  "   - 用 emoji 当功能图标；内嵌 SF Pro 字体；使用 U+F8FF 苹果标志字符。",
+  "   - viewport-fit=cover 却不处理 env(safe-area-inset-*)。",
+  "",
+  "交付前自检：可对产物跑平台内置 designAudit（WB001–WB015），高危项清零才算完成。",
+].join("\n");
+
+/**
  * 生成注入 System Prompt 的设计智能块。
  * 调用方应先通过 shouldApplyDesignIntelligence 判断，避免给纯后端任务增加 token。
  */
@@ -190,7 +271,8 @@ export function designIntelligenceBlock(opts: DesignIntelOptions = {}): string {
         : "当前为专业模式：视觉可按当前设计基调发挥，但反 AI 味与质量门禁全部生效。";
 
   return [
-    "【UI 设计智能层 · Taste Skill 2.5 + UI UX Pro Max + Impeccable（平台内置）】",
+    "【UI 设计智能层 · Taste Skill 2.5 + UI UX Pro Max + Impeccable + Apple HIG（平台内置 · 已自动生效）】",
+    "触发口径：只要需求涉及界面 / 用户可见产物 / 设计要求，本层自动生效，无需用户点名 Apple 或要求「做设计」；纯控制台/算法任务不注入。",
     flavorLine,
     "",
     TASTE_RULES,
@@ -198,6 +280,8 @@ export function designIntelligenceBlock(opts: DesignIntelOptions = {}): string {
     PRO_MAX_RULES,
     "",
     IMPECCABLE_RULES,
+    "",
+    APPLE_HIG_RULES,
     surface === "desktop" ? `\n${DESKTOP_RULES}` : "",
     "",
     PLATFORM_RULES,
