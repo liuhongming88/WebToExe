@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-04 20:01",
+  "generatedAt": "2026-12-04 21:06",
   "rustTests": 1279,
   "rustIgnored": 33,
-  "frontendTests": 2735,
-  "specFiles": 251,
+  "frontendTests": 2747,
+  "specFiles": 252,
   "ipcCommands": 412,
   "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 229401,
-  "frontendLines": 113207,
+  "codeLines": 229553,
+  "frontendLines": 113359,
   "rustLines": 116194,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,35 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 999,
-  "commitsLast7d": 186,
-  "commitsToday": 4,
+  "gitCommits": 1004,
+  "commitsLast7d": 191,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "c34430b",
+      "date": "2026-12-04",
+      "subject": "fix(dev): 纯 API 回退路径同样作废旧产物历史，并按真实意图判修改"
+    },
+    {
+      "hash": "37c2914",
+      "date": "2026-12-04",
+      "subject": "fix(dev): 全新产物另开独立项目 + 品牌名 WebToExeLhm Agent"
+    },
+    {
+      "hash": "238bc81",
+      "date": "2026-12-04",
+      "subject": "fix(dev): 开发者模式直连用户 API，并加固网页窗口硬隐藏"
+    },
+    {
+      "hash": "ecb359d",
+      "date": "2026-12-04",
+      "subject": "fix(ui): 移除右下角重复的赛博精灵悬浮球，恢复对话框内 3D 助手头像"
+    },
+    {
+      "hash": "04f360f",
+      "date": "2026-12-04",
+      "subject": "chore(v9.2): 刷新 QA 统计并记录 9.2.0 安装包构建结果"
+    },
     {
       "hash": "7dc94e7",
       "date": "2026-12-04",
@@ -46,37 +71,12 @@
       "hash": "91eb3f5",
       "date": "2026-12-03",
       "subject": "fix(ui): 儿童换色弹窗置顶 + 助手功能收进对话框头像 + 助手可拖动"
-    },
-    {
-      "hash": "a235728",
-      "date": "2026-12-03",
-      "subject": "feat(agent): 收敛执行层 — kernel_charge 经 TaskRunner/LoopCapability 编排接入 Capability P"
-    },
-    {
-      "hash": "020eb46",
-      "date": "2026-12-03",
-      "subject": "feat(agent): 引入 Execution Capability Pod（Harness 化能力舱，内建实现）"
-    },
-    {
-      "hash": "149b850",
-      "date": "2026-12-03",
-      "subject": "fix: 收敛主脑编排与检查点职责"
-    },
-    {
-      "hash": "dd102ed",
-      "date": "2026-12-03",
-      "subject": "chore: 同步 9.2.0 发版构建后的 QA 统计"
-    },
-    {
-      "hash": "63323ef",
-      "date": "2026-12-03",
-      "subject": "fix: 全局设置按钮点击不再被路由守卫卡死 - detach IPC 加 1.5s 超时上限 - 挂起也照常进入设置页 - 补 2 项守卫契约测试"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-21",
-      "n": 13
+      "n": 9
     },
     {
       "date": "11-22",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-04",
-      "n": 4
+      "n": 9
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 23,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（154 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（251 个 spec）",
+    "frontend": "vitest list --json（252 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
