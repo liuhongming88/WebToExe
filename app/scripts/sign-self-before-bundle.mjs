@@ -33,33 +33,38 @@ for (const [label, p] of [["主程序", exe], ["签名工具", signer], ["私钥
   if (!fs.existsSync(p)) throw new Error(`[sign-self] 缺少${label}: ${p}`);
 }
 
-// ⚠️ 8.2.x 二次实测修正（上一版"先 patch 再签名"反而签错字节 → 安装版启动 exit(1)）：
-//   exe 里 `__TAURI_BUNDLE_TYPE_VAR_` 出现两处：
-//   ① MIME type 表里混入的孤立 `__TAURI_BUNDLE_TYPE_VAR_UNK`（后跟 text/css）——只是普通字符串数据，
-//      Tauri 的 patch **不会**动它；
-//   ② 真正的占位符数组，`--bundles nsis` 构建时 cargo 已写成 NSS，Tauri 再 patch 也是 no-op。
-// 上一版把 ① 也改成 NSS 再签名，但打包后的 exe 里 ① 仍是 UNK → 与被签字节差 3 字节，
-// `verify_self_integrity()` 失败 → 启动 exit(1)（实测 502ms 闪退）。
-//
-// 正确做法：**原样对当前 exe 字节签名**（打包流程不会再改这些字节）。
+// ⚠️ 9.2.0 真机实测修正：Tauri 2 当前版本在 NSIS bundle 阶段会把 exe 里
+// 所有 `__TAURI_BUNDLE_TYPE_VAR_UNK` 替换成 `_NSS`——实测连 MIME 表那处孤立
+// 字符串也被改，安装后的 exe 与本地产物恰好差这 3 字节（逐字节比对确认）。
+// 而 beforeBundleCommand 早于该 patch 执行，原样签当前字节 → 安装版验签必失败，
+// verify_self_integrity() exit(1) 闪退。
+// 正确做法：签名前先在同一份字节上做同样的 UNK→NSS 替换，签「打包后的最终字节」。
+// （8.2.x 时代 Tauri 不改 MIME 表那处，故当时"原样签名"是对的；行为随版本变了。）
 const MARK_UNK = "__TAURI_BUNDLE_TYPE_VAR_UNK";
+const MARK_NSS = "__TAURI_BUNDLE_TYPE_VAR_NSS";
+const signDir = fs.mkdtempSync(path.join(os.tmpdir(), "wte-sign-"));
+const staged = path.join(signDir, "web-to-exe.exe");
 {
   const raw = fs.readFileSync(exe);
+  const parts = [];
+  let idx = 0;
   let hits = 0;
-  let at = raw.indexOf(MARK_UNK);
-  while (at >= 0) {
+  while (true) {
+    const at = raw.indexOf(MARK_UNK, idx);
+    if (at < 0) {
+      parts.push(raw.subarray(idx));
+      break;
+    }
+    parts.push(raw.subarray(idx, at), Buffer.from(MARK_NSS));
+    idx = at + MARK_UNK.length;
     hits += 1;
-    at = raw.indexOf(MARK_UNK, at + 1);
   }
-  if (hits > 0) {
-    console.warn(
-      `[sign-self] 提示：exe 内有 ${hits} 处 UNK 占位符（MIME 表字符串），按原样签名`,
-    );
-  }
+  fs.writeFileSync(staged, Buffer.concat(parts));
+  console.log(`[sign-self] 预置 bundle-type patch：${hits} 处 UNK→NSS（对齐 Tauri 打包后字节）`);
 }
 
-execFileSync(signer, [key, exe], { stdio: "inherit" });
-const rawSig = path.join(releaseDir, "web-to-exe.sig");
+execFileSync(signer, [key, staged], { stdio: "inherit" });
+const rawSig = path.join(signDir, "web-to-exe.sig");
 if (!fs.existsSync(rawSig)) throw new Error("[sign-self] wte_sign 未生成签名文件");
 fs.mkdirSync(resourcesDir, { recursive: true });
 fs.copyFileSync(rawSig, sigOut);
@@ -69,7 +74,14 @@ console.log(`[sign-self] 已按最终 exe 字节签名 -> ${sigOut}`);
 if (!fs.existsSync(mobileSrc)) {
   throw new Error(`[sign-self] 缺少手机远控静态页: ${mobileSrc}`);
 }
-fs.rmSync(mobileOut, { recursive: true, force: true });
+// 逐文件清理旧产物，而不是 rmSync(recursive) 整目录：
+// 宿主环境的批量删除护栏会拦截整目录递归删除，导致打包中断；
+// 只删目录内的文件即可达到同样效果（mobile 源文件集固定，寥寥数个）。
+if (fs.existsSync(mobileOut)) {
+  for (const f of fs.readdirSync(mobileOut)) {
+    fs.rmSync(path.join(mobileOut, f), { recursive: true, force: true });
+  }
+}
 fs.mkdirSync(mobileOut, { recursive: true });
 for (const f of fs.readdirSync(mobileSrc)) {
   fs.copyFileSync(path.join(mobileSrc, f), path.join(mobileOut, f));

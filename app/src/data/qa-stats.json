@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-04 21:57",
+  "generatedAt": "2026-12-05 05:51",
   "rustTests": 1279,
   "rustIgnored": 33,
-  "frontendTests": 2752,
-  "specFiles": 252,
+  "frontendTests": 2799,
+  "specFiles": 254,
   "ipcCommands": 412,
   "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 229586,
-  "frontendLines": 113392,
-  "rustLines": 116194,
+  "codeLines": 230383,
+  "frontendLines": 114199,
+  "rustLines": 116184,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1006,
-  "commitsLast7d": 193,
-  "commitsToday": 11,
+  "gitCommits": 1009,
+  "commitsLast7d": 180,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "01d6ccc",
+      "date": "2026-12-05",
+      "subject": "fix(kid): 调色弹窗置顶 / 闲聊走免费池 / 下线千问 / 助手入口归并"
+    },
+    {
+      "hash": "7cf3a30",
+      "date": "2026-12-04",
+      "subject": "feat(design): UI 需求自动触发设计规范与 HIG 落盘门禁"
+    },
+    {
+      "hash": "2dac53e",
+      "date": "2026-12-04",
+      "subject": "docs(v9.2): 记录 R4 深挖复现与 9.2.0 修复包（r5）构建结果"
+    },
     {
       "hash": "10e490b",
       "date": "2026-12-04",
@@ -56,31 +71,12 @@
       "hash": "04f360f",
       "date": "2026-12-04",
       "subject": "chore(v9.2): 刷新 QA 统计并记录 9.2.0 安装包构建结果"
-    },
-    {
-      "hash": "7dc94e7",
-      "date": "2026-12-04",
-      "subject": "feat(v9.2): 对话纪律 + LSP 语义层 + 语音/精灵与工具链收口"
-    },
-    {
-      "hash": "f7635d5",
-      "date": "2026-12-04",
-      "subject": "feat(v9.2): P1-P3 落地——意图归一化文件补齐、flaky修复、task_plan编排桥梁、9.2签名链刷新"
-    },
-    {
-      "hash": "2f7d5de",
-      "date": "2026-12-04",
-      "subject": "docs(v9.2): 智能对齐优化报告——4 项修复、6 条线收敛、全量测试与后续方向"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-21",
-      "n": 8
-    },
-    {
       "date": "11-22",
-      "n": 40
+      "n": 32
     },
     {
       "date": "11-23",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-04",
-      "n": 11
+      "n": 13
+    },
+    {
+      "date": "12-05",
+      "n": 1
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 23,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（154 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（252 个 spec）",
+    "frontend": "vitest list --json（254 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
