@@ -466,11 +466,34 @@ async function copyCode() {
     toast.push("当前没有可复制的代码", 2200);
     return;
   }
+  // 先试原生剪贴板 API；WebView2 权限/非安全上下文下它会静默失败，
+  // 再用 execCommand 兜底（与 DevTerminal 代码卡片同一套路），双通道都失败才提示。
   try {
     await navigator.clipboard.writeText(code);
     toast.push("✅ 已复制当前代码", 1800);
+    return;
   } catch {
-    toast.push("复制失败：当前环境不允许访问剪贴板", 2800);
+    // 原生 API 不可用 → execCommand 兜底
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = code;
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.left = "0";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) {
+      toast.push("✅ 已复制当前代码", 1800);
+    } else {
+      toast.push("复制失败：当前环境不允许访问剪贴板，请手动选中复制", 3200);
+    }
+  } catch {
+    toast.push("复制失败：当前环境不允许访问剪贴板，请手动选中复制", 3200);
   }
 }
 
