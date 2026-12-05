@@ -611,6 +611,8 @@ export interface RootProbe {
   sourceFiles: number;
   topEntries: number;
   preview: string[];
+  /** 递归源码文件名样本（最多 12 项，相对项目根的路径）；用于判项目主体语言 */
+  sourceSample?: string[];
   looksLikeInstallDir: boolean;
   /** 是否是平台自身源码目录（app/ 或仓库根）：不能作为构建项目根 */
   looksLikePlatformSource?: boolean;

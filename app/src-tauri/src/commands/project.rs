@@ -3991,6 +3991,10 @@ pub struct RootProbe {
     pub top_entries: usize,
     /// 顶层条目预览（最多 12 项），供前端提示用户核对
     pub preview: Vec<String>,
+    /// 递归源码文件名样本（最多 12 项，相对项目根的路径）。
+    /// preview 只含顶层条目，源码常在 `src/` 下一层；前端判「新旧产物语言」需要它。
+    #[serde(default)]
+    pub source_sample: Vec<String>,
     /// 是否命中「程序安装目录」特征
     pub looks_like_install_dir: bool,
     /// 是否是平台自身的源码目录（app/ 或仓库根）：绝不能再当项目根去构建
@@ -4091,6 +4095,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
             source_files: 0,
             top_entries: 0,
             preview: Vec::new(),
+            source_sample: Vec::new(),
             looks_like_install_dir: false,
             looks_like_platform_source: false,
             reason: "目录不存在或无法访问".into(),
@@ -4101,6 +4106,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
     let mut source_files = 0usize;
     let mut top_entries = 0usize;
     let mut preview: Vec<String> = Vec::new();
+    let mut source_sample: Vec<String> = Vec::new();
     let mut scanned = 0usize;
     // 与全量扫描同口径：备份/依赖/构建产物不算「当前项目源码」。
     // 尤其 .wte-backup 是 prepare_project_src 清理前的旧代码；把它算进来会让
@@ -4132,6 +4138,15 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
         }
         if e.file_type().is_file() && is_probe_source_ext(e.path()) {
             source_files += 1;
+            if source_sample.len() < 12 {
+                let rel = e
+                    .path()
+                    .strip_prefix(&path)
+                    .unwrap_or_else(|_| e.path())
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                source_sample.push(rel);
+            }
             if source_files >= 20_000 {
                 break;
             }
@@ -4153,6 +4168,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
         source_files,
         top_entries,
         preview,
+        source_sample,
         looks_like_install_dir,
         looks_like_platform_source,
         reason,
@@ -4876,6 +4892,14 @@ mod tests {
         assert_eq!(r.top_entries, 2, "只算 src 与 meta.json 两个顶层条目");
         assert!(!r.preview.iter().any(|x| x.contains("wte-backup")));
         assert!(!r.preview.iter().any(|x| x.contains("node_modules")));
+        // 递归源码样本用于判项目主体语言（顶层 preview 里看不到 src/ 下的 html/cpp）
+        assert!(
+            r.source_sample.iter().any(|x| x == "src/app.cpp"),
+            "source_sample 应包含递归源码相对路径，实际 {:?}",
+            r.source_sample
+        );
+        assert!(!r.source_sample.iter().any(|x| x.contains("wte-backup")));
+        assert!(!r.source_sample.iter().any(|x| x.contains("node_modules")));
         let _ = std::fs::remove_dir_all(&base);
     }
 

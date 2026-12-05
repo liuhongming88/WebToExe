@@ -51,7 +51,7 @@ import {
 } from "./scheduler";
 import { useTaskQueueStore } from "./taskQueue";
 import { planStructuredTaskAssignments, useEmployeeStore } from "./employee";
-import { dirOfPath, extractDevAnalysisTarget } from "./devmodePure";
+import { dirOfPath, extractDevAnalysisTarget, inferProjectLanguage, isDesktopNativeRequest, isNewProductTurn } from "./devmodePure";
 import { stripTargetBlock, targetBlockOf } from "../utils/targetBlock";
 
 const TASK_RUN_BLACKBOARD_KEY = "__taskRun";
@@ -358,6 +358,33 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       constraints?: string[],
     ): Promise<boolean> {
       try {
+        // 【全新产物另开独立项目】结构化链此前只复用 project.root，用户要一件与旧产物
+        // 完全不同的新东西（如旧网页游戏 → 内存查看器）时也会写进旧目录、继续分析旧文件。
+        // 只在 create/build 动作上判别；analyze 是只读勘察，绝不能建新项目。
+        const requirement = useRequirementStore();
+        const action = requirement.intentAction?.action;
+        if (action === "create" || action === "build") {
+          const project = useProjectStore();
+          if (project.root) {
+            const probe = await project.probe().catch(() => null);
+            const freshProduct = isNewProductTurn(sourceText, {
+              modifying: false,
+              hasTarget: false,
+              projectHasFiles: (probe?.sourceFiles ?? 0) > 0,
+              requestLang: requirement.spec?.language || "",
+              projectLang:
+                inferProjectLanguage(probe?.sourceSample) || inferProjectLanguage(probe?.preview),
+              nativeRequest: isDesktopNativeRequest(sourceText),
+            });
+            if (freshProduct && (await project.ensureAuto(sourceText, true))) {
+              useLogStore().push(
+                "ORCHESTRATOR",
+                "👑 全新产物：结构化任务已另开独立项目（不复用旧产物目录，不分析旧文件）",
+                "info",
+              );
+            }
+          }
+        }
         const employees = useEmployeeStore();
         if (!employees.loaded) await employees.loadEmployees();
         // 【意图洞察员进链】副脑 domain 传入分派：产物步按领域选执行员工（game→游戏岗等）。

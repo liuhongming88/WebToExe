@@ -2270,7 +2270,8 @@ export const useDevmodeStore = defineStore("devmode", {
           } catch {
             prevProbe = null;
           }
-          const projectLang = inferProjectLanguage(prevProbe?.preview);
+          const projectLang =
+            inferProjectLanguage(prevProbe?.sourceSample) || inferProjectLanguage(prevProbe?.preview);
           const requestLang = requirement.spec?.language || "";
           freshProduct = isNewProductTurn(body, {
             modifying,
@@ -3066,7 +3067,8 @@ export const useDevmodeStore = defineStore("devmode", {
           } catch {
             prevProbe = null;
           }
-          const projectLang = inferProjectLanguage(prevProbe?.preview);
+          const projectLang =
+            inferProjectLanguage(prevProbe?.sourceSample) || inferProjectLanguage(prevProbe?.preview);
           const requestLang = requirement.spec?.language || "";
           freshProductTurn = isNewProductTurn(req, {
             modifying: classifyUserIntent(req) === "MODIFY",

@@ -140,6 +140,22 @@ describe("isNewProductTurn · 全新产物判别", () => {
   it("语言未知 → 保守复用当前项目", () => {
     expect(isNewProductTurn("生成一个win桌面小程序，内存查看器", { ...base, projectLang: "" })).toBe(false);
   });
+
+  it("真机 12-05：preview 只有顶层条目（判不出语言），改用递归源码样本后 → 判全新产物", () => {
+    // 旧游戏项目：preview = ["src", "version.o", "version.rc"] → inferProjectLanguage 为空；
+    // 递归 sourceSample = ["src/index.html"] → html。否则 native 判别与语言判别双双失效。
+    const topLevelOnly = inferProjectLanguage(["src", "version.o", "version.rc"]);
+    expect(topLevelOnly).toBe("");
+    const fromRecursive = inferProjectLanguage(["src/index.html"]);
+    expect(fromRecursive).toBe("html");
+    expect(
+      isNewProductTurn("给我做一个 Windows 桌面小程序：内存查看器，一个完整的 exe", {
+        ...base,
+        requestLang: "cpp",
+        projectLang: fromRecursive,
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("freshProductBlock · 护栏块", () => {
