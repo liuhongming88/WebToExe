@@ -1,5 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { buildProjectRealityBlock, type ProjectRealityInput } from "../src/stores/devmodePure";
+import { buildProjectRealityBlock, projectSkeletonBlock, type ProjectRealityInput } from "../src/stores/devmodePure";
+
+describe("只读分析 · 项目骨架注入（真机 12-05 分析烧满 10 轮）", () => {
+  it("按顶层目录降序给出源码计数，并声明不是完整文件树", () => {
+    const block = projectSkeletonBlock(
+      [
+        { path: "app", files: 412 },
+        { path: "agents", files: 120 },
+        { path: ".", files: 3 },
+      ],
+      535,
+    );
+    expect(block).toContain("源码 535 个");
+    expect(block).toContain("app/（412）");
+    expect(block).toContain("根目录（3）");
+    expect(block).toContain("不是完整文件树");
+    expect(block).toContain("禁止逐个前缀试探");
+    // 降序：app 必须在 agents 前面
+    expect(block.indexOf("app/（412）")).toBeLessThan(block.indexOf("agents/（120）"));
+  });
+
+  it("没有目录统计时不注入空骨架", () => {
+    expect(projectSkeletonBlock([], 0)).toBe("");
+    expect(projectSkeletonBlock(null, 10)).toBe("");
+  });
+
+  it("超过 12 个目录时提示还有未列出的目录", () => {
+    const dirs = Array.from({ length: 15 }, (_, i) => ({ path: `d${i}`, files: 20 - i }));
+    const block = projectSkeletonBlock(dirs, 150);
+    expect(block).toContain("另有 3 个目录未列出");
+  });
+});
 
 describe("磁盘现状强制注入 · 根治「有代码却当空项目重写覆盖」（V6.4 场景 A'）", () => {
   const withCode: ProjectRealityInput = {

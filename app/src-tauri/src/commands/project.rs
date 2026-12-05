@@ -3995,6 +3995,11 @@ pub struct RootProbe {
     /// preview 只含顶层条目，源码常在 `src/` 下一层；前端判「新旧产物语言」需要它。
     #[serde(default)]
     pub source_sample: Vec<String>,
+    /// 按顶层目录聚合的源码文件数（最多 12 组，降序）。
+    /// 只读分析的模型常靠反复 list_dir 摸布局；一次体检就能给出「哪个目录大」，
+    /// 让它直接用 prefix 精确读取，而不是烧满轮次换前缀试探（真机 12-05）。
+    #[serde(default)]
+    pub top_dirs: Vec<RootProbeDir>,
     /// 是否命中「程序安装目录」特征
     pub looks_like_install_dir: bool,
     /// 是否是平台自身的源码目录（app/ 或仓库根）：绝不能再当项目根去构建
@@ -4002,6 +4007,14 @@ pub struct RootProbe {
     pub looks_like_platform_source: bool,
     /// 结论说明（空 = 正常；非空 = 选错目录的具体原因）
     pub reason: String,
+}
+
+/// 顶层目录的源码文件计数（相对项目根；`.` 表示根目录下的散装文件）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootProbeDir {
+    pub path: String,
+    pub files: usize,
 }
 
 /// 体检用的全量源码扩展名：不止 C++/Python，凡能被人读、能进 Prompt 的语言都算。
@@ -4096,6 +4109,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
             top_entries: 0,
             preview: Vec::new(),
             source_sample: Vec::new(),
+            top_dirs: Vec::new(),
             looks_like_install_dir: false,
             looks_like_platform_source: false,
             reason: "目录不存在或无法访问".into(),
@@ -4107,6 +4121,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
     let mut top_entries = 0usize;
     let mut preview: Vec<String> = Vec::new();
     let mut source_sample: Vec<String> = Vec::new();
+    let mut top_dir_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut scanned = 0usize;
     // 与全量扫描同口径：备份/依赖/构建产物不算「当前项目源码」。
     // 尤其 .wte-backup 是 prepare_project_src 清理前的旧代码；把它算进来会让
@@ -4138,13 +4153,20 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
         }
         if e.file_type().is_file() && is_probe_source_ext(e.path()) {
             source_files += 1;
+            let rel = e
+                .path()
+                .strip_prefix(&path)
+                .unwrap_or_else(|_| e.path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            // 顶层目录聚合：`src/a.cpp` → `src`；根目录散装文件 → `.`
+            let group = if rel.contains('/') {
+                rel.split('/').next().unwrap_or(".").to_string()
+            } else {
+                ".".to_string()
+            };
+            *top_dir_counts.entry(group).or_insert(0) += 1;
             if source_sample.len() < 12 {
-                let rel = e
-                    .path()
-                    .strip_prefix(&path)
-                    .unwrap_or_else(|_| e.path())
-                    .to_string_lossy()
-                    .replace('\\', "/");
                 source_sample.push(rel);
             }
             if source_files >= 20_000 {
@@ -4152,6 +4174,12 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
             }
         }
     }
+    let mut top_dirs: Vec<RootProbeDir> = top_dir_counts
+        .into_iter()
+        .map(|(path, files)| RootProbeDir { path, files })
+        .collect();
+    top_dirs.sort_by(|a, b| b.files.cmp(&a.files).then_with(|| a.path.cmp(&b.path)));
+    top_dirs.truncate(12);
     let looks_like_install_dir = install.is_some();
     let looks_like_platform_source = platform.is_some();
     let reason = if let Some(r) = install {
@@ -4169,6 +4197,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
         top_entries,
         preview,
         source_sample,
+        top_dirs,
         looks_like_install_dir,
         looks_like_platform_source,
         reason,
@@ -4900,6 +4929,14 @@ mod tests {
         );
         assert!(!r.source_sample.iter().any(|x| x.contains("wte-backup")));
         assert!(!r.source_sample.iter().any(|x| x.contains("node_modules")));
+        // 顶层目录聚合：src 与根目录各 1 个源码，备份/依赖不参与
+        let src = r.top_dirs.iter().find(|d| d.path == "src").map(|d| d.files);
+        assert_eq!(src, Some(1), "top_dirs 应统计 src=1，实际 {:?}", r.top_dirs);
+        assert_eq!(
+            r.top_dirs.iter().map(|d| d.files).sum::<usize>(),
+            2,
+            "top_dirs 合计应等于 source_files（2）"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

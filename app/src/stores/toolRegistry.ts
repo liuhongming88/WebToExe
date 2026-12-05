@@ -543,7 +543,7 @@ register(
   {
     name: "list_dir",
     description:
-      "列出项目内源码文件（扁平列表，不是目录树；相对路径 + 字节数），可按前缀过滤，默认最多 200 条。结果带 total/truncated；被截断时用 prefix 缩小范围或直接 read_file 关键文件。",
+      "列出项目内源码文件（扁平列表，不是目录树；相对路径 + 字节数），可按前缀过滤，默认最多 200 条。结果带 total/truncated；被截断时用 prefix 缩小范围或直接 read_file 关键文件。当前权限为「完全允许」时也接受绝对路径目录。",
     args: {
       prefix: { type: "string", description: "只返回该前缀下的文件，如 src/" },
       limit: { type: "number", description: "最多返回条数，默认 200" },

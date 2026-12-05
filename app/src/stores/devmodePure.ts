@@ -211,6 +211,34 @@ export function inferProjectLanguage(preview: string[] | null | undefined): stri
 }
 
 /**
+ * 把目录体检的聚合结果压成一段「项目骨架」，只读分析前直接交给模型。
+ *
+ * 真机 12-05：分析平台仓库时模型拿不到布局，只能反复换前缀 list_dir，
+ * 9 轮几乎全耗在目录探测上；而 `probe_project_root` 本来就能一次扫出
+ * 每个顶层目录有多少源码。把它直接写进提示词，模型就能一次定位大目录，
+ * 把轮次留给 read_file / grep 的真实证据。
+ *
+ * 注意：这是目录级统计，不是完整文件树，提示词里必须说清，避免模型以为
+ * 看全了而漏读 `src/` 下的关键文件。
+ */
+export function projectSkeletonBlock(
+  topDirs: Array<{ path: string; files: number }> | null | undefined,
+  sourceFiles: number,
+): string {
+  const dirs = (topDirs ?? []).filter((d) => d && typeof d.path === "string" && d.files > 0);
+  if (!dirs.length) return "";
+  const total = sourceFiles > 0 ? sourceFiles : dirs.reduce((n, d) => n + d.files, 0);
+  const shown = dirs
+    .slice(0, 12)
+    .map((d) => `${d.path === "." ? "根目录" : `${d.path}/`}（${d.files}）`);
+  const rest = dirs.length > 12 ? `；另有 ${dirs.length - 12} 个目录未列出` : "";
+  return [
+    `【项目骨架】源码 ${total} 个，按顶层目录聚合（降序）：${shown.join("、")}${rest}。`,
+    "这是目录级统计，不是完整文件树；先挑最大的 1–2 个目录用 list_dir prefix=目录/ 看一次，再 read_file / grep 关键文件，禁止逐个前缀试探。",
+  ].join("\n");
+}
+
+/**
  * 是否「原生桌面/系统程序」请求（Win32 GUI / 控制台 / 桌面小程序 / 系统工具）。
  * 与「网页转 exe」区分：不带通用 `\.exe`，只用明确的原生形态词，避免把
  * 「把 index.html 打包成 exe」这类网页封装任务误判成原生产物。

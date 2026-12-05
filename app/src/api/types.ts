@@ -613,6 +613,8 @@ export interface RootProbe {
   preview: string[];
   /** 递归源码文件名样本（最多 12 项，相对项目根的路径）；用于判项目主体语言 */
   sourceSample?: string[];
+  /** 按顶层目录聚合的源码文件数（最多 12 组，降序）；用于分析前给出项目骨架 */
+  topDirs?: Array<{ path: string; files: number }>;
   looksLikeInstallDir: boolean;
   /** 是否是平台自身源码目录（app/ 或仓库根）：不能作为构建项目根 */
   looksLikePlatformSource?: boolean;

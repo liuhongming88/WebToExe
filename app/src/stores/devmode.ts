@@ -77,7 +77,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest, projectSkeletonBlock } from "./devmodePure";
 // 流式缓冲（pending/raw/plan 去重/reason）已抽到 devStreamBuffer，这里只消费它的状态与刷新函数
 import {
   STREAM_FLUSH_MS,
@@ -1684,6 +1684,7 @@ export const useDevmodeStore = defineStore("devmode", {
       await this.bindStream();
       this.log("req", `${req}`);
       try {
+        let skeletonBlock = "";
         if (target?.kind !== "file") {
           const probe = await api.probeProjectRoot(analysisRoot).catch(() => null);
           if (probe && (probe.looksLikeInstallDir || probe.sourceFiles === 0)) {
@@ -1695,6 +1696,12 @@ export const useDevmodeStore = defineStore("devmode", {
               this.lastTaskOutcome = { ok: false, stopReason: "blocked", error: message, blockedReason: message };
             }
             return false;
+          }
+          // 体检已经扫过整个根：把顶层目录的源码计数直接交给模型，
+          // 免得它用 9 轮 list_dir 去猜布局（真机 12-05）。
+          if (probe) {
+            skeletonBlock = projectSkeletonBlock(probe.topDirs, probe.sourceFiles);
+            if (skeletonBlock) this.log("sys", `[ANALYZE] 项目骨架：${probe.topDirs?.slice(0, 5).map((d) => `${d.path}=${d.files}`).join(" · ")}`);
           }
         }
 
@@ -1709,6 +1716,7 @@ export const useDevmodeStore = defineStore("devmode", {
             "只读分析绝不输出代码、绝不创建项目；禁止编造文件、符号或问题；禁止写盘、构建、安装、桌面操作和切换项目。没有读取证据就明确报告受阻。",
             "list_dir 返回的是项目内源码文件的「扁平列表」（按前缀过滤，默认最多 200 条），不是目录树；禁止对同一前缀重复 list_dir。",
             "大仓库先 list_dir 一次看整体，再直接 read_file / grep 3-6 个关键文件（README、package.json、入口文件、核心模块）；证据够用立即总结，最迟第 8 轮必须给出结论。",
+            skeletonBlock,
             `【只读分析根】${analysisRoot}`,
             // 不注入项目记忆：记忆里残留的旧需求（如「贪吃蛇」）会被模型当成本轮任务
           ].filter(Boolean).join("\n\n"),

@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-05 11:59",
-  "rustTests": 1280,
+  "generatedAt": "2026-12-05 12:50",
+  "rustTests": 1281,
   "rustIgnored": 33,
-  "frontendTests": 2804,
+  "frontendTests": 2809,
   "specFiles": 254,
   "ipcCommands": 412,
   "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 230480,
-  "frontendLines": 114239,
-  "rustLines": 116241,
+  "codeLines": 230662,
+  "frontendLines": 114344,
+  "rustLines": 116318,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1013,
-  "commitsLast7d": 184,
-  "commitsToday": 5,
+  "gitCommits": 1016,
+  "commitsLast7d": 187,
+  "commitsToday": 8,
   "recentCommits": [
+    {
+      "hash": "ff2732d",
+      "date": "2026-12-05",
+      "subject": "fix(dev): 分析请求不再误判创建，list_dir 明示截断并收敛分析轮次"
+    },
+    {
+      "hash": "ad3cc9b",
+      "date": "2026-12-05",
+      "subject": "docs(v9.2): 记录 R5 真机不编译根因与 r6 安装包"
+    },
+    {
+      "hash": "9360493",
+      "date": "2026-12-05",
+      "subject": "fix(dev): 全新产物判别用递归源码样本判语言，结构化链也另开项目"
+    },
     {
       "hash": "b44a982",
       "date": "2026-12-05",
@@ -56,27 +71,12 @@
       "hash": "2dac53e",
       "date": "2026-12-04",
       "subject": "docs(v9.2): 记录 R4 深挖复现与 9.2.0 修复包（r5）构建结果"
-    },
-    {
-      "hash": "10e490b",
-      "date": "2026-12-04",
-      "subject": "fix(dev): 全新产物判别对语言解析偏置鲁棒，状态球按激活通道展示"
-    },
-    {
-      "hash": "4887c7a",
-      "date": "2026-12-04",
-      "subject": "docs(v9.2): 记录真机反馈修复轮与 9.2.0 修复包构建结果"
-    },
-    {
-      "hash": "c34430b",
-      "date": "2026-12-04",
-      "subject": "fix(dev): 纯 API 回退路径同样作废旧产物历史，并按真实意图判修改"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-22",
-      "n": 20
+      "n": 19
     },
     {
       "date": "11-23",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-05",
-      "n": 5
+      "n": 8
     }
   ],
   "tags": [

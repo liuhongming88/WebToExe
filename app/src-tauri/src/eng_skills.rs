@@ -146,4 +146,44 @@ mod tests {
         assert!(!is_pack_id("cpp_console"));
         assert!(!is_pack_id("../../etc/passwd"));
     }
+
+    /// 上游单一来源：`agents/fusion-core/skills/<id>/SKILL.md`。
+    ///
+    /// 打包用的是 `resources/eng/<id>/SKILL.md`（`include_str!` 编译期内置）。
+    /// 这两份过去靠手工复制，`cpp-coding-standards` 就漂移过（资源 5.1KB / 上游 15.6KB）。
+    /// 除刻意本地化的技能外，其余必须逐字节一致；不一致时构建期测试直接失败，
+    /// 逼开发者先跑 `app/scripts/sync-eng-skills.mjs`，避免安装包里悄悄带着旧纪律。
+    const LOCALIZED_SKILLS: &[&str] = &["cpp-coding-standards"];
+
+    fn upstream_dir() -> PathBuf {
+        // CARGO_MANIFEST_DIR = app/src-tauri；上游在仓库根的 agents/fusion-core/skills
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/fusion-core/skills")
+    }
+
+    #[test]
+    fn resources_match_upstream_instead_of_silent_drift() {
+        let upstream = upstream_dir();
+        if !upstream.is_dir() {
+            // 只发布 app/ 子目录时上游不存在：不把「无法比较」当成失败
+            eprintln!("跳过：未找到上游技能目录 {}", upstream.display());
+            return;
+        }
+        let mut checked = 0usize;
+        for (id, body) in skills() {
+            if LOCALIZED_SKILLS.contains(&id) {
+                continue;
+            }
+            let path = upstream.join(id).join("SKILL.md");
+            let Ok(src) = std::fs::read_to_string(&path) else {
+                panic!("上游技能缺失：{}（id={id}）", path.display());
+            };
+            assert_eq!(
+                body,
+                src,
+                "{id} 与上游不一致：请运行 app/scripts/sync-eng-skills.mjs 同步资源包"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 10, "应至少校验 10 个未本地化技能，实际 {checked}");
+    }
 }

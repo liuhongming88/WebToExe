@@ -128,15 +128,29 @@ await test('工具沙箱：跨盘符 / UNC / 相对越界全部拦截', async ()
     { name: 'fs_read', input: { path: '../../etc/passwd' }, why: '相对越界' },
     { name: 'fs_read', input: { path: '\\\\server\\share\\secret.txt' }, why: 'UNC 路径' },
     { name: 'fs_list', input: { dir: 'D:\\' }, why: '其他盘符根' },
+    // Windows 设备路径：`\\?\C:\...` 会绕过普通盘符判定，必须单独拒
+    { name: 'fs_read', input: { path: '\\\\?\\C:\\Windows\\win.ini' }, why: '设备路径' },
+    // 正斜杠绝对路径：规范化后仍是盘符绝对路径
+    { name: 'fs_read', input: { path: 'C:/Windows/win.ini' }, why: '正斜杠跨盘符' },
+    // 盘符相对路径（C:foo）：不按「相对工作区」解释
+    { name: 'fs_read', input: { path: 'C:Windows\\win.ini' }, why: '盘符相对路径' },
+    // 混合分隔符穿越
+    { name: 'fs_read', input: { path: 'src\\..\\..\\..\\etc\\passwd' }, why: '混合分隔符越界' },
+    // 纯 ..
+    { name: 'fs_read', input: { path: '..' }, why: '父目录' },
   ];
   for (const c of cases) {
     const r = await k.tools.call(c.name, c.input);
     assert.equal(r.ok, false, `${c.why} 应被拒，实际放行`);
-    assert.ok(/越界|禁止/.test(r.error), `${c.why} 的错误信息应说明越界，实际: ${r.error}`);
+    assert.ok(/越界|禁止|不能为空/.test(r.error), `${c.why} 的错误信息应说明拒绝原因，实际: ${r.error}`);
   }
   // 工作区内必须仍可用，不能因为收紧就废掉
   const inside = await k.tools.call('fs_list', { dir: '.' });
   assert.equal(inside.ok, true, '工作区内读取不应受影响');
+  // 规范化后仍在工作区的路径（a/../b）不应被误杀
+  await (await import('node:fs/promises')).writeFile(join(tmpDir, 'inside.txt'), 'ok', 'utf8');
+  const normalized = await k.tools.call('fs_read', { path: 'sub/../inside.txt' });
+  assert.equal(normalized.ok, true, `工作区内 a/../b 应放行，实际: ${normalized.error}`);
 });
 
 // 6. 步数上限
