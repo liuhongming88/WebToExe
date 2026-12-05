@@ -118,3 +118,102 @@ describe("batch_tool CLI", () => {
     expect(r.out).toMatch(/目录不存在/);
   });
 });
+
+describe("batch_tool 进阶：回滚 / 归档 / 去重 / 配置驱动", () => {
+  function mk(name: string) {
+    const d = path.join(workRoot, `adv-${name}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(d, { recursive: true });
+    return d;
+  }
+
+  it("delete --apply 后进回收站，undo 原样恢复", () => {
+    const d = mk("undo-del");
+    writeFileSync(path.join(d, "keep.txt"), "KEEP");
+    writeFileSync(path.join(d, "drop.log"), "DROP");
+    const del = run([d, "delete", "\\.log$", "--apply"]);
+    expect(del.code).toBe(0);
+    expect(readdirSync(d)).not.toContain("drop.log");
+    expect(readdirSync(d)).toContain("keep.txt");
+    const undo = run([d, "undo"]);
+    expect(undo.code).toBe(0);
+    expect(undo.out).toMatch(/已回滚/);
+    expect(readdirSync(d)).toContain("drop.log");
+    expect(require("node:fs").readFileSync(path.join(d, "drop.log"), "utf8")).toBe("DROP");
+  });
+
+  it("sed --apply 后 undo 恢复原文", () => {
+    const d = mk("undo-sed");
+    writeFileSync(path.join(d, "x.md"), "foo foo");
+    run([d, "替换", "foo", "BAR", "--apply"]);
+    expect(require("node:fs").readFileSync(path.join(d, "x.md"), "utf8")).toBe("BAR BAR");
+    run([d, "undo"]);
+    expect(require("node:fs").readFileSync(path.join(d, "x.md"), "utf8")).toBe("foo foo");
+  });
+
+  it("sort ext 按扩展名归档，undo 复位", () => {
+    const d = mk("sort");
+    writeFileSync(path.join(d, "one.txt"), "1");
+    writeFileSync(path.join(d, "two.md"), "2");
+    const r = run([d, "sort", "ext", "--apply"]);
+    expect(r.code).toBe(0);
+    expect(readdirSync(path.join(d, "txt"))).toContain("one.txt");
+    expect(readdirSync(path.join(d, "md"))).toContain("two.md");
+    run([d, "undo"]);
+    expect(readdirSync(d)).toContain("one.txt");
+  });
+
+  it("dedup 按内容去重，保留一份", () => {
+    const d = mk("dedup");
+    writeFileSync(path.join(d, "a.txt"), "SAME");
+    writeFileSync(path.join(d, "b.txt"), "SAME");
+    writeFileSync(path.join(d, "c.txt"), "DIFF");
+    const r = run([d, "dedup", "--apply"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/重复 1 个/);
+    const left = readdirSync(d).filter((f) => f.endsWith(".txt"));
+    expect(left.length).toBe(2);
+  });
+
+  it("默认跳过 node_modules 噪声目录，--all 才纳入", () => {
+    const d = mk("noise");
+    writeFileSync(path.join(d, "ok.txt"), "ok");
+    mkdirSync(path.join(d, "node_modules"), { recursive: true });
+    writeFileSync(path.join(d, "node_modules", "dep.js"), "dep");
+    const normal = run([d, "stats"]);
+    expect(normal.out).toMatch(/文件总数：1/);
+    const all = run([d, "stats", "--all"]);
+    expect(all.out).toMatch(/文件总数：2/);
+  });
+
+  it("manifest 导出带 SHA-256 的清单", () => {
+    const d = mk("manifest");
+    writeFileSync(path.join(d, "a.txt"), "hello");
+    const out = path.join(d, "list.json");
+    const r = run([d, "manifest", out]);
+    expect(r.code).toBe(0);
+    const data = JSON.parse(require("node:fs").readFileSync(out, "utf8"));
+    expect(data.count).toBe(1);
+    expect(data.files[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("配置驱动 rules.json 顺序执行多步", () => {
+    const d = mk("config");
+    writeFileSync(path.join(d, "a.txt"), "foo");
+    writeFileSync(path.join(d, "b.txt"), "foo");
+    const rules = path.join(d, "rules.json");
+    writeFileSync(rules, JSON.stringify({
+      root: ".",
+      dryRun: false,
+      steps: [
+        { op: "sed", args: ["foo", "BAR", "\\.txt$"] },
+        { op: "rename", args: ["v2", ""] },
+      ],
+    }));
+    const r = run(["--config", rules]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/配置驱动/);
+    expect(readdirSync(d)).toContain("v2_a.txt");
+    expect(readdirSync(d)).toContain("v2_b.txt");
+    expect(require("node:fs").readFileSync(path.join(d, "v2_a.txt"), "utf8")).toBe("BAR");
+  });
+});

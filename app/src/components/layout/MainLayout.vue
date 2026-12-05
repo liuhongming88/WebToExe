@@ -1630,7 +1630,7 @@ onBeforeUnmount(() => {
           <button
             class="rail-btn"
             :class="{ active: layout.showCode }"
-            :title="layout.showCode ? '关闭上方代码区，让下方对话框变大' : '显示上方代码预览'"
+            :title="layout.showCode ? '收起右侧代码预览，把宽度让给中间工作区' : '展开右侧代码预览'"
             @click="toggleView('code')"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">

@@ -121,6 +121,10 @@ const tabByBuildId = new Map<string, string>();
 let yieldTimer: number | null = null;
 /** M3-1 yield：各构建的已拉取行数 offset（buildId → offset；多 Tab 各自独立） */
 const yieldOffsets = new Map<string, number>();
+/** 后端已不活跃、但前端仍 busy 的连续探测次数（buildId → 次数）。
+ *  done 事件丢失时 busy 会永久卡住 → 编译按钮永久禁用。连续 3 次（约 1.8s）
+ *  探测 alive=false 才收敛，避开「刚 start、后端尚未注册」的启动窗口。 */
+const deadPollCounts = new Map<string, number>();
 
 /** 终态判定：ok=false 时只有 code 能区分「取消」与「失败」 */
 function settleStage(d: BuildDone): BuildStage {
@@ -470,7 +474,25 @@ export const useBuildStore = defineStore("build", {
               trimLogs(tab);
               yieldOffsets.set(id, slice.nextOffset);
             }
-            if (!slice.alive) yieldOffsets.delete(id);
+            if (!slice.alive) {
+              yieldOffsets.delete(id);
+              // done 事件丢失兜底：后端已无此活跃构建，前端却仍停在非终态 →
+              // 连续 3 次确认后收敛为 failed，解除「编译按钮永久禁用」。
+              if (tab.buildId === id && tab.stage !== "done" && tab.stage !== "failed" && tab.stage !== "canceled") {
+                const n = (deadPollCounts.get(id) ?? 0) + 1;
+                deadPollCounts.set(id, n);
+                if (n >= 3) {
+                  tab.stage = "failed";
+                  tab.startError = "构建已结束但完成事件丢失，状态已自动复位，请重新编译";
+                  tabByBuildId.delete(id);
+                  tab.buildId = null;
+                  deadPollCounts.delete(id);
+                  useLogStore().push("SYS", tab.startError, "warn");
+                }
+              }
+            } else {
+              deadPollCounts.delete(id); // 又活跃了：清零，避免误判
+            }
           } catch {
             // 构建可能已结束、后端 store 已清理：删该构建 offset
             yieldOffsets.delete(id);

@@ -123,14 +123,19 @@
      - toast(100000)、Kebab 气泡(99998/99999)、自愈气泡(99990) 仍为最高层，不受影响。
    !important 用于压过各组件的 scoped 样式（scoped 选择器带 [data-v-*]，特异性更高）。 */
 [aria-modal="true"] { z-index: 11001 !important; }
+/* 全部模态遮罩统一 11000。注意排除两类：
+   - .drag-overlay：拖拽提示 pointer-events:none，不是模态，别提升；
+   - *-mask-embedded / .mask-embedded：嵌入别的面板内部的「伪模态」，脱离父级反而错乱。 */
 .mask, .qt-mask, .env-mask, .ext-mask, .evolve-mask, .diff-mask, .cp-mask, .mx-mask,
 .cloner-overlay, .craft-mask, .update-mask, .pkg-mask, .skill-mask, .tw-mask, .mm-mask,
-.up-mask {
+.up-mask, .np-mask, .pl-mask, .sticks-mask, .ccp-mask, .cmd-mask, .fp-mask, .fp-menu-mask,
+.fg-mask, .builtin-game-mask, .disasm-mask {
   z-index: 11000 !important;
 }
 .modal, .qt-modal, .env-modal, .ext-modal, .evolve-modal, .diff-card, .cp-card,
 .mx-panel, .cloner-card, .craft-modal, .update-modal, .pkg-modal, .skill-card,
-.tw-detail, .mm-card, .up-card {
+.tw-detail, .mm-card, .up-card, .np-card, .pl-card, .pl-detail, .sticks-card, .ccp,
+.cmd-stage, .fp-box, .fg-card {
   z-index: 11001 !important;
 }
 /* 守卫类必须盖住普通模态：此规则写在模态规则之后，同特异性下后写者生效 */

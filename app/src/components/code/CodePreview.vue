@@ -352,7 +352,11 @@ function switchToPreview() {
 
 /** 保存当前标签文件：只写盘、不编译；带 CAS 防覆盖 */
 async function saveCurrentFile() {
-  if (!editor || savingFile.value) return;
+  if (!editor) {
+    toast.push("编辑器还在加载，请稍候再点保存", 2200);
+    return;
+  }
+  if (savingFile.value) return;
   const path = activeModelPath;
   if (!path) {
     // AI 预览态没有独立磁盘文件：直接拒绝会让「保存」按钮看起来完全失灵。
@@ -499,7 +503,13 @@ async function copyCode() {
 
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
 async function saveAndBuild() {
-  if (!editor || savingCode.value || build.busy) return;
+  // 早退必须给可见反馈：Monaco 懒加载未完成时按钮此前不禁用、这里又静默 return，
+  // 用户看到的就是「右上角编译按钮点了没反应」。
+  if (!editor) {
+    toast.push("编辑器还在加载，请稍候再点编译", 2200);
+    return;
+  }
+  if (savingCode.value || build.busy) return;
   // ⚠️ 刻意为之，勿删：大文件未加载全文时 getValue() 只返回截断内容（resolveEditorValue 前 N 行），
   // 直接保存会把截断代码写盘 → 必须拦下。加载全文（showFull=true）后 getValue() 返回完整内容，
   // 此拦截放行、模板保存按钮恢复可用——所以「加载全文后保存」是允许的，不是 bug。
@@ -1023,7 +1033,7 @@ onUnmounted(() => {
         :class="{ busy: savingFile }"
         :disabled="savingFile || build.busy || !tabsStore.active || (isLargeFile && !showFull)"
         :title="tabsStore.active
-          ? `保存当前文件：只写盘，不触发编译（${tabsStore.active}）`
+          ? `保存当前文件（${tabsStore.active}）：有磁盘文件则只写盘不编译；AI 预览态则写入项目主文件并立即编译`
           : '当前没有打开的文件标签'"
         @click="saveCurrentFile"
       >
