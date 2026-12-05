@@ -124,20 +124,26 @@ export function buildProjectRealityBlock(
   const files = (probe.preview ?? []).filter(Boolean).slice(0, 30);
   const hasCode = probe.sourceFiles > 0;
   const head = hasCode
-    ? `【磁盘现状 · 强制事实】当前项目根目录磁盘上真实存在 ${probe.sourceFiles} 个源码文件、${probe.topEntries} 个顶层条目。`
+    ? `【磁盘现状 · 强制事实】当前项目根目录递归扫描到 ${probe.sourceFiles} 个源码文件、${probe.topEntries} 个顶层条目（递归口径，已排除 node_modules / .wte-backup / target 等噪声目录）。`
     : `【磁盘现状 · 强制事实】当前项目根目录经体检为空（0 个源码文件${probe.reason ? `：${probe.reason}` : ""}）。`;
 
   const list = hasCode && files.length
-    ? `\n已存在的源码文件（节选，禁止当作空项目重写覆盖）：\n${files.map((f) => `- ${f}`).join("\n")}`
+    ? `\n顶层条目（节选，只是入口线索、不是完整源码清单；已有代码，禁止当作空项目重写覆盖）：\n${files.map((f) => `- ${f}`).join("\n")}`
     : "";
 
   const rule = hasCode
     ? options.modifying
       ? "\n铁律：这是修改任务——以上文件是用户已有代码，必须保留；先 read_file 读取真实内容，再用 apply_patch 做最小改动，禁止 write_file 整份覆盖。"
-      : "\n铁律：磁盘已有代码。若用户要「在现有代码上加东西 / 改一下 / 换个颜色」，先 read_file 读取真实内容再增量修改，禁止推倒重写；只有用户明确要一个全新项目时才可从零新建。"
+      : "\n铁律：磁盘已有代码。若用户要「在现有代码上加东西 / 改一下 / 换个颜色」，先 read_file 读取真实内容再增量修改，禁止推倒重写；只有用户明确要一个全新项目时才可从零新建。\n补充：若用户明确要的是新产物（新的工具 / 游戏 / 软件），即使磁盘旧文件技术栈不同，也直接按需求新建源码，不必反复核对旧项目、更不要因此停下。"
     : "\n铁律：确为空项目，可从零新建完整源码。";
 
-  return head + list + rule;
+  // 真机教训（12-05）：声明 8 个源码文件，但 list_dir 只见 2 个顶层条目 → 模型连吐三段
+  // 思考反复「我先确认项目里是否已有 C++ 文件」，卡在扫描阶段不动手。口径 + 次数上限双管。
+  const discipline = hasCode
+    ? "\n口径消歧（必读）：上面数量是递归统计，list_dir 只看顶层，两者对不上是正常现象，不是文件丢失也不是信息矛盾。禁止因此反复 list_dir / read_file 核实；最多一次 list_dir + 一次 read_file 后立刻给出方案并开始写码。"
+    : "";
+
+  return head + list + rule + discipline;
 }
 
 /**

@@ -66,4 +66,21 @@ describe("磁盘现状强制注入 · 根治「有代码却当空项目重写覆
     expect(block).toContain("src/f29.cpp");
     expect(block).not.toContain("src/f30.cpp");
   });
+
+  it("递归数量与 list_dir 顶层对不上时明示口径，禁止反复确认卡住生成（真机 12-05）", () => {
+    const block = buildProjectRealityBlock(withCode, { modifying: false });
+    expect(block).toContain("递归口径");
+    expect(block).toContain("顶层条目（节选");
+    expect(block).toContain("口径消歧（必读）");
+    expect(block).toContain("不是文件丢失也不是信息矛盾");
+    expect(block).toContain("禁止因此反复 list_dir / read_file 核实");
+    expect(block).toContain("最多一次 list_dir + 一次 read_file");
+  });
+
+  it("新建产物时旧项目技术栈不同也不许停下核对", () => {
+    const block = buildProjectRealityBlock(withCode, { modifying: false });
+    expect(block).toContain("若用户明确要的是新产物");
+    expect(block).toContain("即使磁盘旧文件技术栈不同");
+    expect(block).toContain("直接按需求新建源码");
+  });
 });

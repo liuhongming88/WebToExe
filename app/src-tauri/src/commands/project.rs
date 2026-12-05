@@ -4102,10 +4102,19 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
     let mut top_entries = 0usize;
     let mut preview: Vec<String> = Vec::new();
     let mut scanned = 0usize;
+    // 与全量扫描同口径：备份/依赖/构建产物不算「当前项目源码」。
+    // 尤其 .wte-backup 是 prepare_project_src 清理前的旧代码；把它算进来会让
+    // 注入的「磁盘现状」与模型 list_dir 看到的对不上，模型陷入反复确认不写码。
     for e in walkdir::WalkDir::new(&path)
         .follow_links(false)
         .max_depth(6)
         .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            !(e.file_type().is_dir() && is_noise_dir(&e.file_name().to_string_lossy()))
+        })
         .filter_map(|e| e.ok())
     {
         scanned += 1;
@@ -4845,6 +4854,30 @@ mod tests {
         read_project_files, scan_all_source_files, scan_project_file_list, truncate_code,
         MAX_CONTEXT_BYTES,
     };
+
+    #[tokio::test]
+    async fn probe_project_root_ignores_backup_and_dependency_dirs() {
+        let base = std::env::temp_dir().join(format!("wte_probe_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join(".wte-backup")).unwrap();
+        std::fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
+        std::fs::write(base.join("src/app.cpp"), "int main(){}").unwrap();
+        std::fs::write(base.join("meta.json"), "{}").unwrap();
+        // 备份/依赖里的源码不该算「当前项目源码」：否则注入数量与 list_dir 对不上，
+        // 模型会反复确认而不写码（真机 12-05 卡在中间）。
+        std::fs::write(base.join(".wte-backup/old.cpp"), "int old(){}").unwrap();
+        std::fs::write(base.join("node_modules/pkg/lib.js"), "module.exports={}").unwrap();
+
+        let r = super::probe_project_root(base.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert_eq!(r.source_files, 2, "只算 src/app.cpp 与 meta.json");
+        assert_eq!(r.top_entries, 2, "只算 src 与 meta.json 两个顶层条目");
+        assert!(!r.preview.iter().any(|x| x.contains("wte-backup")));
+        assert!(!r.preview.iter().any(|x| x.contains("node_modules")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     // ---- 全量统计：scan_all_source_files 不得被 32 文件上下文预算截断 ----
 
