@@ -14,6 +14,7 @@ mod exe_analysis;
 mod experts;
 mod ext_env;
 /// 工程流程技能包：11 个工程纪律技能（TDD/调试/评审/安全/架构/验收/C++）+ 路由器，释放到 skills/eng/
+mod dev_expert_skills;
 mod eng_skills;
 mod evolve;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
@@ -1003,6 +1004,14 @@ pub fn run() {
             match eng_skills::ensure_eng_skills() {
                 Ok(dir) => println!("[WebToExeLhm] 工程流程技能包目录：{}", dir.display()),
                 Err(e) => eprintln!("[WebToExeLhm] 工程流程技能包释放失败：{e}"),
+            }
+
+            // 开发专家技能包：dev-expert-pro（SKILL.md + references/）落到
+            // skills/dev-expert-pro/，供 @PM/@Architect/@Coder/@QA/@Healer 角色链读取。
+            // 全新机器此前只能手动装 zip，这里编译期内嵌、首启自动释放。
+            match dev_expert_skills::ensure_dev_expert() {
+                Ok(dir) => println!("[WebToExeLhm] 开发专家技能包目录：{}", dir.display()),
+                Err(e) => eprintln!("[WebToExeLhm] 开发专家技能包释放失败：{e}"),
             }
 
             // 内置游戏产物：安装后自动建 %APPDATA%/WebToExeLhm/games/，不写代码目录

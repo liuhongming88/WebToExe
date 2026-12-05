@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-05 12:51",
-  "rustTests": 1281,
+  "generatedAt": "2026-12-05 13:33",
+  "rustTests": 1286,
   "rustIgnored": 33,
   "frontendTests": 2809,
   "specFiles": 254,
@@ -8,20 +8,25 @@
   "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 230662,
+  "codeLines": 231057,
   "frontendLines": 114344,
-  "rustLines": 116318,
-  "builtinSkills": 37,
+  "rustLines": 116713,
+  "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1017,
-  "commitsLast7d": 188,
-  "commitsToday": 9,
+  "gitCommits": 1018,
+  "commitsLast7d": 189,
+  "commitsToday": 10,
   "recentCommits": [
+    {
+      "hash": "8c10f93",
+      "date": "2026-12-05",
+      "subject": "docs(v9.2): 记录 R7 分析链路修复与 r8 安装包"
+    },
     {
       "hash": "4be0bb8",
       "date": "2026-12-05",
@@ -66,17 +71,12 @@
       "hash": "01d6ccc",
       "date": "2026-12-05",
       "subject": "fix(kid): 调色弹窗置顶 / 闲聊走免费池 / 下线千问 / 助手入口归并"
-    },
-    {
-      "hash": "7cf3a30",
-      "date": "2026-12-04",
-      "subject": "feat(design): UI 需求自动触发设计规范与 HIG 落盘门禁"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-22",
-      "n": 19
+      "n": 16
     },
     {
       "date": "11-23",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-05",
-      "n": 9
+      "n": 10
     }
   ],
   "tags": [
@@ -173,12 +173,12 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 154,
+  "rustFiles": 155,
   "stores": 104,
   "components": 96,
   "apiModules": 23,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（154 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（155 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（254 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",

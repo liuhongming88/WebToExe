@@ -141,7 +141,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 37] = [
+const BUILTIN_SKILLS: [&str; 39] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -197,6 +197,10 @@ const BUILTIN_SKILLS: [&str; 37] = [
     "seedance_director",
     // V9.4 UI 设计智能（ui-ux-pro-max-skill 蒸馏改写版：行业→设计系统映射 + UX 清单）
     "ui_design_intelligence",
+    // V9.5 设计令牌：先定配色/字体/间距/圆角/阴影再写码（design_token）
+    "design_token",
+    // V9.5 前端艺术指导：构图优先、图像主导、反模板与 AI 味（frontend_skill）
+    "frontend_skill",
     // V9.4 PDF 公式保留翻译（pdf2zh 蒸馏工具技能：AGPL 只子进程调用，接本机网关）
     "pdf_math_translate",
 ];
@@ -2549,6 +2553,151 @@ metadata:
 - 保持代码简洁，一次性输出完整可运行代码块；清单不过不交付。
 "#;
 
+const DESIGN_TOKEN_MD: &str = r##"---
+name: design_token
+description: 设计令牌（Design Tokens）技能：把配色/字体/间距/圆角/阴影收敛成一套可复用令牌再写界面或文档，输出 W3C DTCG 风格 JSON + CSS 变量。用户说「定个设计规范」「统一配色/字号/间距」「输出 design token」「做套主题」时用；不要跳过它直接写裸值。
+metadata:
+  version: "1.0.0"
+---
+
+# 技能：设计令牌（design_token）
+
+## 一、何时用
+- 新界面开工前，或旧界面「颜色/字号/间距」互相打架需要统一时。
+- 用户点名「设计规范 / 设计系统 / 主题 / token / 配色方案」。
+- 需要把参考图（analyze_ui_style）或品牌色落成可复用变量时。
+
+## 二、三层令牌（只输出这三层，禁止组件里写魔法值）
+1. 基础层（primitive）：原始色阶/字号/间距，如 blue.500、fs.14、sp.4。
+2. 语义层（semantic）：color.bg、color.text、color.primary、font.body、space.section。
+3. 组件层（component）：button.bg、card.radius、input.border；只引用语义层，不新增裸值。
+
+## 三、输出格式
+先给 JSON（W3C DTCG 风格），再给可直接粘贴的 CSS 变量：
+```json
+{
+  "color": { "primary": { "value": "#2563EB" }, "bg": { "value": "#FFFFFF" } },
+  "typography": { "fontFamily": { "body": { "value": "system-ui, sans-serif" } } },
+  "spacing": { "4": { "value": "4px" } }
+}
+```
+```css
+:root {
+  --color-primary: #2563EB;
+  --color-bg: #FFFFFF;
+  --font-family-body: system-ui, sans-serif;
+  --spacing-4: 4px;
+}
+```
+命名 = token 路径扁平化（typography.fontSize.h1 → --typography-fontSize-h1）。
+
+## 四、场景 → 默认主题（未命中用 general）
+| 场景 | 气质 | 主色 | 底色 | 字体 |
+|---|---|---|---|---|
+| 政务/公文 | 庄重、克制 | 深红/藏蓝 | 白/米白 | 思源宋体/黑体 |
+| 学术/论文 | 严谨、可读 | 墨黑+单一强调 | 白 | 宋体正文/黑体标题 |
+| 商务/报告 | 专业、可信 | 深蓝 | 白/浅灰 | 无衬线 |
+| 归档/票据 | 清晰、耐久 | 灰蓝 | 白 | 等宽数字+无衬线 |
+| 营销/活动 | 有记忆点 | 品牌色 | 浅色/深色 | 大标题无衬线 |
+| 通用/后台 | 中性、高效 | 蓝 | 白/浅灰 | 系统无衬线 |
+| 移动端 | 轻快 | 品牌色 | 白/深色 | 系统字体 |
+
+## 五、硬规则
+- 正文对比度 ≥ 4.5:1，大字 ≥ 3:1；禁止低对比「高级灰」。
+- 字号刻度：12/14/16/20/24/32/40；正文 16px，行高 1.5–1.7。
+- 间距 4px 基准：4/8/12/16/24/32/48/64。
+- 圆角刻度：4/8/12/16/999；同屏不超过 2 种。
+- 阴影最多 2 层；z-index 走 10/20/30/50，禁 9999。
+- 字体最多 2 套；主色 1 个 + 中性色阶；状态色（成功/警告/危险）固定语义。
+- 图标用 SVG，不用 emoji。
+
+## 六、与平台衔接
+- 参考图取色/字体/圆角：先 analyze_ui_style，再把结果写成令牌。
+- 行业→设计系统映射：ui_design_intelligence。
+- 反 AI 味与页面艺术指导：designIntelligence（平台常驻，不重复）。
+- 文档类（公文/论文）排版：配合 word_maker / ppt_maker 使用。
+"##;
+
+const FRONTEND_SKILL_MD: &str = r##"---
+name: frontend_skill
+description: 前端艺术指导技能：当任务要做出「有设计感、非模板」的落地页/官网/应用/原型/游戏 UI 时使用。强制构图优先、图像主导、文案克制、动效有叙事，拒绝通用卡片堆叠、弱品牌、UI 杂乱和 AI 味。
+metadata:
+  version: "1.0.0"
+---
+
+# 技能：前端艺术指导（frontend_skill）
+
+## 一、开工先写三句话
+1. 视觉论点：一句描述情绪、材质、能量。
+2. 内容计划：hero / 支撑 / 细节 / 最终 CTA。
+3. 交互论点：2–3 个改变页面气质的动效。
+每个 section 只承担一个职责、一个主视觉、一个主行动。
+
+## 二、构图优先（不是组件优先）
+- 先定构图，再挑组件；优先全幅 hero 或整屏视觉锚点。
+- 品牌/产品名是页面上最响的文字；文案短到几秒能扫完。
+- 用留白、对齐、比例、裁切、对比建立层级，而不是加边框和卡片。
+- 系统克制：最多 2 套字体、默认 1 个强调色。
+- 默认无卡片：用 section、分栏、分隔线、列表、媒体块。
+- 首屏当海报做，不当文档做。
+
+## 三、落地页默认顺序
+1. Hero：品牌/产品 + 承诺 + CTA + 一个主视觉。
+2. 支撑：一个具体功能/优惠/证据。
+3. 细节：氛围、流程、产品深度或故事。
+4. 最终 CTA：转化/开始/访问/联系。
+
+Hero 规则：
+- 只做一个构图；全幅图或主视觉平面。
+- 品牌落地页的 hero 必须边到边，不加页面留白/容器/共享 max-width；只约束内部文字栏。
+- 顺序：品牌 → 标题 → 正文 → CTA。
+- 默认不要 hero 卡片、数据条、logo 云、药丸堆、浮动仪表盘。
+- 桌面标题 2–3 行；手机一眼读完；文字栏窄，落在画面平静区。
+- 图上文字对比度足够，点击目标清晰。
+- 首屏若有 sticky header，header 计入首屏预算：calc(100svh - header-height) 或让 header 覆盖。
+- 检验：拿掉图首屏还成立 → 图太弱；隐藏导航后品牌消失 → 层级太弱。
+
+## 四、应用界面（Linear 式克制）
+- 平静的表面层级、强排版与间距、少颜色、密而可读、极简 chrome。
+- 卡片只在「卡片本身就是交互」时用。
+- 围绕：主工作区 / 导航 / 次级上下文 / 一个动作强调色。
+- 避免：仪表盘卡片拼贴、每个区域都加粗边框、产品 UI 背后的装饰渐变、多个强调色、无扫描价值的装饰图标。
+- 面板能退化成普通布局就不加卡片。
+
+## 五、图像
+- 图像必须承担叙事：品牌/门店/编辑/生活方式至少一张真实感强图。
+- 优先实景照片，不用抽象渐变/假 3D。
+- 选/裁出稳定色调区放文字。
+- 不用带招牌、logo、排版杂讯的图；不生成自带 UI 边框/分屏/卡片的图。
+- 多个瞬间用多张图，不做拼贴。
+- 首屏需要真实视觉锚点，装饰纹理不算。
+
+## 六、文案
+- 用产品语言，不写设计评论；标题承载意义；支撑句一般一句。
+- 删掉 section 间重复；30% 删完更好就继续删。
+- 产品 UI 用工具型文案：先说工作区（KPI/图表/筛选/表格/状态），不硬塞 hero。
+- 标题说清「这里是什么 / 能做什么」；避免口号、隐喻、战役语言。
+- 检验：只扫标题/标签/数字，能立刻理解页面吗？
+
+## 七、动效
+- 2–3 个有意图的动效：hero 入场、滚动/粘顶/景深、hover/揭示/布局过渡。
+- 快、克制、全页一致；纯装饰就删；尊重 prefers-reduced-motion。
+
+## 八、硬规则
+- 默认无卡片、无 hero 卡片；要全幅时不用居中栏。
+- 一个 section 一个主想法；标题不压过品牌；不写填充文案。
+- 字体 ≤ 2 套；强调色 ≤ 1 个（已有强系统除外）。
+
+## 九、拒绝这些失败
+- 通用 SaaS 卡片网格当第一印象；美图但品牌弱；强标题无行动；文字压在杂乱图上；section 重复同一情绪；无叙事轮播；应用 UI 用卡片堆叠代替布局。
+
+## 十、验收
+- 首屏品牌/产品是否一眼可辨？是否有一个强视觉锚点？
+- 只扫标题能否理解？每个 section 是否只有一个职责？
+- 卡片是否真的必要？动效是否改善层级/氛围？
+- 去掉装饰阴影后是否仍然高级？
+"##;
+
 const PDF_MATH_TRANSLATE_MD: &str = r#"---
 name: pdf_math_translate
 description: PDF 公式保留翻译（pdf2zh 蒸馏工具技能）：科研论文/技术 PDF 翻成双语对照+纯译文两版，公式/表格/排版原位保留。用户说「翻译PDF」「翻译论文」「pdf2zh」「双语PDF」「翻译这篇英文论文」时用。
@@ -2726,6 +2875,22 @@ pub fn ensure_default_skills() {
         .unwrap_or(true);
     if ui_stale {
         let _ = std::fs::write(&ui_path, ui_body);
+    }
+
+    // V9.5 设计令牌 / 前端艺术指导同样单独版本化：只比对本文件正文，改动时静默覆盖，
+    // 不牵动 BUILTIN_SKILL_VERSION 全量重写（避免给存量用户刷出一堆 .user-bak）。
+    for (file, body) in [
+        ("design_token.md", DESIGN_TOKEN_MD),
+        ("frontend_skill.md", FRONTEND_SKILL_MD),
+    ] {
+        let path = dir.join(file);
+        let body = format!("{}{}", builtin_marker(), body);
+        let stale = std::fs::read_to_string(&path)
+            .map(|existing| existing != body)
+            .unwrap_or(true);
+        if stale {
+            let _ = std::fs::write(&path, body);
+        }
     }
 
     // PDF 公式保留翻译同样单独版本化：只比对本文件正文，改动时静默覆盖。
@@ -4503,6 +4668,21 @@ mod tests {
         assert!(UI_DESIGN_INTELLIGENCE_MD.contains("prefers-reduced-motion"));
         assert!(UI_DESIGN_INTELLIGENCE_MD.contains("MIT"));
         assert!(UI_DESIGN_INTELLIGENCE_MD.chars().count() <= 10_000);
+        // V9.5 设计令牌：注册进内置清单，三层令牌/CSS 变量/对比度与刻度齐全
+        assert!(BUILTIN_SKILLS.contains(&"design_token"));
+        assert!(DESIGN_TOKEN_MD.starts_with("---\nname: design_token\n"));
+        assert!(DESIGN_TOKEN_MD.contains("## 二、三层令牌"));
+        assert!(DESIGN_TOKEN_MD.contains("--color-primary"));
+        assert!(DESIGN_TOKEN_MD.contains("4.5:1"));
+        assert!(DESIGN_TOKEN_MD.contains("## 四、场景"));
+        assert!(DESIGN_TOKEN_MD.chars().count() <= 10_000);
+        // V9.5 前端艺术指导：注册进内置清单，构图/图像/文案/动效与验收齐全
+        assert!(BUILTIN_SKILLS.contains(&"frontend_skill"));
+        assert!(FRONTEND_SKILL_MD.starts_with("---\nname: frontend_skill\n"));
+        assert!(FRONTEND_SKILL_MD.contains("## 二、构图优先"));
+        assert!(FRONTEND_SKILL_MD.contains("## 五、图像"));
+        assert!(FRONTEND_SKILL_MD.contains("## 十、验收"));
+        assert!(FRONTEND_SKILL_MD.chars().count() <= 10_000);
         // V9.4 PDF 公式保留翻译：注册进内置清单，AGPL 边界/网关接法/双语产出齐全，不超注入上限
         assert!(BUILTIN_SKILLS.contains(&"pdf_math_translate"));
         assert!(PDF_MATH_TRANSLATE_MD.starts_with("---\nname: pdf_math_translate\n"));
@@ -4566,6 +4746,14 @@ mod tests {
         // UI 设计智能：独立版本化写入，正文与常量逐字一致
         let ui = std::fs::read_to_string(dir.join("ui_design_intelligence.md")).unwrap();
         assert_eq!(ui, format!("{}{}", builtin_marker(), UI_DESIGN_INTELLIGENCE_MD));
+        // V9.5 设计令牌 / 前端艺术指导：独立版本化写入，正文与常量逐字一致
+        for (file, body) in [
+            ("design_token.md", DESIGN_TOKEN_MD),
+            ("frontend_skill.md", FRONTEND_SKILL_MD),
+        ] {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            assert_eq!(text, format!("{}{}", builtin_marker(), body));
+        }
         // PDF 公式保留翻译：独立版本化写入，正文与常量逐字一致
         let pdf = std::fs::read_to_string(dir.join("pdf_math_translate.md")).unwrap();
         assert_eq!(pdf, format!("{}{}", builtin_marker(), PDF_MATH_TRANSLATE_MD));

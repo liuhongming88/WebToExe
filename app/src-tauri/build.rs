@@ -18,6 +18,24 @@ fn main() {
         println!("cargo:rerun-if-changed=resources/toolchain-manifest.json");
     }
 
+    // 开发专家技能包（dev-expert-pro，115 个文本文件）在编译期打成 zip 内嵌，
+    // 首启由 dev_expert_skills::ensure_in 解压到 skills/dev-expert-pro/。
+    // 单一来源：resources/dev-expert-pro/（与 agents/fusion-core 上游保持同步）。
+    // 目录缺失时也要产出空 zip，避免 include_bytes! 编译失败。
+    let dev_src = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("resources")
+        .join("dev-expert-pro");
+    let dev_zip = out_dir.join("dev-expert-pro.zip");
+    if dev_src.is_dir() {
+        let mut files = Vec::new();
+        collect_files(&dev_src, &mut files);
+        files.sort();
+        for f in &files {
+            println!("cargo:rerun-if-changed={}", f.display());
+        }
+    }
+    zip_dir(&dev_src, &dev_zip);
+
     // 网页站点适配器同样在编译期内嵌，改动后需要重新编译
     println!("cargo:rerun-if-changed=resources/adapters.json");
 
@@ -41,4 +59,42 @@ fn main() {
     // resource.lib 由 tauri-build 在 OUT_DIR 生成；lib.rs 里用 cfg(test) 的 #[link] 强制
     // 链进单元测试 harness（rustc-link-arg-tests 对 --lib 单测不生效，实测会被忽略）。
     println!("cargo:rustc-link-search=native={}", env::var("OUT_DIR").unwrap());
+}
+
+/// 递归收集目录下全部文件（不跟随符号链接，避免打包越界）。
+fn collect_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if path.is_dir() {
+            collect_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// 把目录打成 zip（相对路径用 `/` 分隔，条目顺序固定，便于复现）。
+fn zip_dir(src: &std::path::Path, dst: &PathBuf) {
+    use std::io::Write;
+    let file = fs::File::create(dst).expect("failed to create dev-expert-pro.zip");
+    let mut zip = zip::ZipWriter::new(file);
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut files = Vec::new();
+    if src.is_dir() {
+        collect_files(src, &mut files);
+    }
+    files.sort();
+    for path in files {
+        let rel = path
+            .strip_prefix(src)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        zip.start_file(rel, opts).expect("failed to add zip entry");
+        let bytes = fs::read(&path).expect("failed to read skill file");
+        zip.write_all(&bytes).expect("failed to write zip entry");
+    }
+    zip.finish().expect("failed to finish dev-expert-pro.zip");
 }

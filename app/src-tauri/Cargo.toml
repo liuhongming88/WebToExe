@@ -28,6 +28,8 @@ tauri = { version = "2", features = ["test"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# 开发专家技能包（dev-expert-pro）在编译期打 zip 内嵌：build.rs 用，运行时解压。
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon", "image-png", "image-ico", "protocol-asset"] }
