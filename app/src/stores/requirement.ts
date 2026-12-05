@@ -2528,8 +2528,10 @@ export const useRequirementStore = defineStore("requirement", {
       // 儿童/专业模式（网页 + 免费池）专属。副脑也要硬超时，防止慢网关拖住。
       const brainOnly = opts?.brainOnly === true;
       const BRAIN_ONLY_TIMEOUT_MS = 8000;
-      // 免费池拥堵时（>3s 仍未返回）主动弹提示：用户必须知道系统在重试/切换，
-      // 而不是「卡住了」或静默走本地规则。
+      // 免费池拥堵提示：只在真正开始调用免费池后才挂 3s 定时器。
+      // 不能像以前那样在 resolveIntent 开头无条件启动——开发者模式 brainOnly
+      // 根本不走免费池，但副脑有 8s 硬超时，3s 提示会先弹出来，用户看到
+      // 「当前免费模型拥挤」却明明选了 API 直连（实测误报，见 2026-12-05 截图）。
       let congestedNotice: ReturnType<typeof setTimeout> | null = null;
       let freePoolTried = false;
       const notify = (msg: string, ms: number) => {
@@ -2540,7 +2542,6 @@ export const useRequirementStore = defineStore("requirement", {
         }
       };
       try {
-        congestedNotice = setTimeout(() => notify(POOL_CONGESTED_TEXT, 8000), 3000);
         // P0-3：先归一化 + 否定/对比归约 + 指代消解，再交给规则/副脑。
         // 「不是网页，要能双击运行的 exe」「刚才那个改成深色」都在这里变成可判断的文本。
         const normalized = normalizeIntentText(text);
@@ -2592,6 +2593,8 @@ export const useRequirementStore = defineStore("requirement", {
           // 开发者模式直走 API，不降级到免费池（儿童/专业模式才走这条）。
           if (!brainOnly && (!brain || brain.source !== "brain" || !brain.language)) {
             freePoolTried = true;
+            // 免费池真的开始跑了：超过 3s 未返回才提示拥挤（绝不误报 API 直连）
+            congestedNotice = setTimeout(() => notify(POOL_CONGESTED_TEXT, 8000), 3000);
             try {
               const fr = await api.freePoolIntent(effective, context || undefined);
               if (fr && typeof fr === "object" && "ok" in fr) freePool = fr;

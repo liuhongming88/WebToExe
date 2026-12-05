@@ -14,6 +14,7 @@ import {
   domainFromText,
   useRequirementStore,
   POOL_DEGRADED_TEXT,
+  POOL_CONGESTED_TEXT,
   parseWebAiIntent,
   type IntentCtx,
 } from "../src/stores/requirement";
@@ -463,6 +464,77 @@ describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () =
       pool.mockRestore();
       attach.mockRestore();
       ask.mockRestore();
+    }
+  });
+
+  it("resolveIntent：开发者模式 API 直连即使副脑超过 3s，也不误报免费池拥挤", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    vi.useFakeTimers();
+    let releaseRoute: ((v: unknown) => void) | null = null;
+    const slowRoute = new Promise((resolve) => {
+      releaseRoute = resolve;
+    });
+    const route = vi.spyOn(api, "routeIntent").mockReturnValue(slowRoute as never);
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("html", "web", "free-pool"));
+    const toast = useToastStore();
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      const pending = req.resolveIntent("帮我写个代码", { brainOnly: true });
+      // 跨过旧的误报点（旧实现在 resolveIntent 开头无条件挂 3s 定时器）
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(toast.items.some((t) => t.text === POOL_CONGESTED_TEXT)).toBe(false);
+      expect(pool).not.toHaveBeenCalled();
+      releaseRoute?.(brain("cpp", "console"));
+      await pending;
+      expect(toast.items.some((t) => t.text === POOL_CONGESTED_TEXT)).toBe(false);
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolveIntent：免费池真的慢（>3s）仍提示拥挤，不误杀真提示", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    vi.useFakeTimers();
+    let releasePool: ((v: unknown) => void) | null = null;
+    const slowPool = new Promise((resolve) => {
+      releasePool = resolve;
+    });
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("", "", "local"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockReturnValue(slowPool as never);
+    const attach = vi.spyOn(useWebchatStore(), "attach").mockResolvedValue(null);
+    const toast = useToastStore();
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      const pending = req.resolveIntent("帮我写个代码");
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(toast.items.some((t) => t.text === POOL_CONGESTED_TEXT)).toBe(true);
+      releasePool?.(freePool("html", "web", "free-pool"));
+      await pending;
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+      attach.mockRestore();
+      vi.useRealTimers();
     }
   });
 
