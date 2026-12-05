@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-05 05:51",
+  "generatedAt": "2026-12-05 10:45",
   "rustTests": 1279,
   "rustIgnored": 33,
-  "frontendTests": 2799,
+  "frontendTests": 2801,
   "specFiles": 254,
   "ipcCommands": 412,
   "toolCount": 53,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 230383,
-  "frontendLines": 114199,
+  "codeLines": 230386,
+  "frontendLines": 114202,
   "rustLines": 116184,
   "builtinSkills": 37,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1009,
-  "commitsLast7d": 180,
-  "commitsToday": 1,
+  "gitCommits": 1011,
+  "commitsLast7d": 182,
+  "commitsToday": 3,
   "recentCommits": [
+    {
+      "hash": "b785ad2",
+      "date": "2026-12-05",
+      "subject": "fix(intent): API 开发者模式直连不再误报「免费模型拥挤」"
+    },
+    {
+      "hash": "2e482ef",
+      "date": "2026-12-05",
+      "subject": "fix(build): 修 bundle-type 签名错位（上一版安装包会闪退）+ 打包清理防拦"
+    },
     {
       "hash": "01d6ccc",
       "date": "2026-12-05",
@@ -61,22 +71,12 @@
       "hash": "238bc81",
       "date": "2026-12-04",
       "subject": "fix(dev): 开发者模式直连用户 API，并加固网页窗口硬隐藏"
-    },
-    {
-      "hash": "ecb359d",
-      "date": "2026-12-04",
-      "subject": "fix(ui): 移除右下角重复的赛博精灵悬浮球，恢复对话框内 3D 助手头像"
-    },
-    {
-      "hash": "04f360f",
-      "date": "2026-12-04",
-      "subject": "chore(v9.2): 刷新 QA 统计并记录 9.2.0 安装包构建结果"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-22",
-      "n": 32
+      "n": 20
     },
     {
       "date": "11-23",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-05",
-      "n": 1
+      "n": 3
     }
   ],
   "tags": [
