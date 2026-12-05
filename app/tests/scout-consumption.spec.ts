@@ -9,9 +9,11 @@ const agent = readFileSync(new URL("../src/stores/agent.ts", import.meta.url), "
 
 describe("需求弹窗只在开发者模式生效（专业/儿童直接放行）", () => {
   it("clarifyGate 对专业/儿童模式直接放行原文，不弹澄清卡", () => {
-    // clarifyGate 开头必须有「非开发者模式直接 return text」的闸门
+    // clarifyGate 开头必须有「非开发者模式直接 return text」的闸门。
+    // V9.2 起开头多了元命令拦截（find-skill/grill-me），守卫位置后移；且主动
+    // 「拷问我」是显式例外（forceGrill），所以条件带 && !forceGrill。
     expect(agent).toMatch(
-      /async clarifyGate\([\s\S]{0,400}?if \(!useDevmodeStore\(\)\.enabled\) \{[\s\S]{0,200}?return text;/,
+      /async clarifyGate\([\s\S]{0,1200}?if \(!useDevmodeStore\(\)\.enabled(?: && !forceGrill)?\) \{[\s\S]{0,200}?return text;/,
     );
   });
 

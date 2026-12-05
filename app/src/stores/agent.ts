@@ -136,6 +136,7 @@ import {
   setActiveDisciplineBlock,
   type DisciplineResult,
 } from "../utils/conversationDiscipline";
+import { detectMetaCommand, META_COMMAND_LABEL } from "../utils/metaCommands";
 import { isResearchAsk, isStrategicAsk } from "../utils/researchGate";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
@@ -1367,10 +1368,35 @@ export const useAgentStore = defineStore("agent", {
      *          caller 拿到非 null 后自行 routeSkill 并继续流水线。
      */
     async clarifyGate(text: string): Promise<string | null> {
+      // ── 元命令自动触发（find-skills / grill-me）────────────────────────
+      // 挂在所有入口共用的闸门最前面，一句话覆盖平台输入框 / 网页接管 / 开发者模式。
+      // 返回 null = 调用方放弃本轮常规写码流水线（这两类命令本身不是生成需求）。
+      const meta = detectMetaCommand(text);
+      let forceGrill = false;
+      if (meta?.kind === "find-skill") {
+        useLogStore().push(
+          "BRAIN",
+          `🛠️ ${META_COMMAND_LABEL[meta.kind]}：正在搜「${meta.keyword}」技能（Gitee / GitHub / SkillsMP）`,
+          "info",
+        );
+        const { useDiscoverStore } = await import("./discover");
+        useDiscoverStore().openWithQuery(meta.keyword);
+        return null;
+      }
+      if (meta?.kind === "grill-me") {
+        forceGrill = true;
+        useLogStore().push(
+          "BRAIN",
+          `🔥 ${META_COMMAND_LABEL[meta.kind]}：进入拷问模式，先把需求问清楚再动手`,
+          "info",
+        );
+      }
+
       // 🚦 需求澄清弹窗只在开发者模式生效。专业/儿童模式按用户约定「网页对话直接输入 →
       //    网页出结果 → 平台抓到代码就编译」，全程不弹澄清卡打断：直接放行原文。
       //    （开发者模式走 routeAndSend 的 generate() 分支，本就不经此闸门。）
-      if (!useDevmodeStore().enabled) {
+      //    例外：用户显式说「拷问我」时无视模式限制，主动触发必须生效。
+      if (!useDevmodeStore().enabled && !forceGrill) {
         this.clarifyText = "";
         this.clarifyHint = "";
         this.clarifySlot = null;
@@ -1437,7 +1463,8 @@ export const useAgentStore = defineStore("agent", {
       const slotAsk = slot === "content";
       const gapAsk = shouldClarifyByGaps(requirement.intentSlots);
       this.clarifySlot = slot;
-      if (!shouldClarifyIntent(intent, threshold) && !slotAsk && !gapAsk) return text;
+      // 主动拷问：绕过置信度阈值与槽位判定，强制进入澄清卡（这就是 grill-me 的语义）。
+      if (!forceGrill && !shouldClarifyIntent(intent, threshold) && !slotAsk && !gapAsk) return text;
 
       // 只问最弱的那一维：分维置信度最低者优先（平手时交付形态优先，因为 4 个选项回答的正是它）。
       const weak = weakestClarifyDimension(intent);
@@ -1460,11 +1487,16 @@ export const useAgentStore = defineStore("agent", {
         : discipline.directives.noTemplate
           ? slotHint || (echo ? `我目前理解：${echo.summary}。哪里不对？` : "先说说你最想解决的是什么？")
           : defaultHints.join("；");
+      // 主动拷问：把「烤问」姿态写在最前面，让用户知道这次是刻意追问、不是平台没听懂。
+      if (forceGrill) {
+        this.clarifyHint = `🔥 拷问模式：${this.clarifyHint || "把你想做的东西说清楚——给谁用、解决什么问题、做到什么程度算成？"}`;
+      }
 
       // ① 先查项目记忆：同类任务已澄清过交付形态 → 直接复用，不再重复问。
       //    只复用「上次澄清」产生的 ui + clarify；单纯构建产出的 stack 不参与，避免乱套。
       const reused = clarifyReuseText(text, root ? memory.projectFacts(root) : {});
-      if (reused) {
+      // 主动拷问不复用上次答案：用户明确要求「现在就把需求问清楚」，直接照旧复用等于没拷问。
+      if (reused && !forceGrill) {
         await requirement.analyze(reused);
         // 复用后置信度仍未过闸（说明上次答案也覆盖不了本次意图）→ 老老实实问
         if (!shouldClarifyIntent(requirement.intentDecision, threshold) && !slotAsk) {

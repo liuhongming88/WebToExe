@@ -350,6 +350,14 @@ watch(
       void webchat.setOverlay(true);
       void pluginStore.fetchPlugins();
       void loadSearchSources();
+      // \u5bf9\u8bdd\u91cc\u300c\u5e2e\u6211\u627e\u4e2a XX \u6280\u80fd\u300d\u81ea\u52a8\u89e6\u53d1\uff1a\u9884\u586b\u5173\u952e\u8bcd\u5e76\u53d1\u8d77\u641c\u7d22\uff0c\u968f\u540e\u6e05\u7a7a\uff0c
+      // \u907f\u514d\u4e0b\u6b21\u624b\u52a8\u6253\u5f00\u8fd8\u6b8b\u7559\u4e0a\u6b21\u7684\u641c\u7d22\u8bcd\uff08\u4e5f\u4fdd\u8bc1 embedded \u5185\u5d4c\u5f62\u6001\u540c\u6837\u751f\u6548\uff09\u3002
+      const pk = discover.pendingQuery.trim();
+      if (pk) {
+        query.value = pk;
+        discover.pendingQuery = "";
+        void search();
+      }
     } else {
       void webchat.setOverlay(false);
     }
