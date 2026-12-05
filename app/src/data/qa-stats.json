@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05 12:50",
+  "generatedAt": "2026-12-05 12:51",
   "rustTests": 1281,
   "rustIgnored": 33,
   "frontendTests": 2809,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1016,
-  "commitsLast7d": 187,
-  "commitsToday": 8,
+  "gitCommits": 1017,
+  "commitsLast7d": 188,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "4be0bb8",
+      "date": "2026-12-05",
+      "subject": "fix(dev): 分析前注入项目骨架，并加技能包漂移守卫与路径沙箱补测"
+    },
     {
       "hash": "ff2732d",
       "date": "2026-12-05",
@@ -66,11 +71,6 @@
       "hash": "7cf3a30",
       "date": "2026-12-04",
       "subject": "feat(design): UI 需求自动触发设计规范与 HIG 落盘门禁"
-    },
-    {
-      "hash": "2dac53e",
-      "date": "2026-12-04",
-      "subject": "docs(v9.2): 记录 R4 深挖复现与 9.2.0 修复包（r5）构建结果"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-05",
-      "n": 8
+      "n": 9
     }
   ],
   "tags": [
