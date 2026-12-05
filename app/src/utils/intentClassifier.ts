@@ -104,6 +104,19 @@ const BUILD_VERBS =
 
 const ANALYZE_VERBS =
   /(分析|检查|评估|审查|评审|走查|体检|看下|看看|看一下|了解|熟悉|理解|总结|梳理|摸清|盘点|摸底|解读|研究|诊断|review|code\s*review)/i;
+/**
+ * 句首分析祈使（「请分析…」「帮我检查…」）。
+ * 真机 12-05：用户说「请分析当前项目结构，说明关键实现和可改进点」，
+ * 因为对象描述里同时出现 `实现`（CREATE_VERBS）和 `项目`（CREATE_OBJECTS），
+ * 被 create 分支抢先判成「创建」并建了执行检查点，实际却走只读分析。
+ * 句首就是分析动词时，后面的「关键实现 / 代码 / 项目」只是分析对象，不构成生成请求。
+ * 只收强分析动词：`看看/了解` 这类弱词容易把「看看能不能做个计算器」误判成分析。
+ */
+const LEADING_ANALYZE =
+  /^(?:(?:请|请你|帮我|帮忙|麻烦|给我|劳驾|可以)\s*)*(?:分析|检查|评估|审查|评审|走查|体检|梳理|摸清|盘点|摸底|诊断|总结|review|code\s*review)/i;
+/** 句首分析后又明确要求落地执行：仍按 create/modify/build 处理，不能只分析不干活。 */
+const ANALYZE_THEN_EXEC =
+  /(然后|接着|并且|并|再|之后|最后)\s*(实现|写|做|生成|开发|搭建|创建|加|修复|修改|优化|编译|打包)/;
 const ANALYZE_OBJECTS =
   /(项目|代码|源码|工程|仓库|repo|架构|结构|依赖|健康|质量|状态|情况|bug|缺陷|异常|错误|问题|bug|报错|崩溃|卡顿|大屏|看板|目录|文件)/i;
 
@@ -593,6 +606,20 @@ export function classifyIntentRules(text: string): IntentClassifyResult {
       needsClarify: conf < 70,
       clarifyHint:
         conf < 70 ? "要改哪里？给个具体位置（按钮/标题/某文件）我更好动手" : undefined,
+      exclusions,
+    };
+  }
+
+  // ⑥.5 句首分析祈使优先于 create：对象描述里的「实现 / 项目 / 代码」只是分析对象，
+  // 不是让平台写代码。真机 12-05「请分析当前项目结构，说明关键实现和可改进点」被误判 create。
+  if (LEADING_ANALYZE.test(t) && !ANALYZE_THEN_EXEC.test(t)) {
+    signals.push("分析（句首祈使）", ...hitAll(ANALYZE_VERBS, t).slice(0, 2));
+    const conf = Math.max(55, 85 - codeBlockPenalty - longPenalty);
+    return {
+      action: "analyze",
+      confidence: conf,
+      signals,
+      needsClarify: conf < 70,
       exclusions,
     };
   }

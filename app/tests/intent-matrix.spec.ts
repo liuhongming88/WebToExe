@@ -323,12 +323,19 @@ describe("意图分类矩阵 V8.5：该聊的聊 / 该写的写 / 该改的改 /
     "看看当前项目的结构",
     "检查下这个项目的依赖",
     "帮我分析下这个项目",
+    // 真机 12-05：对象描述里的「实现」曾让 create 分支抢先命中，实际走的是只读分析
+    "请分析当前项目结构，说明关键实现和可改进点",
   ];
   for (const t of analyze) {
     it(`ANALYZE ← ${t.slice(0, 18)}`, () => {
       expect(classifyUserIntent(t)).toBe<Want>("ANALYZE");
     });
   }
+
+  it("句首是创建/实现时仍判 CREATE（分析优先只针对句首祈使）", () => {
+    expect(classifyUserIntent("实现一个计算器")).toBe<Want>("CREATE");
+    expect(classifyUserIntent("写个工具分析日志")).toBe<Want>("CREATE");
+  });
 });
 
 describe("执行通道判定 V8.5：web / desktop / hybrid", () => {

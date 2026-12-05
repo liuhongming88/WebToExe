@@ -876,7 +876,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       // 你一句「你好」也要建检查点的话，首轮会 readProjectSources 扫整个项目，
       // 纯寒暄完全不需要目标版本 diff。规则已能确定的闲聊直接跳过。
       const quickChatTurn = isPureChatTurn(body);
-      if (!quickChatTurn && (this.intent !== "CHAT" || devEnabled)) {
+      // 只读分析不产出可恢复的构建步骤，不建「代码/可执行程序」检查点；
+      // 否则一次分析会留下 5 个子目标的「未完成任务」，下次启动还提示继续。
+      if (!quickChatTurn && this.intent !== "ANALYZE" && (this.intent !== "CHAT" || devEnabled)) {
         await this.syncCheckpoint(effectiveText);
       }
       // L7 Eval 自动化：考卷/版本变更时后台补跑一次样卷，结果回流调度（不阻塞本轮）
@@ -973,7 +975,13 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           this.running = false;
           return true;
         }
-        log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
+        log.push(
+          "ORCHESTRATOR",
+          this.intent === "ANALYZE"
+            ? "👑 只读分析中：已转交只读工具闭环（不改动任何项目文件）"
+            : "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）",
+          "info",
+        );
         const pending = useDevmodeStore().generateWithTools(effectiveText, {
           // 同一份 Intent IR 直接交给执行层；工具闭环不得再请求一次 routeIntent。
           brainHint: requirement.intentDecision?.actionHint ?? null,

@@ -543,7 +543,7 @@ register(
   {
     name: "list_dir",
     description:
-      "列出项目内源码文件（相对路径 + 字节数），可按前缀过滤。当前权限为「完全允许」时也接受绝对路径目录，直接列出该目录（可跨项目）。",
+      "列出项目内源码文件（扁平列表，不是目录树；相对路径 + 字节数），可按前缀过滤，默认最多 200 条。结果带 total/truncated；被截断时用 prefix 缩小范围或直接 read_file 关键文件。",
     args: {
       prefix: { type: "string", description: "只返回该前缀下的文件，如 src/" },
       limit: { type: "number", description: "最多返回条数，默认 200" },
@@ -570,14 +570,19 @@ register(
     }
     const { root, prefix } = targetRootFor(wantAbs ? rawPrefix.trim() : rawPrefix, ctx);
     const limit = Math.max(1, Math.min(500, num(args, "limit", 200)));
-    const pickFiles = (ar: { files: Array<{ path: string; bytes: number }> }, pre: string) =>
-      ar.files
+    const pickFiles = (ar: { files: Array<{ path: string; bytes: number }> }, pre: string) => {
+      const matched = ar.files
         .filter((f) => SOURCE_RE.test(f.path))
-        .filter((f) => !pre || f.path.startsWith(pre))
-        .slice(0, limit)
-        .map((f) => ({ path: f.path, bytes: f.bytes }));
+        .filter((f) => !pre || f.path.startsWith(pre));
+      return {
+        total: matched.length,
+        files: matched.slice(0, limit).map((f) => ({ path: f.path, bytes: f.bytes })),
+      };
+    };
     const a = await api.analyzeProject(root);
-    let files = pickFiles(a, prefix);
+    let picked = pickFiles(a, prefix);
+    let files = picked.files;
+    let total = picked.total;
     let totalBytes = a.totalBytes;
     // 传进来的其实是「另一个项目的文件夹名」：零命中时解析真实目录并自动切换
     if (!ctx.rootLocked && !files.length && rawPrefix.trim() && !wantAbs) {
@@ -585,10 +590,14 @@ register(
       if (newRoot) {
         ctx.root = newRoot;
         const b = await api.analyzeProject(newRoot);
-        files = pickFiles(b, "");
+        picked = pickFiles(b, "");
+        files = picked.files;
+        total = picked.total;
         totalBytes = b.totalBytes;
         return {
           files,
+          total,
+          truncated: files.length < total,
           totalBytes,
           root: newRoot,
           switched: true,
@@ -600,7 +609,20 @@ register(
       prefix && !files.length
         ? `当前项目根 ${root} 下没有以 ${prefix} 开头的源码文件。若目标在其它目录，请先 open_project 切换，或切到「完全允许」后直接传绝对路径。`
         : undefined;
-    return { files, totalBytes, root, ...(note ? { note } : {}) };
+    // 扁平列表有上限：不告诉模型「被截断」它会反复换前缀试探（真机 12-05 分析仓库烧满 10 轮）。
+    const truncated = files.length < total;
+    const hint = truncated
+      ? `共 ${total} 个源码文件，仅返回前 ${files.length} 个（扁平列表，不是目录树）。请用 prefix 缩小范围（如 app/src/），或直接 read_file 关键文件，不要重复 list_dir 同一前缀。`
+      : undefined;
+    return {
+      files,
+      total,
+      truncated,
+      totalBytes,
+      root,
+      ...(note ? { note } : {}),
+      ...(hint ? { hint } : {}),
+    };
   },
 );
 

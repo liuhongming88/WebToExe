@@ -1707,6 +1707,8 @@ export const useDevmodeStore = defineStore("devmode", {
             "你是只读源码分析员。必须先用 list_dir / read_file / grep 获取真实代码证据，再给出有依据的分析结论。",
             "本轮唯一任务是最后一条 user 消息里的分析请求；历史对话只作背景，严禁执行或续写其中的旧需求（例如写代码/做游戏）。",
             "只读分析绝不输出代码、绝不创建项目；禁止编造文件、符号或问题；禁止写盘、构建、安装、桌面操作和切换项目。没有读取证据就明确报告受阻。",
+            "list_dir 返回的是项目内源码文件的「扁平列表」（按前缀过滤，默认最多 200 条），不是目录树；禁止对同一前缀重复 list_dir。",
+            "大仓库先 list_dir 一次看整体，再直接 read_file / grep 3-6 个关键文件（README、package.json、入口文件、核心模块）；证据够用立即总结，最迟第 8 轮必须给出结论。",
             `【只读分析根】${analysisRoot}`,
             // 不注入项目记忆：记忆里残留的旧需求（如「贪吃蛇」）会被模型当成本轮任务
           ].filter(Boolean).join("\n\n"),
@@ -1759,9 +1761,17 @@ export const useDevmodeStore = defineStore("devmode", {
           let rescued = "";
           if (evidence.length) {
             try {
-              const excerpt = evidence
-                .slice(-8)
-                .map((s) => `【${s.call.name}】${JSON.stringify(s.result.data ?? {}).slice(0, 2400)}`)
+              // 收口证据要「精」不要「全」：list_dir 只是文件清单，整段 JSON 塞进去会
+              // 把一次收口拖到 80s+（真机 12-05）。优先 read_file/grep 的真实内容，
+              // 只带最后 1-2 条 list_dir 帮模型回忆结构。
+              const reads = evidence.filter((s) => s.call.name !== "list_dir");
+              const dirs = evidence.filter((s) => s.call.name === "list_dir");
+              const picked = [...reads.slice(-6), ...dirs.slice(-2)];
+              const excerpt = picked
+                .map((s) => {
+                  const cap = s.call.name === "list_dir" ? 1200 : 3000;
+                  return `【${s.call.name}】${JSON.stringify(s.result.data ?? {}).slice(0, cap)}`;
+                })
                 .join("\n\n");
               this.beginStreamTurn();
               const rr = await api.devChatWithTools(
