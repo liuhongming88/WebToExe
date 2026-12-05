@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05 21:17",
+  "generatedAt": "2026-12-05 21:32",
   "rustTests": 1286,
   "rustIgnored": 33,
   "frontendTests": 2849,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1023,
-  "commitsLast7d": 194,
-  "commitsToday": 15,
+  "gitCommits": 1024,
+  "commitsLast7d": 195,
+  "commitsToday": 16,
   "recentCommits": [
+    {
+      "hash": "094b095",
+      "date": "2026-12-05",
+      "subject": "feat(tools): batch_tool 注册成真工具，agent 直接执行不再只回用法"
+    },
     {
       "hash": "95e852f",
       "date": "2026-12-05",
@@ -66,11 +71,6 @@
       "hash": "ad3cc9b",
       "date": "2026-12-05",
       "subject": "docs(v9.2): 记录 R5 真机不编译根因与 r6 安装包"
-    },
-    {
-      "hash": "9360493",
-      "date": "2026-12-05",
-      "subject": "fix(dev): 全新产物判别用递归源码样本判语言，结构化链也另开项目"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-05",
-      "n": 15
+      "n": 16
     }
   ],
   "tags": [
