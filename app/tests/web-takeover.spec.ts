@@ -189,6 +189,44 @@ describe("网页输入框接管", () => {
     expect(emitted("web-ai-user-submit")).toHaveLength(2);
   });
 
+  it("前端不回解锁时，看门狗 12s 后自动放行，发送不永久卡死（真机 12-05）", () => {
+    const { bridge, composer } = setup();
+    bridge.setTakeOver(true);
+
+    composer.value = "写一个数据大屏";
+    pressEnter(composer);
+    expect(emitted("web-ai-user-submit")).toHaveLength(1);
+
+    // 模拟前端接管链断裂：从不调用 releaseSubmitHold。
+    // 8 秒仍在锁内（防双发契约保持），12 秒看门狗到点必须自动放行。
+    vi.advanceTimersByTime(8000);
+    pressEnter(composer);
+    expect(emitted("web-ai-user-submit")).toHaveLength(1);
+
+    vi.advanceTimersByTime(4500);
+    const timeout = invoke.mock.calls
+      .filter(([cmd, args]) => cmd === "plugin:event|emit" && args?.event === "web-ai-status")
+      .map(([, args]) => args.payload as Record<string, unknown>)
+      .filter((p) => p.stage === "submit-hold-timeout");
+    expect(timeout.length).toBeGreaterThan(0);
+
+    // 放行后再次发送必须能回传（原来会一直被静默吞掉、零日志）
+    composer.value = "换个需求再试一次";
+    const ev = pressEnter(composer);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(emitted("web-ai-user-submit")).toHaveLength(2);
+  });
+
+  it("超时自动放行后，正常解锁路径仍能幂等重复调用", () => {
+    const { bridge, composer } = setup();
+    bridge.setTakeOver(true);
+    composer.value = "写一个数据大屏";
+    pressEnter(composer);
+    vi.advanceTimersByTime(13000); // 看门狗已触发
+    expect(() => bridge.releaseSubmitHold()).not.toThrow(); // 前端迟到回调不报错
+    expect(bridge.releaseSubmitHold()).toBe(true);
+  });
+
   it("过短内容无论是否接管都放行，绝不吞用户输入", () => {
     const { bridge, composer } = setup();
     bridge.setTakeOver(true);

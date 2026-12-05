@@ -1012,7 +1012,11 @@
   // 否则用户等不及会重复提交，平台会并行跑出两条任务（实测 8 秒内双发）。
   let submitHeld = false;
   let submitHeldAt = 0;
-  const SUBMIT_HOLD_MS = 90000;
+  let submitHoldTimer = null;
+  // 「等待平台处理」硬上限：超过这个时间前端仍未解锁，说明回调链断了
+  // （前端早退 / Rust eval 在导航瞬间丢帧 / 页面重载换了桥接实例）。
+  // 到点强制放行，绝不让用户被一条卡死的锁永久挡在发送之外。
+  const SUBMIT_HOLD_MS = 12000;
 
   // 分段发送队列（长文本防断层）
   let parts = [];
@@ -1304,6 +1308,7 @@
     if (t === lastSubmitIntentText && now - lastSubmitIntentAt < 1500) return;
     submitHeld = true;
     submitHeldAt = now;
+    armSubmitWatchdog();
     lastSubmitIntentText = t;
     lastSubmitIntentAt = now;
     emit("web-ai-user-submit", { text: t.slice(0, 500), ts: now });
@@ -1314,7 +1319,23 @@
   function releaseSubmitHold() {
     submitHeld = false;
     submitHeldAt = 0;
+    if (submitHoldTimer) { clearTimeout(submitHoldTimer); submitHoldTimer = null; }
     return true;
+  }
+
+  /** 设锁即挂看门狗：到点前端仍未回调解锁，说明接管链断了，自动放行。
+   *  真机「启动第一次能发、之后全部无反应」的根因就是这条锁卡死：
+   *  bridge 已 preventDefault 吞掉点击，前端又因早退/导航丢帧没发解锁回调，
+   *  于是在 SUBMIT_HOLD_MS 内每次点击都被静默拦下、零日志。 */
+  function armSubmitWatchdog() {
+    if (submitHoldTimer) clearTimeout(submitHoldTimer);
+    submitHoldTimer = setTimeout(function () {
+      submitHoldTimer = null;
+      if (!submitHeld) return;
+      submitHeld = false;
+      submitHeldAt = 0;
+      status("submit-hold-timeout", "上一条需求等待平台接管超时，已自动放行；请重新点发送");
+    }, SUBMIT_HOLD_MS);
   }
 
   /** 手动发送的统一入口：接管开启则拦截，否则维持原来的「已发送后被动接管」 */
@@ -4083,9 +4104,10 @@
     firstTokenSent = false;
     lastGrowthReported = 0;
     replyErrorReported = false;
-    // 平台已真正开始发送：解除「等待处理」锁
+    // 平台已真正开始发送：解除「等待处理」锁（同时撤掉看门狗）
     submitHeld = false;
     submitHeldAt = 0;
+    if (submitHoldTimer) { clearTimeout(submitHoldTimer); submitHoldTimer = null; }
     // 平台代发期间不把这次输入当成「用户手动提问」
     suppressUser = true;
     if (suppressTimer) clearTimeout(suppressTimer);

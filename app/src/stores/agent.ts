@@ -1206,9 +1206,17 @@ export const useAgentStore = defineStore("agent", {
      */
     async onWebSubmitIntent(p: WebAiUserSubmit) {
       let text = (p.text ?? "").trim();
-      if (!text) return;
-      // 开发者模式物理隔离：网页通道不参与，保持原行为
-      if (useDevmodeStore().enabled) return;
+      // 桥接已 preventDefault 吞掉的点击，必须由这里无条件回解锁。
+      // 任何早退不解锁，网页就会在 SUBMIT_HOLD_MS 内持续「点发送零反应」（真机 12-05）。
+      if (!text) {
+        void api.releaseWebSubmitHold().catch(() => {});
+        return;
+      }
+      // 开发者模式物理隔离：网页通道不参与，保持原行为（但仍要解锁，避免吞点击）
+      if (useDevmodeStore().enabled) {
+        void api.releaseWebSubmitHold().catch(() => {});
+        return;
+      }
       // 🧭 对话纪律：控制语不参与派发；只有控制语时回退原话。
       const discipline = applyConversationDiscipline(text);
       text = discipline.text;
