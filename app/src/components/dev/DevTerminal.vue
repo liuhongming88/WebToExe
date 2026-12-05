@@ -599,7 +599,7 @@ const SUGGESTIONS: Array<{ icon: string; title: string; desc: string }> = [
   { icon: "🧱", title: "做一个桌面小工具", desc: "帮我做一个 Windows 桌面小工具，一键编译成 exe" },
   { icon: "🔍", title: "分析当前项目", desc: "请分析当前项目结构，说明关键实现和可改进点" },
   { icon: "🎨", title: "按截图复刻 UI", desc: "照着这张参考图复刻界面，先提取主色调和圆角" },
-  { icon: "🐍", title: "写一个自动化脚本", desc: "帮我写一个自动化脚本，批量处理指定目录里的文件" },
+  { icon: "🗂", title: "批量处理文件", desc: "帮我批量处理指定目录里的文件：先列出并统计，再按我说的重命名/归类/去重，先预览再执行" },
 ];
 function useSuggestion(s: { desc: string }) {
   draft.value = s.desc;

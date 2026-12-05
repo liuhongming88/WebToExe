@@ -55,6 +55,7 @@
       "resources/default_tokens.json",
       "resources/skill-rank.json",
       "resources/toolchain-manifest.json",
+      "resources/batch_tool.mjs",
       "resources/web-to-exe.sig",
       "resources/gamedev/**/*",
       "resources/kid-games/**/*",

@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-05 13:33",
+  "generatedAt": "2026-12-05 21:17",
   "rustTests": 1286,
   "rustIgnored": 33,
-  "frontendTests": 2809,
-  "specFiles": 254,
+  "frontendTests": 2849,
+  "specFiles": 258,
   "ipcCommands": 412,
-  "toolCount": 53,
+  "toolCount": 54,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 231057,
-  "frontendLines": 114344,
+  "codeLines": 231335,
+  "frontendLines": 114622,
   "rustLines": 116713,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,35 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1018,
-  "commitsLast7d": 189,
-  "commitsToday": 10,
+  "gitCommits": 1023,
+  "commitsLast7d": 194,
+  "commitsToday": 15,
   "recentCommits": [
+    {
+      "hash": "95e852f",
+      "date": "2026-12-05",
+      "subject": "feat(meta): 对话自动触发技能发现与拷问澄清（find-skills / grill-me）"
+    },
+    {
+      "hash": "e318a63",
+      "date": "2026-12-05",
+      "subject": "fix(ui): 修按钮提示与编译静默失灵、弹窗全量置顶，重写批量工具"
+    },
+    {
+      "hash": "aed130a",
+      "date": "2026-12-05",
+      "subject": "fix(ui): 统一弹窗 z 轴刻度 + 复制 execCommand 兜底 + 新增 batch_tool 批量脚本"
+    },
+    {
+      "hash": "bc618b5",
+      "date": "2026-12-05",
+      "subject": "fix(web): 网页输入框接管锁卡死导致「点发送零反应」自愈"
+    },
+    {
+      "hash": "dc7f8a7",
+      "date": "2026-12-05",
+      "subject": "feat(skills): 内置 dev-expert-pro 角色包，并补 design_token/frontend_skill"
+    },
     {
       "hash": "8c10f93",
       "date": "2026-12-05",
@@ -46,37 +71,12 @@
       "hash": "9360493",
       "date": "2026-12-05",
       "subject": "fix(dev): 全新产物判别用递归源码样本判语言，结构化链也另开项目"
-    },
-    {
-      "hash": "b44a982",
-      "date": "2026-12-05",
-      "subject": "fix(devmode): 修生成卡在中间反复确认项目现状"
-    },
-    {
-      "hash": "7ad56de",
-      "date": "2026-12-05",
-      "subject": "chore: 刷新 qa-stats（前端 2801 通过）"
-    },
-    {
-      "hash": "b785ad2",
-      "date": "2026-12-05",
-      "subject": "fix(intent): API 开发者模式直连不再误报「免费模型拥挤」"
-    },
-    {
-      "hash": "2e482ef",
-      "date": "2026-12-05",
-      "subject": "fix(build): 修 bundle-type 签名错位（上一版安装包会闪退）+ 打包清理防拦"
-    },
-    {
-      "hash": "01d6ccc",
-      "date": "2026-12-05",
-      "subject": "fix(kid): 调色弹窗置顶 / 闲聊走免费池 / 下线千问 / 助手入口归并"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-22",
-      "n": 16
+      "n": 6
     },
     {
       "date": "11-23",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-05",
-      "n": 10
+      "n": 15
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 23,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（155 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（254 个 spec）",
+    "frontend": "vitest list --json（258 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

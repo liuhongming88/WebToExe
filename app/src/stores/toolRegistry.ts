@@ -994,6 +994,100 @@ register(
   },
 );
 
+// ---------- 批量文件工具（batch_tool）：agent 直接调用并拿真实结果，不再只回用法 ----------
+// 单一实现：`app/scripts/batch_tool.mjs`（开发）= `resources/batch_tool.mjs`（随包，见漂移守卫 spec）。
+// 关键：默认 dry-run，只有 apply:true 才真正写盘；rename/copy/move/delete/sed/sort/dedup 全部支持 undo。
+
+register(
+  {
+    name: "batch_tool",
+    tier: "on-demand",
+    description:
+      "对指定目录做批量文件操作并返回真实结果（不要只回用法说明，直接调用）。" +
+      "op=list|stats|rename|copy|move|delete|sed|sort|dedup|manifest|undo。" +
+      "写操作（rename/copy/move/delete/sed/sort/dedup）默认 dry-run 只预览，apply=true 才落盘；" +
+      "delete 删除进回收站且可 undo，dedup 按 SHA-256 保留最早一份。用户说「批量改名/批量复制/批量删除/" +
+      "批量替换/按类型归档/去重/生成文件清单」时用。",
+    args: {
+      dir: { type: "string", description: "目标目录（绝对路径，或相对当前项目根）", required: true },
+      op: {
+        type: "string",
+        description: "list|stats|rename|copy|move|delete|sed|sort|dedup|manifest|undo，默认 stats",
+      },
+      arg1: {
+        type: "string",
+        description:
+          "op 的第一个参数：rename=前缀，copy|move=目标目录，delete=文件名正则，sed=查找串（正则），sort=ext|date|size",
+      },
+      arg2: {
+        type: "string",
+        description: "op 的第二个参数：rename=后缀，sed=替换串（可用 $1..$9 引用捕获组）",
+      },
+      include: { type: "string", description: "只处理匹配该正则的文件，如 \\.ts$" },
+      apply: { type: "boolean", description: "false=dry-run 预览（默认），true=真正写盘" },
+      timeoutMs: { type: "number", description: "超时毫秒，默认 120000，上限 600000" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const dir = str(args, "dir");
+    if (!dir.trim()) throw Object.assign(new Error("缺少 dir：要处理哪个目录？"), { code: "INVALID_ARGS" });
+    const op = (str(args, "op") || "stats").trim().toLowerCase();
+    const ALLOWED = new Set([
+      "list", "stats", "rename", "copy", "move", "delete", "sed", "sort", "dedup", "manifest", "undo",
+    ]);
+    if (!ALLOWED.has(op)) {
+      throw Object.assign(
+        new Error(`不支持的操作 ${op}（可选：${[...ALLOWED].join("|")}）`),
+        { code: "INVALID_ARGS" },
+      );
+    }
+    const timeoutMs = Math.max(1000, Math.min(600000, num(args, "timeoutMs", 120000)));
+    // 脚本随包分发：resolveResource 在 dev 与安装包里都指向 resources/batch_tool.mjs
+    let script: string;
+    try {
+      const { resolveResource } = await import("@tauri-apps/api/path");
+      script = await resolveResource("batch_tool.mjs");
+    } catch {
+      script = "batch_tool.mjs";
+    }
+    const node = ((await api.runtimeBinPath("node")) || "").trim() || "node";
+    const argv = [script, dir, op];
+    const a1 = str(args, "arg1").trim();
+    const a2 = str(args, "arg2").trim();
+    if (a1) argv.push(a1);
+    if (a2) argv.push(a2);
+    const include = str(args, "include").trim();
+    if (include) argv.push("--include", include);
+    // 写操作默认 dry-run：模型没显式 apply=true 就只预览，绝不静默改盘
+    const apply = args.apply === true;
+    if (apply) argv.push("--apply");
+    const r = await api.runCommand(node, argv, root, timeoutMs);
+    const out = (r.stdout ?? "").trim();
+    const err = (r.stderr ?? "").trim();
+    if (r.timedOut) {
+      throw Object.assign(new Error(`batch_tool 超时（${timeoutMs}ms）：${op} ${dir}`), { code: "EXEC_FAILED" });
+    }
+    if (!r.ok || (r.exitCode !== null && r.exitCode !== 0)) {
+      throw Object.assign(
+        new Error(`batch_tool 失败：exit ${r.exitCode ?? "?"}\n${err || out}`),
+        { code: "EXEC_FAILED" },
+      );
+    }
+    return {
+      dir,
+      op,
+      apply,
+      dryRun: !apply,
+      argv,
+      exitCode: r.exitCode ?? 0,
+      // stdout 已被脚本控制在小体量（表格 + 汇总）；再截一层，防极端目录把上下文吃满
+      result: out.length > 6000 ? `${out.slice(0, 6000)}\n…（已截断 ${out.length - 6000} 字符）` : out,
+    };
+  },
+);
+
 // ---------- L7 自举进化：影子沙箱读写（主脑驱动链路） ----------
 // 与普通 read_file / apply_patch 严格区分：这两个工具只能碰「进化会话克隆出的影子沙箱」，
 // 路径相对 git 仓库根；没有 active 会话时后端直接报 EVOLVE_NO_SESSION，不会误写活源码。
@@ -2965,6 +3059,7 @@ const HIGH_RISK_TOOLS = new Set([
   "desktop_act", // V8.3 手：真实操作窗口，必须过安全门
   "desktop_input", // V8.5 手：真实物理键鼠，必须过安全门
   "delete_entry", // L7 红线：真实删除文件/目录，后端还有一次性审批 + 频次熔断
+  "batch_tool", // V9.5 批量写盘：仅在 apply:true 时按 high 处理（dry-run 只读，见 checkPermissionGate）
 ]);
 
 /** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */
@@ -2989,7 +3084,12 @@ export async function checkPermissionGate(
   } catch {
     /* 无 Pinia 实例 → auto 兜底 */
   }
-  const risk = riskOfTool(toolName);
+  // batch_tool 默认 dry-run（只读预览）→ 按 low 放行；只有 apply:true 才回到 high（弹黄卡确认）。
+  // 否则「先预览再应用」会被黄卡打断两次，用户会觉得批量工具点了没反应。
+  const risk =
+    toolName === "batch_tool" && (args as Record<string, unknown> | undefined)?.apply !== true
+      ? "low"
+      : riskOfTool(toolName);
 
   // full = 完全访问，所有 tool 直接放行
   if (level === "full") return { allowed: true };
