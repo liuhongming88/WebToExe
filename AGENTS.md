@@ -1,0 +1,40 @@
+# AGENTS.md — 协作约定（给在本仓库工作的 AI agent）
+
+> 本文件约束「怎么干活」，不描述「代码是什么」。进会话先读这一页，能少踩一轮往返。
+> 项目背景见 `docs/FEATURE_SUMMARY.md`；质量底账见 `app/src/data/qa-stats.json`（`npm run qa:stats` 生成）。
+
+## 0. 硬红线（不可违反）
+- **只做本地提交，不 push 远端**，除非用户明确说 push。
+- 版本号 **`9.2.0` / `V9.2`**；协议帧 `{v,type,ts,id,payload}` 不改。
+- 打包只走 `app/scripts/build-release.ps1`（强制签名私钥、清旧 `.sig`、构建后验签）。不要手搓 `tauri build` 出包。
+- 弹窗**一律置顶层**（用户红线：遮挡就是 bug）。
+- 根目录 `scripts/` 被 `.gitignore` 忽略（第 80 行 `/scripts/`）。发版相关脚本放 **`app/scripts/`**（受控），别往根 `scripts/` 写。
+
+## 1. 发现问题就当场说，别等它变成阻塞
+最浪费时间的不是技术判断失误，是「第一眼看到了、却憋到最后才讲」。特别是：
+- 动手前先看 `git status` / `git diff --stat`。**工作区常有另一会话的在途改动**（可能几千行）。如果自己的修复会和它们耦合在同一批文件，**第一句话就报告并让用户拍板提交策略**，不要闷头改到提交时才解释「为什么不能提交」。
+- 模糊指令（「把他清除」「优化一下」）先确认范围再动手。**「完全不要」通常指功能，不一定指「连回收/清理逻辑都不要」**——这种一念之差的边界，值得花一句话确认。
+
+## 2. 验证先行，能自动跑的别靠推理
+- **环境依赖型 flaky（本地端口 / 网络 / 时序）**：第一反应是「单跑验证」，不是读日志推理。一句话定论的事别串行等。
+- **判断要不要采纳的大块改动**（如并行会话留下的几千行）：**并行挂上所有能自动验证的检查**（`npx vue-tsc --noEmit`、`npm run test`、`cargo test --all-targets`），同时派子代理做人工分析。谁先到都行，但别串行等。
+- 提交前最少三关：`vue-tsc` 0 错误、vitest 全绿、`cargo test` 全绿（唯一已知 flaky：`gateway::video_api::tests::serves_health_and_status_over_http` 本地端口 bind 抢占，单跑通过）。
+
+## 3. 改了 A 就主动 grep 引用 A 的 B（文档漂移）
+- 凡改动了统计口径（测试数 / 工具数 / IPC 数 / 版本号），主动核对 `docs/dashboard.html`、`docs/FEATURE_SUMMARY.md`、`app/src/data/qa-stats.json`。**dashboard.html 曾陈旧三周没人发现**，就是这么漂的。
+- 删了某个工具/技能/命令，grep 全仓确认没有悬空引用（注册表、路由表、技能正文、文档）。
+
+## 4. 闭环交付的最后一公里主动接手
+- 合并提交后**主动提议跑 `build-release.ps1` 出验签包**，不要等用户手动打包。agent 有签名链路完整上下文，出可测的包是交付的一部分。
+- 删改了功能，主动提出配套的存量清理（老版本可能已把文件写到用户盘）。
+
+## 5. 提交与文档习惯
+- 提交信息用 `feat(scope)/fix(scope)/docs(scope): 中文描述`，正文分点写「改了什么 / 为什么 / 怎么验证」。
+- 新增纯函数（可单测）优先，接线层薄。参考 `utils/streamLoopGuard.ts`（纯函数 + spec）与 `stores/devmode.ts`（接线）的分工。
+- 判断「有用/无用」时用**完整性 / 死引用 / 调用点闭合**三把尺子；确认无用的整块删，别留空壳。
+
+## 6. 本仓库的已知结构
+- 前端 `app/src`（104 store / 96 组件 / 23 api 模块）；Rust `app/src-tauri/src`（156 `.rs`）。
+- 工具注册表 `app/src/stores/toolRegistry.ts`（一个 `register()` 一个工具，风险分级 LOW/HIGH 决定是否弹黄卡）。
+- 技能路由 `app/src/data/skillRoute.json`；意图判定 `stores/requirement.ts`；确定性交付锁 `stores/agent.ts`（`docDeliveryLocked`）。
+- 内置技能正文硬编码在 `src-tauri/src/skills.rs`（`BUILTIN_SKILLS` 数组 + `*_MD` 常量），改动注意数组长度与 `BUILTIN_SKILL_VERSION`。
