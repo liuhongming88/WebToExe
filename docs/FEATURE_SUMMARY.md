@@ -154,10 +154,13 @@
 
 ## 十五、质量底账
 
-- Rust：`cargo test --all-targets` **638 passed / 0 failed**（631 单元 + 6 网关冒烟 + 1 真编译；18 项真实外部链路测试按设计忽略；含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、本地文件预览与图片产物扫描）。
-- 前端：vitest **731 passed / 66 specs**（含统一算力池私有标签、Key / endpoint 脱敏、齿轮回保险箱、数据大屏口径、我的模型源面板、全链路预览契约）；`vue-tsc --noEmit` 零错误。
-- IPC：`check_ipc` 核对**注册 200 个 / 前端直接调用 184 个 / 0 断链**，其余 16 个为 store 间接调用或纯内部命令。
-- 测试包：V8.2.0 NSIS 安装包 **12.12 MiB（12,707,351 B）**，SHA256 `E8603FF1D7728109EA7028CE37B6188230E2910A83D66ED08F3AEC4026420EBC`；已静默安装到 `D:\wte-ui-check` 并启动，安装版自签与内嵌网关健康检查通过，updater `.sig` 随包生成；未更新 `latest.json`、未发版。
+> 以下为 **2026-12-06** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成）；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码。
+
+- Rust：`cargo test --all-targets` **1,290 passed / 0 failed**（另有 34 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池。
+- 前端：vitest **2,908 passed / 266 specs**；`vue-tsc --noEmit` 零错误。新增覆盖含工具披露分层、思考打转熔断、Git 写工具门禁、联网搜索解析、发版元数据对齐。
+- IPC：注册 **412** 条；工具注册表 **58** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool 等）。
+- 规模：前端 **115k+ 行**（104 store / 96 组件 / 23 api 模块）＋ Rust **118k+ 行**（156 个 `.rs`）；内置技能 39（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。
+- 测试包：r10 NSIS 安装包 **23.45 MiB（24,587,585 B）**，SHA256 `C72868FC…92E0924BB2`，已验签；`.sig` 与 `latest.json` 的同步由 `npm run verify:latest` 把关（当前本地包尚未推 Gitee，故四处清单按设计仍报漂移）。
 
 ## 十六、已知缺口 / 半截功能（如实记录）
 

@@ -238,7 +238,7 @@ pub fn capability_tier(id: &str) -> u8 {
         | "nvidia/nemotron-3.5-super-vl:free"
         | "stealth/glyph-cluster"
         | "openrouter/free"
-        | "recursive/flint-v1.0:free" => 1,
+        | "recursive/flint-v1.1:free" => 1,
         _ => heuristic_tier(id),
     }
 }
@@ -294,7 +294,7 @@ fn builtin_seed() -> Vec<ModelEntry> {
         e!("baidu/ernie-5.5-flash-preview:free", "Baidu: ERNIE-5.5-Flash-Preview (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("nvidia/nemotron-3.5-lightning:free", "NVIDIA: Nemotron 3.5 Lightning (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
         e!("openrouter/free", "OpenRouter Free Models Router", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "kilo", false),
-        e!("recursive/flint-v1.0:free", "Recursive: Flint (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
+        e!("recursive/flint-v1.1:free", "Recursive: Flint v1.1 (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
         e!("liquid/lfm-3-1.7b:free", "LiquidAI: LFM3-1.7B (free)", "免费 · WTE 云端引擎 【免Key】", KILO_CHAT, "openrouter", false),
         e!("Qwen3Guard-Gen-8B", "Qwen3Guard-Gen-8B", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
         e!("Qwen3Guard-Gen-0.6B", "Qwen3Guard-Gen-0.6B", "免费 · WTE 官方节点 【免Key】", OVH_CHAT, "ovh", false),
@@ -449,6 +449,8 @@ mod tests {
             "liquid/lfm-2.5-2.6b:free",
             "thinkingmachines/inkling-2-small:free",
             "dots-studio/dots-3-note-preview:free",
+            // 2026-12-06 实测：OpenRouter 官方免费目录已无 v1.0，只剩 flint-v1.1 / flint-latest
+            "recursive/flint-v1.0:free",
         ] {
             assert!(
                 !seed.iter().any(|m| m.id == dead),

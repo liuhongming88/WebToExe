@@ -5,7 +5,6 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
-import { useSessionModeStore } from "./stores/sessionMode";
 import { useDevmodeStore } from "./stores/devmode";
 import { useKidmodeStore, withAlpha } from "./stores/kidmode";
 import { useSkillsStore } from "./stores/skills";
@@ -138,10 +137,10 @@ onMounted(async () => {
   });
   // 免费/付费路由：Rust 默认只用免费池，启动时恢复用户上次的显式授权选择
   void useUsageStore().syncPaidRouting();
-  // 入口一致性：上次停在「编程」→ 开机直接落开发者终端（网页隐藏、API 默认走内置免费池）。
-  // 只在启动时同步一次，不写死组件挂载，避免退出终端后又被反复拉回。
-  const session = useSessionModeStore();
-  if (session.isBuild && !dev.enabled) dev.setEnabled(true);
+  // F6 定调（2026-12-05 用户拍板）：开机**永远**落专业模式（网页 AI 车道）。
+  // 旧逻辑「上次停在编程 → 开机直接落开发者终端」是真机 23:22 故障的起点：
+  // 只要上次进过终端，之后每次开机都是终端，网页输入框永久不接管（网页白嫖成摆设）。
+  // 现在入口一致性交给用户操作：只有本次会话里手动点终端才进终端，冷启动一律专业模式。
   // V8.0 启动姿态：技能始终从「自动识别」开始（不恢复上次手动锁定的技能）
   const skills = useSkillsStore();
   if (!skills.isAuto) skills.selectAuto();

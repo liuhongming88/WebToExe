@@ -14,18 +14,30 @@ export type SessionMode = "chat" | "build";
 const KEY = "webtoexe.sessionMode";
 
 /**
- * 开机姿态：默认「专业模式」（chat，网页 AI 露出，符合「正常启动进入专业模式」需求）。
- * 若上次用户显式停在「编程」（build，开发者终端），则恢复为开发者终端。
- * readMode 读 localStorage 持久化值；从未存过 → 默认 chat（专业）。
- * 注意：这是对 V8.4.44「开机即终端（无条件 build）」定稿的调整——需求明确要求正常启动进专业。
+ * 开机姿态（2026-12-06 用户重新定调，覆盖 2026-12-05 的 F6「永远专业模式」）：
+ *
+ *   1) **首次安装 / 从未选过 → 专业模式**（chat，网页 AI 露出），这是主车道；
+ *   2) **之后用户在本次会话里选了哪个模式，下次启动就按哪个模式**（记住用户的选择）。
+ *
+ * 与 2026-12-05 那版的关键差别：不再是「永远 chat」，而是「没选过才 chat」。
+ * 那一版之所以干脆不读持久化，是因为 23:22 的故障链：上次停在终端 → 写入 build →
+ * 下次开机按 build 强开 dev → `takeover = mounted && !dev.enabled` 恒为 false →
+ * 网页输入框永远不接管。注意那条链真正的病灶是**模式与通道不一致**（界面说专业、
+ * 实际 dev 开着），而不是「记住 build」本身。现在 MainLayout.onBootFinished 里
+ * `if (mode.isBuild && !dev.enabled) dev.setEnabled(true)` 已经把「build ⇒ 强制开 dev」
+ * 这条对齐补上了，所以恢复 build 不会再出现「网页看着在、其实永远不接管」的错位。
+ *
+ * 另外区分来源：只有**用户手动切换**才写盘（persist），平台为完成任务自动切通道
+ * （例如 PPT 需求自动进开发者终端）走 persist:false，不污染「用户的选择」。
  */
 function readMode(): SessionMode {
   try {
-    const v = localStorage.getItem(KEY);
-    return v === "build" ? "build" : "chat";
+    const raw = localStorage.getItem(KEY);
+    if (raw === "build" || raw === "chat") return raw;
   } catch {
-    return "chat";
+    /* 隐私模式/存储禁用：按首次安装处理 */
   }
+  return "chat";
 }
 
 export const useSessionModeStore = defineStore("sessionMode", {
@@ -37,17 +49,19 @@ export const useSessionModeStore = defineStore("sessionMode", {
     isBuild: (s): boolean => s.mode === "build",
   },
   actions: {
-    setMode(m: SessionMode) {
+    setMode(m: SessionMode, opts?: { persist?: boolean }) {
       if (this.mode === m) return;
       this.mode = m;
+      // persist:false = 平台自动切通道，不覆盖「用户上次的选择」
+      if (opts?.persist === false) return;
       try {
         localStorage.setItem(KEY, m);
       } catch {
         /* 隐私模式/存储禁用时忽略：本会话内仍生效 */
       }
     },
-    toggle() {
-      this.setMode(this.mode === "chat" ? "build" : "chat");
+    toggle(opts?: { persist?: boolean }) {
+      this.setMode(this.mode === "chat" ? "build" : "chat", opts);
     },
   },
 });

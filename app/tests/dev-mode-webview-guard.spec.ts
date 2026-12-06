@@ -30,7 +30,8 @@ describe("开发者模式幽灵窗口防护", () => {
   it("devmode.ts setEnabled(true) 双保险硬隐藏（冷启动/动态导入兜底）", () => {
     const src = read(DEVMODE);
     // setEnabled 到「下一个方法」之前；内含动态导入 webchat 的硬隐藏兜底
-    const start = src.indexOf("setEnabled(on: boolean)");
+    // 签名带 opts（V9.6 起支持 persist:false，平台自动切通道不写盘），这里只认前缀。
+    const start = src.indexOf("setEnabled(on: boolean");
     expect(start).toBeGreaterThan(-1);
     const seg = src.slice(start, src.indexOf("async ", start));
     expect(seg).toMatch(/hardHideWebview/);

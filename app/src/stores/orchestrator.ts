@@ -28,6 +28,7 @@ import { useChatStore } from "./chat";
 import { useRunStateStore } from "./runState";
 import { currentGoal } from "../utils/goalSpec";
 import { voice } from "../utils/voiceKernel";
+import { traceCall } from "../utils/trace";
 import {
   detectDomain,
   domainPlanSeed,
@@ -173,6 +174,12 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     degraded: false,
     /** 最近一次仲裁结论，便于 UI / 日志追溯 */
     lastDecision: "" as "" | "abort" | "retry",
+    /**
+     * 最近一次 dispatch 拒绝的真实原因。boolean 返回值语义过载（忙 / 中止 / 不支持 / 没接管
+     * 全都返回 false），调用方无法区分「该补发」与「绝不能补发」。
+     * 「忙」时补发 = 同一句话在网页里出现两轮（真机 12-06 00:21 复现）。
+     */
+    dispatchReject: "" as "" | "no-text" | "busy" | "unsupported" | "retrying" | "not-started",
     /** L7 当前任务的检查点 id（空 = 尚未建立） */
     runTaskId: "",
     /** L7 当前领域：code / novel / video / doc */
@@ -817,11 +824,22 @@ export const useOrchestratorStore = defineStore("orchestrator", {
      */
     async dispatch(prompt: string, wait = false): Promise<boolean> {
       const text = prompt.trim();
-      if (!text) return false;
+      this.dispatchReject = "";
+      if (!text) {
+        this.dispatchReject = "no-text";
+        return false;
+      }
+      // 【TRACE 12-06】入口探针：定位「同一句话被派发两次」的真实调用方。
+      // 纯只读、零副作用；把 TRACE_ORCH 置 false 即彻底静默。
+      traceCall("dispatch", text);
       // 重入闸门：上一轮仍 running（分析/生成/构建未结束）时拒绝新派发，防止两路并发写
       //  this.intent/phase/lastPrompt 与检查点 rs.current 的读改写竞争。对比 bootstrap/evalRunner
       //  均有前置 running 检查；快速双击 / 远程 wait=true 在途 + 本地再发都会触发。
-      if (this.running) return false;
+      if (this.running) {
+        this.dispatchReject = "busy";
+        useLogStore().push("ORCHESTRATOR", "👑 总控忙：本句未派发（拆解阶段仍在进行）", "warn");
+        return false;
+      }
       // 平台附加的「本次操作目标」只声明作用对象，不代表用户意图：
       // 意图判定 / 闲聊判定 / 需求理解一律用去掉区块后的用户原话；
       // 执行链路仍保留完整 text，目标目录不会丢。
@@ -856,6 +874,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         );
         this.phase = "aborted";
         this.running = false;
+        this.dispatchReject = "unsupported";
         return false;
       }
 
@@ -1094,6 +1113,14 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       const ok = await agent.routeAndSend(effectiveText);
       this.running = false;
       if (!ok) {
+        // 把「为什么没派发」原样转存：忙（上一轮还在网页生成）与真失败必须分开，
+        // 否则网页输入框那边会对着同一句话补发第二轮（真机 12-06 00:21 双发根因）。
+        this.dispatchReject =
+          agent.phase === "waiting"
+            ? "retrying"
+            : agent.routeReject === "busy"
+              ? "busy"
+              : "not-started";
         // 执行智能体已安排瞬态自愈重试（phase=waiting）时，绝不能把总控标成「已中止」，
         // 否则一次超时/派发抖动就会让界面误显示「已中止」并退回手动模式。
         if (agent.phase === "waiting") {

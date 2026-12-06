@@ -707,6 +707,14 @@
   });
 
   const QUIET_MS = /(^|\.)doubao\.com$/i.test(location.hostname || "") ? 5000 : 3000;
+  // 代码块「稳定即完成」判定（真机 12-06 10:0x）：
+  // DeepSeek 深度思考时回复容器里混着计时器/光标等噪声，replyText 每几百毫秒就变一次，
+  // 3 秒静默永远不到、15 秒无增长兜底也永远不到 —— 代码块明明已经吐完，
+  // 平台却一直停在「代码生成中」。这里改看**代码块自身**是否停止变化：
+  //   CODE_STABLE_MS：代码块 3 秒没变（且页面已停止生成）→ 立刻按输出结束抓取；
+  //   CODE_STABLE_FORCE_MS：页面仍显示"生成中"但代码块 8 秒没变 → 也强制抓一次（长文尾巴不拖住交付）。
+  const CODE_STABLE_MS = 3000;
+  const CODE_STABLE_FORCE_MS = 8000;
   const BASELINE_MS = 3000;   // 页面历史渲染完成后建立基线，避免把旧代码当成新输出
   const MAX_PART_CHARS = 2000; // 分段发送时每段的最大字符数（保守值：输入框字数限制通常在 2000 上下）
   const PART_WAIT_MS = 30000;  // 分段发送后等待网页开始响应/完成的上限
@@ -977,6 +985,14 @@
   let lastEarlyAt = 0;        // 「生成中提前抓取」限流
   let earlyReported = false;  // 本轮是否已打印过早抓日志
   let lastGenEndCheckAt = 0;  // 「停止生成按钮消失」结束信号检测限流（2 秒一次）
+  // 代码块「稳定即完成」看门狗（真机 12-06 10:0x）：
+  // 回复容器里混进计时器/光标时，文本会一直小幅变化，3 秒静默与 15 秒无增长都永远不触发。
+  // 这里单独跟踪「本轮新增代码块」的指纹：指纹连续 CODE_STABLE_MS 不变即视为代码已定稿。
+  let codeSig = "";           // 当前本轮代码块的指纹（块数 + 末块长度 + 末块尾部）
+  let codeSigAt = 0;          // 指纹最后一次变化的时间
+  let codeSigReportedAt = 0;  // 「代码块已稳定」提示的限流
+  let codeSigCheckedAt = 0;   // 指纹计算限流（1 秒一次，避免每 tick 读大段代码原文）
+  let copyDispatchedSeq = 0;  // 已派发 DOM 拼装兜底的提问序号：同一轮只兜一次（防连开多次编译）
   // 网页监工 Agent：当前提问是否为大屏/看板需求；等待完整输出的日志每轮只打一次
   let currentBoardReq = false;
   let monitorWaitReported = false;
@@ -1000,9 +1016,45 @@
   let partialReportedAt = 0;
   let lastUserText = "";
   let lastUserAt = 0;
+  let lastUserEmitAt = 0;      // 任意链路（回车 / 点击 / 被动兜底）最近一次回传平台的时间
+  let lastSendKey = "";        // 同一次发送可能被回车 + pointerdown + click 各触发一次：400ms 内同文本只认一次
+  let lastSendKeyAt = 0;
   let suppressUser = false;   // 平台自动发送期间抑制「用户手动提问」检测
   let suppressTimer = null;
   let tickTimer = null;
+
+  // ---------- 被动兜底（F1）：不依赖回车 / 按钮识别，直接判断「用户确实发出了新消息」 ----------
+  // 真机教训（12-05）：豆包发送键是纯图标按钮，没有 aria-label、没有「发送」文案。
+  // 点击拦截与回车拦截（要求 e.target 与 findInput() 严格相等）可能一个都不命中，
+  // 此时消息直飞网页 AI，平台 100% 失明且零日志。这里改用与站点无关的物理信号兜住：
+  //   1) 主判定：主输入框由「有字」变「空」＝网页确实接收了这次发送；
+  //   2) 增强：站点可识别的用户气泡数量增加（adapter 未配也能靠通用选择器命中）；
+  //   3) 佐证：草稿前 10 字已出现在页面文本里 / 页面文本增长 / 正在生成。
+  // 三条都不依赖按钮 DOM，识别一失手也不会整轮蒸发。
+  const PASSIVE_POLL_MS = 2000;      // 轮询间隔（2 秒，用户指定）
+  const PASSIVE_CONFIRM_MS = 2500;   // 草稿清空后等待「页面确有新内容」的确认窗口
+  const PASSIVE_DUP_MS = 8000;       // 与正常链路（回车 / 点击）去重的窗口
+  const PASSIVE_TEXT_MIN = 4;        // 与 userPrompt / userSubmitIntent 同一门槛
+  const USER_BUBBLE_SEL =
+    '[data-testid*="send_message"], [data-testid*="send-message"], ' +
+    '[data-testid*="user_message"], [class*="send-message"], [class*="send_message"], ' +
+    '[class*="user-message"], [class*="userMessage"], [data-role="user"]';
+  let passivePollAt = 0;
+  let passiveDraft = "";        // 上一次轮询看到的主输入框草稿
+  let passivePending = "";      // 草稿被清空后、等待页面佐证的文本
+  let passivePendingAt = 0;
+  let passiveBaseLen = 0;       // 草稿清空那一刻的页面文本长度
+  let passiveLastEmitAt = 0;    // 被动兜底上次回传时间（同文本 10s 内不重复）
+  let passiveLastEmitText = "";
+  let passiveBubbleCount = -1;  // 疑似用户气泡数量；-1 = 基线未建立（历史气泡不算新消息）
+  // 平台最后一次注入输入框的文本：分段发送可能持续 15 秒以上（抑制窗已过期），
+  // 此时「输入框清空」仍是平台自己发的，绝不能当成用户需求再派发一遍。
+  let platformDraftText = "";
+  let platformDraftAt = 0;
+  // 本轮是否期待网页吐出代码块。平台注入的协议里带 "action": chat/analyze 时，
+  // 网页给的是**文字结论**，抓不到代码块属于预期结果，绝不能按「抓码失败」熔断报错
+  // （真机 12-06 00:21：「帮我看看今天有哪些待办事项」被判代码任务 → 3 连报错 → 中止）。
+  let turnExpectsCode = true;
   // 平台接管：true 时网页输入框的手动发送会被拦下，先交给平台注入系统协议再统一发送。
   // 由 Rust set_web_takeover 命令在专业模式挂载后开启；默认 false，保持纯网页聊天可用。
   let takeOverUserSend = false;
@@ -1044,6 +1096,15 @@
 
   function status(stage, message) {
     emit("web-ai-status", { stage: stage, message: message || "", ts: Date.now(), seq: promptSeq });
+  }
+
+  /**
+   * 桥接调试日志（F4：任何「跳过 / 放行」都必须留痕）。
+   * 走 web-ai-status 的 bridge-debug 阶段，前端会落到运行日志；
+   * 绝不静默 return —— 真机排查时「没日志」等于「没发生」，无法定位。
+   */
+  function bridgeLog(msg) {
+    status("bridge-debug", "[WEB-BRIDGE] " + String(msg == null ? "" : msg));
   }
 
   // ---------- 用户手动提问检测 ----------
@@ -1133,6 +1194,37 @@
     return text;
   }
 
+  /**
+   * 跳过整份代码开头的空行与注释行（`// ...`、`/* ... *\/`）。
+   * 真机 12-06 11:12：AI 在文件头写 `// filename=src/main.cpp`，旧的「开头必须是
+   * #include / int main」判定把它当「中段残片」，导致完整程序被反复判残缺、连开三次编译。
+   */
+  function stripLeadingComments(code) {
+    const lines = String(code == null ? "" : code).split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (!t) { i += 1; continue; }
+      if (t.startsWith("//") || t.startsWith("#!")) { i += 1; continue; }
+      if (t.startsWith("/*")) {
+        while (i < lines.length && lines[i].indexOf("*/") < 0) i += 1;
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    return lines.slice(i).join("\n");
+  }
+
+  /**
+   * 回复区底部的「操作栏」文本（复制 / 重新生成 / 点赞 …）。
+   * DeepSeek 的 reply_selector 里有很宽的 `div[class*='ds']`，会把答案下方的按钮条也匹配进来；
+   * 旧实现取「最后一个非空容器」→ 抓到的是「复制 重新生成」，于是整轮都以为网页没产出
+   * （真机 12-06 10:0x：代码已在页面上，平台一直停在「代码生成中」）。
+   */
+  const REPLY_CHROME_TEXT =
+    /^(?:复制|下载|重新生成|重试|编辑|删除|分享|点赞|点踩|赞|踩|copy|download|regenerate|retry|edit|delete|share)(?:[\s\u00b7·|，,、/]+(?:复制|下载|重新生成|重试|编辑|删除|分享|点赞|点踩|赞|踩|copy|download|regenerate|retry|edit|delete|share))*$/i;
+
   /** 网页当前回复区域的全文（优先取最后一个非空回复容器；容器失效时全页扫描） */
   function replyText() {
     const roots = replyRoots();
@@ -1143,7 +1235,12 @@
       if (root === document.body || root === document.documentElement) return pageText();
       const t = plainText(root);
       // 容器可能把输入框也包进去：剔除输入框里的文本（否则会把系统提示词当成 AI 回复）
-      if (t.trim()) return stripComposerText(t);
+      if (!t.trim()) continue;
+      const clean = stripComposerText(t);
+      if (!clean.trim()) continue;
+      // 命中的是答案下方操作栏（复制/重新生成…）：不是回复正文，继续往前找真正的回复容器
+      if (REPLY_CHROME_TEXT.test(clean.replace(/\s+/g, " ").trim())) continue;
+      return clean;
     }
     return pageText();
   }
@@ -1262,6 +1359,12 @@
     growthAccumAt = Date.now();
     lastMeaningfulGrowthAt = Date.now();
     lastStallReportAt = 0;
+    // 代码块稳定看门狗：新一轮从零开始计时（旧轮代码指纹不能复用）
+    codeSig = "";
+    codeSigAt = 0;
+    codeSigReportedAt = 0;
+    codeSigCheckedAt = 0;
+    copyDispatchedSeq = 0; // 新一轮：允许再兜一次
     lastCode = extractCode(lastReplyText);
     lastGrowthAt = Date.now();
     emptyStreak = 0; // 新一轮提问：空抓计数与熔断状态清零
@@ -1275,8 +1378,12 @@
     if (t.length < 4) return; // 过短的内容（单个数字、确认等）不视为新需求
     const now = Date.now();
     if (t === lastUserText && now - lastUserAt < 3000) return; // 回车+点击发送造成的重复
+    // 用户手打的这条没有平台协议：回到「默认期待代码」的老行为，
+    // 避免上一轮的 action=chat 把这一轮的抓码也关掉。
+    turnExpectsCode = true;
     lastUserText = t;
     lastUserAt = now;
+    lastUserEmitAt = now;   // 正常链路已回传：被动兜底 8 秒内不重复上报名同一轮
     currentBoardReq = BOARD_INTENT_RE.test(t);
     lastPromptAt = now;
     promptSeq += 1;
@@ -1299,6 +1406,8 @@
     const t = String(text == null ? "" : text).trim();
     if (t.length < 4) return; // 与 userPrompt 同门槛：过短内容不当作新需求
     const now = Date.now();
+    // 用户手打的内容本身不含平台协议：先回到「期待代码」，等平台注入协议时再按 action 覆盖
+    turnExpectsCode = true;
     // 平台还在处理上一条：继续拦截，绝不再发第二条并行任务
     if (submitHeld && now - submitHeldAt < SUBMIT_HOLD_MS) {
       status("user-submit-waiting", "上一条需求仍在处理中，请稍候…");
@@ -1311,6 +1420,7 @@
     armSubmitWatchdog();
     lastSubmitIntentText = t;
     lastSubmitIntentAt = now;
+    lastUserEmitAt = now;   // 拦截成功也算「平台已知道这句需求」
     emit("web-ai-user-submit", { text: t.slice(0, 500), ts: now });
     status("user-submit-held", "已拦下网页发送，平台正在注入协议…");
   }
@@ -1341,8 +1451,19 @@
   /** 手动发送的统一入口：接管开启则拦截，否则维持原来的「已发送后被动接管」 */
   function handleUserSend(e, text) {
     const t = String(text == null ? "" : text).trim();
+    const now = Date.now();
+    // 同一次发送可能被回车 / pointerdown / click 三次手势各触发一次：
+    // 400ms 内同文本只认一次，避免「已拦下」与「上一条仍在处理」两条状态互相打架。
+    if (t && t === lastSendKey && now - lastSendKeyAt < 400) return;
+    lastSendKey = t;
+    lastSendKeyAt = now;
     // 过短内容（确认、单个数字等）不是新需求：无论是否接管都必须放行，不能把用户的话吞掉
     if (!takeOverUserSend || t.length < 4) {
+      if (t.length < 4) {
+        bridgeLog("拦截跳过：文本过短（" + t.length + " 字，阈值 4），放行给网页 AI");
+      } else {
+        bridgeLog("接管未开启（终端模式 / 网页车道关闭），按被动方式回传平台");
+      }
       userPrompt(t);
       return;
     }
@@ -1354,31 +1475,262 @@
     userSubmitIntent(text);
   }
 
+  /**
+   * F3：点击是否落在「输入框右下角发送热区」。
+   * 专治豆包这类纯图标发送键（无 aria-label / 无「发送」文案 / 无 data-testid）：
+   * 只要手势落在输入框右下角一块 90px 量级的矩形里，就按发送处理，不再依赖按钮标签。
+   * 点在可编辑区本身（输入框空白）不算，避免把「点输入框想继续打字」误判成发送。
+   */
+  function hitSendHotzone(e, el) {
+    const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!r || !r.width || !r.height) return false;
+    const x = Number(e.clientX) || 0;
+    const y = Number(e.clientY) || 0;
+    if (!x || !y) return false;
+    // 输入框右边界往左 130px、下沿上下各留少量余量：覆盖站点把发送键画在框内右下角的情况
+    const left = Math.max(r.left, r.right - 130);
+    const right = r.right + 52;
+    const top = r.bottom - 72;
+    const bottom = r.bottom + 40;
+    if (x < left || x > right || y < top || y > bottom) return false;
+    if (isComposer(e.target)) return false; // 点的是可编辑区本身：用户想继续输入
+    return true;
+  }
+
   onDoc("keydown", function (e) {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
-    if (suppressUser || !isComposer(e.target)) return;
+    if (!isComposer(e.target)) return;
+    const v = String(valueOf(e.target) || "").trim();
+    if (!v) return; // 空输入的回车不是需求，也不打日志（否则每次换行都刷屏）
+    // F4：抑制窗不再静默（真机 12-05 的「点了没反应也没日志」就是这里）
+    if (suppressUser) {
+      bridgeLog("拦截跳过：15 秒平台代发抑制窗内（回车，草稿 " + v.length + " 字）；被动兜底仍可接管");
+      return;
+    }
     // 只认主输入框：搜索框、重命名会话等其它输入控件的回车不能触发托管
-    if (e.target !== findInput()) return;
-    const v = valueOf(e.target).trim();
-    if (v) handleUserSend(e, v);
+    if (e.target !== findInput()) {
+      bridgeLog("拦截跳过：回车目标不是主输入框（" + (e.target.tagName || "?") + "），交由被动兜底");
+      return;
+    }
+    handleUserSend(e, v);
   }, true);
 
   onDoc("click", function (e) {
-    if (suppressUser) return;
+    if (suppressUser) return; // 平台代发期间它自己也会点发送，不算用户手势
+    const el = findInput();
+    if (!el) return;
     const target = e.target && e.target.closest
       ? e.target.closest('button, [role="button"], [aria-label]')
       : null;
-    if (!target) return;
-    if (isDisabled(target)) return;
-    const el = findInput();
-    if (!el) return;
+    if (target && isDisabled(target)) return;
     const sendBtn = findSendButton(el);
-    const isSend = /(发送|send)/.test(labelOf(target)) ||
-      target === sendBtn || (sendBtn && sendBtn.contains(target));
-    if (!isSend) return;
-    const v = valueOf(el).trim();
+    const isSend = !!target && (
+      /(发送|send)/.test(labelOf(target)) ||
+      target === sendBtn || (sendBtn && sendBtn.contains(target))
+    );
+    const v = String(valueOf(el) || "").trim();
+    if (!isSend) {
+      // F3 扩面：标签没命中，但手势落在右下角热区 → 照样当发送
+      if (!v) return;
+      if (!hitSendHotzone(e, el)) return;
+      bridgeLog("点击未命中按钮标签，按「右下角热区」判定为发送（F3 扩面）");
+      handleUserSend(e, v);
+      return;
+    }
     if (v) handleUserSend(e, v);
   }, true);
+
+  // F3：pointerdown / mousedown 早于 click —— 站点在 pointerdown 阶段就提交时，
+  // click 根本不会到达（或被 stopPropagation 截断），只监听 click 一定漏。
+  function onSendGesture(e) {
+    if (suppressUser) return;
+    const el = findInput();
+    if (!el) return;
+    const v = String(valueOf(el) || "").trim();
+    if (!v) return;
+    if (!hitSendHotzone(e, el)) return;
+    bridgeLog("发送手势（" + e.type + "）落在输入框右下角热区，按发送处理");
+    handleUserSend(e, v);
+  }
+  onDoc("pointerdown", onSendGesture, true);
+  onDoc("mousedown", onSendGesture, true);
+
+  /**
+   * 实时草稿（F1 的关键补强）：
+   * 2 秒轮询在「输入后立刻回车」时会漏掉草稿 —— 轮询还没跑到，输入框已经清空了。
+   * 这里在 input 事件上即时记录最新草稿，让「有字 → 空」这个判定永远拿得到原文。
+   * 只记录非空值：清空动作留给 passivePoll 与上一次非空值做对比。
+   */
+  onDoc("input", function (e) {
+    const el = e.target;
+    if (!el || !isComposer(el)) return;
+    const v = String(valueOf(el) || "").replace(/\u200b/g, "").trim();
+    if (v) passiveDraft = v;
+  }, true);
+
+  // ---------- F1 被动兜底：每 2 秒确认「用户是不是真的发出去了」 ----------
+
+  /** 页面上（输入框之外）疑似「用户气泡」的节点；命中第一组同类结构即返回，避免重复计数 */
+  function userBubbleNodes() {
+    // 气泡必须位于输入框上方，且不是「发送/停止/复制」这类按钮文案：
+    // 否则 data-testid 里带 send 字样的按钮容器会被当成新消息，误派发一轮空需求。
+    const input = findInput();
+    const inputTop = input ? input.getBoundingClientRect().top : Infinity;
+    const BUTTON_TEXT_RE =
+      /^(发送|发送中|停止|停止生成|复制|复制代码|重新生成|重试|编辑|删除|分享|点赞|点踩|send|stop|copy|retry|edit|delete|share)$/i;
+    const groups = String(USER_BUBBLE_SEL).split(",");
+    for (let i = 0; i < groups.length; i++) {
+      const sel = groups[i].trim();
+      if (!sel) continue;
+      const list = selectAll(sel).filter(function (el) {
+        if (!visible(el)) return false;
+        if (insideComposer(el)) return false;
+        const t = String(el.innerText || el.textContent || "").trim();
+        if (t.length < 4 || t.length > 4000) return false;
+        if (BUTTON_TEXT_RE.test(t)) return false;
+        // 在输入框下方（工具栏 / 按钮行）的不算用户消息
+        const r = el.getBoundingClientRect();
+        if (r.top >= inputTop) return false;
+        return true;
+      });
+      if (list.length) return list;
+    }
+    return [];
+  }
+
+  /** 页面上是否已经出现这段草稿（发送成功的强佐证；只比前 10 字，避开气泡截断/「展开」） */
+  function draftOnPage(draft) {
+    try {
+      const probe = String(draft || "").slice(0, 10).replace(/\s+/g, " ").trim();
+      if (probe.length < 4) return false;
+      const body = document.body ? String(document.body.innerText || "") : "";
+      return body.replace(/\s+/g, " ").indexOf(probe) >= 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * 被动兜底接管：把「平台没被告知、但用户确实发出去了」的那一轮捞回来。
+   * 与普通被动路径（userPrompt）同一入口，后续抓码/监工全部照旧。
+   */
+  function passiveTakeOver(text, why) {
+    const t = String(text == null ? "" : text).trim();
+    if (t.length < PASSIVE_TEXT_MIN) {
+      bridgeLog("被动兜底跳过：文本过短（" + t.length + " 字）");
+      return;
+    }
+    // 平台自己发的协议文本一定带系统标记：绝不能当用户需求再派发一遍
+    if (isSystemPromptText(t)) {
+      bridgeLog("被动兜底跳过：内容是平台系统协议（非用户输入）");
+      return;
+    }
+    const now = Date.now();
+    if (now - lastUserEmitAt < PASSIVE_DUP_MS) {
+      bridgeLog(
+        "被动兜底跳过：正常链路已在 " + Math.round((now - lastUserEmitAt) / 1000) + " 秒内回传本轮",
+      );
+      return;
+    }
+    if (t === passiveLastEmitText && now - passiveLastEmitAt < 10000) return;
+    passiveLastEmitText = t;
+    passiveLastEmitAt = now;
+    lastUserEmitAt = now;
+    bridgeLog("被动兜底接管（" + why + "）：" + t.slice(0, 40));
+    status("passive-takeover", "被动兜底：网页已发出新消息，平台重新接管本轮需求");
+    userPrompt(t);
+  }
+
+  /** 这段草稿是否就是平台注入过的文本（比前缀，兼容编辑器截断/换行差异） */
+  function draftIsPlatformText(draft, platformText) {
+    const norm = function (s) { return String(s || "").replace(/\s+/g, " ").trim(); };
+    const a = norm(draft);
+    const b = norm(platformText);
+    if (!a || !b) return false;
+    const n = Math.min(24, a.length, b.length);
+    if (n < 4) return false;
+    return a.slice(0, n) === b.slice(0, n);
+  }
+
+  function passivePoll() {
+    const now = Date.now();
+    if (now - passivePollAt < PASSIVE_POLL_MS) return;
+    passivePollAt = now;
+
+    // ① 增强判定：用户气泡数量增加（首轮只建基线，历史气泡绝不算新消息）
+    try {
+      const bubbles = userBubbleNodes();
+      if (passiveBubbleCount < 0) {
+        passiveBubbleCount = bubbles.length;
+      } else if (bubbles.length > passiveBubbleCount) {
+        passiveBubbleCount = bubbles.length;
+        const last = bubbles[bubbles.length - 1];
+        const t = String(last ? last.innerText || last.textContent || "" : "").trim();
+        if (t.length >= PASSIVE_TEXT_MIN) {
+          if (suppressUser) bridgeLog("被动兜底跳过：气泡新增但处于平台代发抑制窗内");
+          else passiveTakeOver(t, "用户气泡新增");
+        }
+      } else {
+        passiveBubbleCount = bubbles.length;
+      }
+    } catch (e) { /* 选择器异常不影响主判定 */ }
+
+    // ② 主判定：主输入框「有字 → 空」= 网页接收了这次发送（与站点 DOM 无关）
+    const el = findInput();
+    if (!el) {
+      // 输入框不可用（非聊天页 / 正在导航）：这一轮不做主判定，避免把「找不到输入框」当清空
+      passiveDraft = "";
+      return;
+    }
+    const draft = String(valueOf(el) || "").replace(/\u200b/g, "").trim();
+    if (passiveDraft.length >= PASSIVE_TEXT_MIN && !draft) {
+      // 平台代发（含超过 15 秒抑制窗的分段尾段）自己清空输入框：不是用户发送
+      const platformEcho =
+        !!platformDraftText &&
+        now - platformDraftAt < 180000 &&
+        draftIsPlatformText(passiveDraft, platformDraftText);
+      if (suppressUser || platformEcho) {
+        if (platformEcho && !suppressUser) {
+          bridgeLog("输入框清空但内容与平台注入文本一致（分段尾段），不算用户发送");
+        }
+        passivePending = "";
+        passivePendingAt = 0;
+      } else {
+        passivePending = passiveDraft;
+        passivePendingAt = now;
+        try { passiveBaseLen = watchText().length; } catch (e) { passiveBaseLen = 0; }
+        bridgeLog("检测到主输入框被清空（草稿 " + passiveDraft.length + " 字），等待页面佐证…");
+        let generating = false;
+        try { generating = isGenerating(); } catch (e) { generating = false; }
+        if (generating || draftOnPage(passiveDraft)) {
+          passiveTakeOver(passiveDraft, "草稿清空且页面已出现该内容");
+          passivePending = "";
+          passivePendingAt = 0;
+        }
+      }
+    }
+    // 草稿又出现了：用户只是「清空重输」，取消待确认，绝不接管
+    if (passivePending && draft) {
+      passivePending = "";
+      passivePendingAt = 0;
+    }
+    passiveDraft = draft;
+
+    // ③ 待确认窗口到期：页面确有增长才算发送，否则只当用户删了草稿
+    if (passivePending && now - passivePendingAt >= PASSIVE_CONFIRM_MS) {
+      let grew = false;
+      try { grew = watchText().length > passiveBaseLen + 2; } catch (e) { grew = false; }
+      let generating = false;
+      try { generating = isGenerating(); } catch (e) { generating = false; }
+      if (grew || generating || draftOnPage(passivePending)) {
+        passiveTakeOver(passivePending, "草稿清空 + 页面增长");
+      } else {
+        bridgeLog("草稿被清空但页面没有任何新内容，判定为用户删除草稿，不接管");
+      }
+      passivePending = "";
+      passivePendingAt = 0;
+    }
+  }
 
   // ---------- 手动复制：指哪打哪的精准提取 ----------
 
@@ -1617,6 +1969,19 @@
     return bestCodeOf(list);
   }
 
+  /**
+   * 本轮新增代码块的「指纹」：块数 + 末块长度 + 末块尾部 64 字。
+   * 只看代码块本身，不受回复容器里计时器/光标/「生成中」等噪声影响。
+   * 返回 "" 表示页面上暂时没有本轮新增代码块。
+   */
+  function codeStabilitySig() {
+    let list = [];
+    try { list = collectPreCandidates(document); } catch (e) { return ""; }
+    if (!list.length) return "";
+    const last = list[list.length - 1] || "";
+    return list.length + ":" + last.length + ":" + last.slice(-64);
+  }
+
   function looksLikeCpp(text) {
     return /(^|\n)\s*#include\s*[<"]/.test(text) ||
       /\bint\s+main\s*(\(|$)/.test(text) ||
@@ -1724,16 +2089,59 @@
 
   /** 抓取结果后处理：C++ 包装的 HTML 一律解包（节流日志，避免每轮刷屏） */
   let unwrapReportedAt = 0;
+  /**
+   * 修复「尖括号被网页渲染吞掉」的 #include。
+   *
+   * 真机 12-06 10:0x：DeepSeek 吐了约 300 行 C++ 文本计算器，DOM 里 `#include <iostream>`
+   * 被当成 HTML 标签吃掉，只剩一行孤零零的 `#include` → 校验判「整份代码里没有任何
+   * #include」→ 误判源头残缺 → 走复制兜底点网页「复制」→ 触发 WebView2 剪贴板权限弹窗
+   * → 整轮卡死，平台一直显示「代码生成中」。
+   *
+   * 这里按代码里真实用到的符号把常见头文件补回来；判断不出来就补 <iostream>
+   * （C++ 控制台程序的最小集），宁可多一行冗余 include（有 include guard，不会冲突），
+   * 也不要把一份完整程序误判成残片再拖死整轮。
+   */
+  function repairSwallowedIncludes(code) {
+    const src = String(code || "");
+    if (!src) return src;
+    // 只有出现「被吞的 include」（行尾就是 #include，后面什么都没有 / 只剩注释）才修
+    const EATEN = /(^|\n)[ \t]*#[ \t]*include[ \t]*(?:\/\/[^\n]*)?(?=\n|$)/g;
+    if (!EATEN.test(src)) return src;
+    EATEN.lastIndex = 0;
+    const lower = src.toLowerCase();
+    const need = [];
+    const add = function (sym, head) {
+      if (lower.indexOf(sym) >= 0 && need.indexOf(head) < 0) need.push(head);
+    };
+    add("cout", "iostream"); add("cin", "iostream"); add("cerr", "iostream");
+    add("std::string", "string"); add("string", "string");
+    add("vector<", "vector"); add("map<", "map"); add("unordered_map", "unordered_map");
+    add("set<", "set"); add("queue<", "queue"); add("stack<", "stack"); add("deque<", "deque");
+    add("sqrt(", "cmath"); add("pow(", "cmath"); add("abs(", "cstdlib");
+    add("setw(", "iomanip"); add("setprecision", "iomanip"); add("std::fixed", "iomanip");
+    add("sort(", "algorithm"); add("ifstream", "fstream"); add("ofstream", "fstream");
+    add("thread", "thread");
+    if (!need.length) need.push("iostream");
+    let n = 0;
+    const fixed = src.replace(EATEN, function (line) {
+      const head = need[n] || need[need.length - 1];
+      n += 1;
+      return line.replace(/#[ \t]*include[ \t]*(?:\/\/[^\n]*)?$/, "#include <" + head + ">");
+    });
+    status("include-repaired", "[RPA] 检测到 " + n + " 处尖括号被网页吞掉的 #include，已按用到的符号补回：" + need.slice(0, n).join(", "));
+    return fixed;
+  }
+
   function unwrapCppHtml(code) {
     const t = String(code || "");
-    if (!isCppWrappingHtml(t)) return t;
+    if (!isCppWrappingHtml(t)) return repairSwallowedIncludes(t);
     const inner = unwrapHtmlFromCpp(t);
     const now = Date.now();
     if (now - unwrapReportedAt > 2000) {
       unwrapReportedAt = now;
       status("html-unwrapped", "[RPA] 检测到 C++ 包装的 HTML，已自动解包为纯网页代码。");
     }
-    return inner;
+    return repairSwallowedIncludes(inner);
   }
 
   /** 当前提问之后新增的回复文本（避免把上一轮的旧代码块拼进来） */
@@ -1895,13 +2303,19 @@
     /^\s*深度思考\s*$/,
     /^\s*消耗\s*\d+(\.\d+)?\s*$/,
     /^\s*复制\s*$/,
+    // 真机 12-06 11:12：DOM 抓码把代码块表头也带进来了（"cpp / 复制 / 下载"）。
+    // "cpp" 和 "复制" 原本就在噪声表里，"下载" 漏了 → 起始行落到"下载"上，
+    // 校验判「C++ 开头不是代码起始行」→ 误走复制兜底 → 同一秒连开 3 次编译。
+    /^\s*(下载|复制代码|下载代码|copy|download|copy code|copy as text)\s*$/i,
     /^\s*webtoexe-prompt-\d+\.txt\s*$/i,
     /^\s*txt\s*$/i,
     /^\s*(cpp|c\+\+|python|py|html|htm|js|ts|javascript|typescript|bash|sh|json|xml|css|sql|java|go|rs|rust)\s*$/i,
     /^\s*附件包含[^\n]*$/,
   ];
   /** 第一行「看起来确实是代码」的特征 */
-  const CODE_START_LINE = /^\s*(#include\s*[<"]|#define\s|#pragma\s|using\s+namespace|int\s+main\s*\(|typedef\s|static\s|const\s|class\s|struct\s|namespace\s|template\s*<|extern\s|import\s|from\s|def\s|async\s+def|public\s|private\s|<!doctype|<html|<head|<body|<script|<style|<div|@media|\/\/|\/\*|function\s|var\s|let\s|const\s+\w+\s*=|\};?$|\}|\/\/)/i;
+  // 注意 `#include\s*(?:[<"]|$)`：网页把 `<iostream>` 当 HTML 标签吞掉后只剩一行 `#include`，
+  // 这里必须仍认它是代码起始行，否则 stripCodeNoise 会把这行当噪声删掉，后面的修复就没原料了。
+  const CODE_START_LINE = /^\s*(#include\s*(?:[<"]|$)|#define\s|#pragma\s|using\s+namespace|int\s+main\s*\(|typedef\s|static\s|const\s|class\s|struct\s|namespace\s|template\s*<|extern\s|import\s|from\s|def\s|async\s+def|public\s|private\s|<!doctype|<html|<head|<body|<script|<style|<div|@media|\/\/|\/\*|function\s|var\s|let\s|const\s+\w+\s*=|\};?$|\}|\/\/)/i;
 
   function isCodeNoiseLine(s) {
     const line = String(s || "");
@@ -2016,7 +2430,45 @@
     const now = Date.now();
     if (now - lastTickAt < TICK_MIN_MS) return;
     lastTickAt = now;
+    // F1 被动兜底放在最前面：不受后面任何一个 return 影响，
+    // 即使本轮进入看门狗/超时/漂移分支，也能把「用户已发出、平台未知」的需求捞回来。
+    try { passivePoll(); } catch (e) { /* 兜底自身异常绝不能打断抓码主链 */ }
     if (reportSessionDrift()) return;
+
+    // 【代码块稳定 = 输出结束】真机 12-06 10:0x：DeepSeek 开了深度思考后，回复容器里混着
+    // 计时器/光标的微变化，3 秒静默与 15 秒无增长兜底全部失效（文本一直在变），
+    // 但页面上的代码块其实早就吐完了 —— 平台就永远停在「代码生成中」。
+    // 这里单独盯「本轮新增代码块的指纹」：连续 CODE_STABLE_MS 不变即判定写完、立刻抓取。
+    if (lastPromptAt > 0 && capturedSeq < promptSeq && abortedSeq < promptSeq && !partsActive
+      && now - codeSigCheckedAt >= 1000) {
+      codeSigCheckedAt = now; // 指纹要读代码块原文，1 秒算一次足够（tick 本身 150ms 一次）
+      const sig = codeStabilitySig();
+      if (sig !== codeSig) {
+        codeSig = sig;
+        codeSigAt = now;
+      } else if (sig && codeSigAt > 0 && now - codeSigAt >= CODE_STABLE_MS) {
+        const stableFor = now - codeSigAt;
+        // isGenerating 是全页扫描，代价较大：只在稳定窗口到点后才算一次
+        const pageStillWriting = isGenerating();
+        const fencesClosed = pageStillWriting ? allFencesClosed(replyText()) : true;
+        // 页面仍显示生成中时，只有代码围栏全部闭合（不是半截）且已稳定更久才强制抓一次
+        if (!pageStillWriting || (stableFor >= CODE_STABLE_FORCE_MS && fencesClosed)) {
+          codeSigAt = now; // 本次已尝试：下一个稳定窗口再抓，避免每 tick 重复触发
+          if (now - codeSigReportedAt >= 15000) {
+            codeSigReportedAt = now;
+            status(
+              "code-stable",
+              "[RPA] 代码块已 " + Math.round(stableFor / 1000) + " 秒无变化"
+                + (pageStillWriting ? "（页面仍显示生成中，围栏已闭合）" : "")
+                + "，判定网页输出结束，立即抓取…",
+            );
+          }
+          if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+          tryCapture(true);
+          return;
+        }
+      }
+    }
 
     // 【网页监工硬兜底 · V8.1.2】已经开始出字，但 15 秒没有任何新字符：
     // 先强制抓取一次；抓不到就立刻熔断并报错。绝不允许「结构未闭合」把流程无限期挂死。
@@ -2546,6 +2998,30 @@
   var captchaNotifiedSeq = -1;
 
   function reportEmpty(full, why) {
+    // 抓到的是「平台自己发出去的那段协议气泡」——它也在消息流里，但绝不是 AI 回复。
+    // 以前这种情况下会连计 3 次空轮并熔断中止（真机 12-06 06:14：预览全是
+    // {"action":"create","goal":"写一个…，用户以为平台死了）。这里只等、不计数。
+    const echoHead = String(platformDraftText || "").slice(0, 60);
+    const fullStr = String(full || "");
+    if (echoHead.length >= 24 && fullStr.indexOf(echoHead) >= 0 && fullStr.indexOf("```") < 0) {
+      status("capture-echo", "[RPA] 当前只抓到平台自己的提问回显，继续等网页真正回答…");
+      scheduleRetry();
+      return;
+    }
+    // 对话/分析轮：网页给的是文字结论，没有代码块属于**预期结果**。
+    // 旧逻辑在这里连报 3 次「未能提取到代码」并中止，把正常回答当故障
+    // （真机 12-06 00:21：「帮我看看今天有哪些待办事项」被判代码任务 → 3 连报错 → 中止）。
+    if (!turnExpectsCode) {
+      const textPreview = headPreview(full) || "(空)";
+      capturedSeq = promptSeq; // 本轮到此收尾，后续静默不再重复抓取
+      if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      status(
+        "text-answer",
+        "[RPA] 本轮为对话/分析（协议 action≠create）：按文本结论收尾，不抓代码 · " + textPreview,
+      );
+      return;
+    }
     emptyStreak += 1;
     const preview = headPreview(full) || "(空)";
     if (emptyStreak >= MAX_EMPTY_STREAK) {
@@ -2667,7 +3143,9 @@
       // 通篇没有 #include —— 判成「完整」直接送编译，语法预检必挂，白烧一轮编译又打回。
       // 整份程序（>800 字）必须能从顶部正常起头，否则就是抓到中段残片。
       if (String(code).length > 800) {
-        const head = String(code).replace(/\u00a0/g, " ").trimStart().slice(0, 120);
+        // 开头的空行/注释不算「残片」：AI 常写 `// filename=src/main.cpp` 这类头部注释，
+        // 旧逻辑只认 #include / int main 起始，把完整程序误判成中段残片。
+        const head = stripLeadingComments(String(code).replace(/\u00a0/g, " ")).trimStart().slice(0, 120);
         if (!/^(#\s*include|#\s*pragma|#\s*define|#\s*ifndef|#\s*if|using\s+namespace|typedef|class\s|struct\s|template|extern\s|namespace\s|int\s+main|#include)/.test(head)) {
           return "C++ 开头不是代码起始行（抓到的是中段残片，缺 #include/声明头）";
         }
@@ -2886,6 +3364,10 @@
       // 前端不做任何截断校验，全部交给后端 refine_web_code 缝合。
       raw: lastReplyText,
     });
+    // 网页吐完长代码后自己会停在代码块位置，底部输入框被顶出视口 —— 用户看到的就是
+    // 「输入框消失了，没法接着对话」（真机 06:38 现场）。回传后把输入框拉回可视区：
+    // 只滚容器、不抢焦点、不打断用户正在读的内容（输入框还有可见部分就不动）。
+    try { setTimeout(ensureComposerVisible, 400); } catch (e) {}
     // 说真话：这里复核一次（early/webview 上游已校验，force-brace/forced 是"明知存疑也放行"）。
     // 过去无论校验结果如何一律打「代码校验通过」→ 真机复盘时属于说谎日志（11-19 发现）。
     let verdict = "";
@@ -2969,12 +3451,25 @@
   }
 
   /**
-   * 依次点击本轮回复里各代码块的「复制」按钮，每块回传一条 copy-block 事件：
-   * 平台收到后读系统剪贴板拿到站点原文（比 DOM innerText 更干净），
-   * 无按钮的块直接带上 DOM 文本，最后在平台侧按顺序拼装。
+   * 依次收集本轮回复里各代码块的 DOM 原文，每块回传一条 copy-block 事件，
+   * 平台按顺序拼装后再进编译。
+   *
+   * 【真机 12-06 10:1x】旧实现会点击网页自己的「复制」按钮、让平台读系统剪贴板取"更干净"的原文。
+   * 但 WebView2 会因此弹出「chat.deepseek.com 想要 查看复制到剪贴板的文本和图像」权限框，
+   * 整个页面被挡住、后续抓码全停 —— 一次兜底反而把交付主线按死。
+   * 现改为**纯 DOM 取码**：不点网页按钮、不碰网页剪贴板权限（平台侧自己读 DOM 文本）。
+   * 尖括号被吞等 DOM 层面损坏，由 repairSwallowedIncludes 在主链路修复。
    */
   function copyAllBlocks() {
     if (reportSessionDrift()) return;
+    // 【一轮只兜一次】真机 12-06 11:12：主链路判"残缺"→兜底、静默再判→兜底、代码块稳定再判→兜底，
+    // 同一秒连发 3 次 copy-block，平台连开 3 次编译（第 3 次还会终止"旧构建"，把刚起的
+    // g++ 一起打死，表现为退出码 5 + 零输出）。这里一旦派出过兜底就收手：
+    // 后续交给平台的拼装→编译链路，不再重复取码。
+    if (promptSeq > 0 && copyDispatchedSeq >= promptSeq) {
+      bridgeLog("[RPA] 本轮已派发过 DOM 拼装兜底，跳过重复取码（防连开多次编译）");
+      return;
+    }
     const root = copyFallbackRoot();
     if (!root) {
       emit("web-ai-status", {
@@ -2986,11 +3481,13 @@
     const pres = selectAllWithin(root, "pre").filter(visible);
     const blocks = [];
     for (let i = 0; i < pres.length; i++) {
-      const code = codeOfBox(pres[i]) || pres[i].innerText || "";
+      // 代码块表头（语言标签 / 复制 / 下载）会被 innerText 一起带进来：先剔噪声行，
+      // 否则下游按「开头不是代码起始行」判残缺（真机 12-06 11:12）。
+      const code = stripCodeNoise(codeOfBox(pres[i]) || pres[i].innerText || "");
       if (!code || (!looksLikeCode(code) && !looksLikeHeader(code))) continue;
       // 与 DOM 主扫描同口径：历史代码、输入框和系统提示词不得混入本轮复制兜底。
       if (isOldCodeText(code) || insideComposer(pres[i]) || isSystemPromptText(code)) continue;
-      blocks.push({ code: code, btn: findCopyButton(pres[i]) });
+      blocks.push(code);
     }
     if (!blocks.length) {
       emit("web-ai-status", {
@@ -3000,32 +3497,32 @@
       return;
     }
     const total = blocks.length;
-    let i = 0;
-    (function next() {
-      if (i >= total) return;
-      const b = blocks[i];
-      const index = i;
-      i += 1;
-      const hasBtn = !!b.btn;
-      if (hasBtn) {
-        try { b.btn.click(); } catch (e) { /* 站点按钮异常不影响兜底 */ }
-      }
-      // 给站点异步写剪贴板留时间；无按钮的块立即上报
+    copyDispatchedSeq = promptSeq;
+    // 兜底已接手本轮取码：主链路（静默/提前/稳定看门狗）收手，避免重复抓取与多轮编译。
+    capturedSeq = promptSeq;
+    if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    // 先报「已开始」，平台据此把兜底状态置忙（桥接自己发起的兜底不能被平台当成野生事件丢掉）
+    emit("web-ai-status", {
+      stage: "copy-fallback-start",
+      message: "开始按 DOM 拼装 " + total + " 个代码块（不触碰网页剪贴板权限）",
+      ts: Date.now(), seq: promptSeq, total: total,
+    });
+    blocks.forEach(function (b, index) {
       setTimeout(function () {
         emit("web-ai-status", {
           stage: "copy-block",
-          message: "已点击复制（" + (index + 1) + "/" + total + "）",
+          message: "已取 DOM 代码（" + (index + 1) + "/" + total + "）",
           ts: Date.now(),
           seq: promptSeq,
           index: index,
           total: total,
-          hasBtn: hasBtn,
-          code: b.code,
-          capture: captureMetadata(b.code, total, messageIdentity(root)),
+          hasBtn: false, // 明确告诉平台：没有点网页复制按钮，直接使用 code
+          code: b,
+          capture: captureMetadata(b, total, messageIdentity(root)),
         });
-        setTimeout(next, hasBtn ? 450 : 30);
-      }, hasBtn ? 450 : 0);
-    })();
+      }, index * 30);
+    });
   }
 
   function forceExtract(reason, skipValidate) {
@@ -3375,6 +3872,37 @@
     }
   }
 
+  /**
+   * 把输入框拉回可视区（抓码回传后调用）。
+   *
+   * 真机 06:38：网页输出 18KB 代码后页面停在代码块位置，底部输入框被顶出视口，
+   * 用户看到的就是「中栏变成代码视图、输入框没了」，没法继续对话。
+   * 这里只做两件事：沿祖先链把可滚容器滚到底，再兜底滚 window；不聚焦、不点击。
+   * 输入框只要还有一部分可见就不动，避免用户正在翻历史时被强行拽走。
+   */
+  function ensureComposerVisible() {
+    try {
+      const input = findInput();
+      if (!input) return;
+      const r = input.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (!vh) return;
+      // 还有可见部分（顶部留 16px 余量、底部留 16px）→ 用户看得到，不动
+      if (r.top < vh - 16 && r.bottom > 16) return;
+      let el = input;
+      for (let i = 0; i < 6 && el; i++) {
+        el = el.parentElement;
+        if (!el) break;
+        if (el.scrollHeight > el.clientHeight + 40) {
+          el.scrollTop = el.scrollHeight;
+        }
+      }
+      try { input.scrollIntoView({ block: "end", behavior: "smooth" }); } catch (e) {}
+      try { window.scrollTo(0, (document.body && document.body.scrollHeight) || 0); } catch (e) {}
+      bridgeLog("[RPA] 输入框被代码块顶出视口，已滚回可视区");
+    } catch (e) {}
+  }
+
   function findInput() {
     // 页面守卫必须在最前面：宁可报"等待输入框"，也不能把需求塞进云盘搜索框
     if (isOffChatPage()) {
@@ -3667,6 +4195,19 @@
     try { el.dispatchEvent(new Event("change", { bubbles: true })); } catch (e) { /* ignore */ }
   }
 
+  /**
+   * 从平台注入的协议里读「本轮要不要代码」。
+   * 协议顶层固定带 "action"（create / modify / build / analyze / chat …）：
+   *   chat / analyze / answer / explain / discuss = 纯文字轮，抓不到代码块是**正常结果**；
+   *   其余（create/modify/build/…）= 出码轮，必须抓代码。
+   * 分段注入时只有含 action 的那一段能解析出结果，解析不到就沿用上一次判定。
+   */
+  function parseExpectedCode(text) {
+    const m = String(text || "").match(/"action"\s*:\s*"([A-Za-z_]+)"/);
+    if (!m) return null;
+    return !/^(chat|analyze|analysis|answer|explain|discuss)$/i.test(m[1]);
+  }
+
   function fill(el, text) {
     if (!el) return false;
     el.focus();
@@ -3705,6 +4246,15 @@
 
     const finalVal = String(valueOf(el) || "").trim();
     const matched = finalVal === text.trim();
+    // 记录「这段文字是平台注入的」：分段发送超过 15 秒抑制窗后，
+    // 输入框被清空仍要认得出来是平台自己发的（F1 防误判）。
+    if (finalVal) {
+      platformDraftText = finalVal;
+      platformDraftAt = Date.now();
+      // 协议里写了 action 才覆盖：分段尾段没有 action 时沿用本轮已判定的结果
+      const expect = parseExpectedCode(finalVal);
+      if (expect !== null) turnExpectsCode = expect;
+    }
     console.log("[WTE] fill done matched=" + matched + " finalLen=" + finalVal.length);
     return matched;
   }
@@ -5413,6 +5963,14 @@
      */
     setTakeOver: function (flag) {
       takeOverUserSend = !!flag;
+      // F2：把「真实生效值」主动上报。宿主 eval 拿不到返回值，
+      // 但能用这条事件与自己的期望状态对账 —— 桥接未注入时的假成功由此暴露。
+      emit("web-ai-takeover", {
+        enabled: takeOverUserSend,
+        expect: !!flag,
+        applied: takeOverUserSend === !!flag,
+        ts: Date.now(),
+      });
       return takeOverUserSend;
     },
     getTakeOver: function () { return takeOverUserSend; },
@@ -5481,6 +6039,15 @@
 
   function boot() {
     bootObserver();
+    // F2：页面导航后桥接是全新实例，接管开关已回到默认 false。
+    // 主动把真实状态上报一次，宿主据此立刻重新对齐（否则会一直以为上一页的设置还在）。
+    emit("web-ai-takeover", {
+      enabled: takeOverUserSend,
+      expect: null,
+      applied: null,
+      boot: true,
+      ts: Date.now(),
+    });
     // Webview 白屏监测：页面大面积空白 → 自动 reload（防白屏崩溃）
     startWhiteScreenGuard();
     // 历史对话可能已含代码块：先建立基线，之后只回传“新出现”的代码

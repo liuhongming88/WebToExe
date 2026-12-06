@@ -15,15 +15,51 @@
 #include <gdiplus.h>
 #include <cstdio>
 #include <cstring>      // memcmp / strlen
+#include <cwchar>       // wcscmp（资源降级路径用）
 #include <string>
 #include <cstdlib>      // strtol
 
+// 资源内嵌兜底：windres 不可用时构建会生成 app_embed.h 并传 -DWTE_EMBED_PAYLOAD，
+// 此时页面/元数据以 C++ 数组编进只读数据段，完全不需要 PE 资源节。
+// 注意宏不能叫 WTE_EMBED_HTML —— 那会与头文件里的数组同名，预处理后变成 `1[]`。
+#ifdef WTE_EMBED_PAYLOAD
+#include "app_embed.h"
+#endif
+
+// 资源读取统一入口：先找 PE 资源节（正常构建），再退到内嵌数组（windres 降级构建）。
+static bool get_payload(const wchar_t* name, const void** out, DWORD* size) {
+    HRSRC res = FindResourceW(NULL, name, RT_RCDATA);
+    if (res) {
+        DWORD n = SizeofResource(NULL, res);
+        const void* d = LockResource(LoadResource(NULL, res));
+        if (d && n > 0) {
+            *out = d;
+            *size = n;
+            return true;
+        }
+    }
+#ifdef WTE_EMBED_PAYLOAD
+    if (wcscmp(name, L"APP_HTML") == 0) {
+        *out = WTE_EMBED_HTML;
+        *size = WTE_EMBED_HTML_LEN;
+        return true;
+    }
+#ifdef WTE_HAS_EMBED_META
+    if (wcscmp(name, L"APP_META") == 0) {
+        *out = WTE_EMBED_META;
+        *size = WTE_EMBED_META_LEN;
+        return true;
+    }
+#endif
+#endif
+    return false;
+}
+
 // 把内嵌页面写到 exe 同目录，成功返回 true
 static bool release_html(const wchar_t* path) {
-    HRSRC res = FindResourceW(NULL, L"APP_HTML", RT_RCDATA);
-    if (!res) return false;
-    DWORD size = SizeofResource(NULL, res);
-    const void* data = LockResource(LoadResource(NULL, res));
+    const void* data = NULL;
+    DWORD size = 0;
+    if (!get_payload(L"APP_HTML", &data, &size)) return false;
     if (!data || size == 0) return false;
     FILE* f = _wfopen(path, L"wb");
     if (!f) return false;
@@ -122,10 +158,10 @@ static bool find_json_bool(const char* json, size_t json_len, const char* key, b
 
 // 从 APP_META 资源里提取 window 段；资源不存在或字段缺失时保持默认值不变。
 static void extract_window_from_meta(int* win_w, int* win_h, bool* maximized) {
-    HRSRC res = FindResourceW(NULL, L"APP_META", RT_RCDATA);
-    if (!res) return; // 旧产物没有 meta 资源 → 用默认值
-    DWORD size = SizeofResource(NULL, res);
-    const void* data = LockResource(LoadResource(NULL, res));
+    const void* data = NULL;
+    DWORD size = 0;
+    // 旧产物没有 meta 资源 → 用默认值；内嵌降级构建同样走这里
+    if (!get_payload(L"APP_META", &data, &size)) return;
     if (!data || size == 0) return;
     const char* json = (const char*)data;
     size_t n = (size_t)size;

@@ -26,6 +26,7 @@ import {
   onWebAiReject,
   onWebAiReply,
   onWebAiStatus,
+  onWebAiTakeover,
   onWebAiUserPrompt,
   onWebAiUserSubmit,
   onAskUser,
@@ -37,6 +38,7 @@ import {
   type WebAiRealPaste,
   type WebAiReject,
   type WebAiStatus,
+  type WebAiTakeover,
   type WebAiUserPrompt,
   type WebAiUserSubmit,
 } from "../api/events";
@@ -65,10 +67,11 @@ import {
 } from "./reproGatePure";
 import { recordIntentFeedback } from "../utils/intentFeedback";
 import { matchSkillRoute } from "../utils/skillRoute";
-import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
+import { extractHardRules, fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
 // L6 多智能体自主编排：网页通道按需求判定角色（os/research/ui/code/chat），注入角色化工作规范。
 import { roleSystemBlock } from "../utils/managerAgent";
+import { traceCall } from "../utils/trace";
 import {
   extractWantedCnTitle,
   extractWantedProduct,
@@ -142,6 +145,8 @@ import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
 import { buildAcceptance, checkAcceptance } from "./acceptance";
 import { useWebchatStore } from "./webchat";
+import { useSessionModeStore } from "./sessionMode";
+import { useProblemsStore } from "./problems";
 import { creedBlock } from "../utils/architectCreed";
 
 export * from "./agentPrompts";
@@ -332,10 +337,20 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。
   const rawCore = liteProtocol(requirement, siteId ?? "", "");
   const core = isPlainWebMode() ? rawCore : `${creedBlock(true)}\n\n${rawCore}`;
-  const compact = fitProtocolBudget(core, specBlock);
+  // 技能正文被预算砍掉时，至少把「必须/禁止/图标资源」这类硬约束行捞回来：
+  // 真机 14354 → 317 字那次，连「单文件 / 离线 / 图标」都没发出去，产物必然不合规。
+  const hardRules = extractHardRules(
+    [mount.block, uiMount.block, matMount.block, tagged.block, routedMount.block]
+      .filter(Boolean)
+      .join("\n"),
+    core,
+  );
+  const compact = fitProtocolBudget(core, specBlock, WEB_SINGLE_MSG_BUDGET, hardRules);
   useLogStore().push(
     "WEB",
-    `首轮协议 ${out.length} 字超出单条预算（${WEB_SINGLE_MSG_BUDGET}），已压缩为 ${compact.length} 字整条发送`,
+    `首轮协议 ${out.length} 字超出单条预算（${WEB_SINGLE_MSG_BUDGET}），已压缩为 ${compact.length} 字整条发送${
+      hardRules ? `（保留技能硬约束 ${hardRules.split("\n").length - 1} 条）` : ""
+    }`,
     "warn",
   );
   return compact;
@@ -636,6 +651,18 @@ function failurePrompt(detail: string, structuredBlock = "", patchFeedback = "")
 let unlisteners: Array<() => void> = [];
 let stopWatch: (() => void) | null = null;
 
+/** F2 接管对账定时器：期望值与桥接自报值周期比对（幂等重发，代价只是一次 eval） */
+let takeoverWatch: ReturnType<typeof setInterval> | null = null;
+/** 对账间隔：5 秒足够快（页面导航后 5 秒内恢复接管），又不至于刷屏 */
+const TAKEOVER_CHECK_MS = 5000;
+/**
+ * 需求分析的硬超时。
+ * 主脑通道返回空 content → 自动降级免费池 → 免费池三次失败，这条链在真机上能挂 100 秒
+ * （12-06 06:12→06:14）。分析只是给出语言/形态/槽位的增强信息，超时完全可以按本地规则继续，
+ * 绝不能把「用户已经按下发送」的需求扣在这儿不放。
+ */
+const ANALYZE_TIMEOUT_MS = 8000;
+
 /**
  * 可自愈的瞬态失败判定：抓取超时、断流、派发失败、格式误判等，
  * 都应当自动重试，绝不能让任务静默中止或退回手动模式。
@@ -714,6 +741,26 @@ export const useAgentStore = defineStore("agent", {
     pendingImagePaths: [] as string[],
     /** 网页注入脚本是否已就绪 */
     webReady: false,
+    /**
+     * 最近一次 routeAndSend 没发出去的真实原因。
+     * "busy" = 上一轮仍在网页生成 / 托管中，本轮按串行保护拒绝 —— 此时绝不能再向网页补发，
+     * 否则同一句话会在对话里出现两轮（真机 12-06 00:21 复现）。
+     */
+    routeReject: "" as "" | "busy" | "not-started",
+    /**
+     * 忙时被拦下的网页需求队列（单槽，后到覆盖先到）。
+     * 桥接已 preventDefault 吞掉用户那次点击，平台必须负责这句不丢：
+     * 本轮结束后由 5 秒对账定时器自动补派发。
+     */
+    pendingWebPrompt: "",
+    /**
+     * 网页输入框接管的**真实**生效值（由桥接 setTakeOver 事件回报，null=还没收到回报）。
+     * F2：宿主 eval 拿不到返回值，页面导航中「eval 成功但桥接未注入」会假成功，
+     * 所以必须以桥接自报值为准，并与期望值周期对账。
+     */
+    webTakeover: null as boolean | null,
+    /** 接管对账连续不一致次数（达到阈值才真正重试 / 告警，避免刷屏） */
+    webTakeoverMiss: 0,
     /** 网页桥接最近一条状态消息 */
     webMessage: "",
     /** 图谱 MCP 车道：本轮需求由平台本地 MCP 执行，网页侧的抓码/纠错状态一律吞掉（防误编译+防日志噪音） */
@@ -838,6 +885,9 @@ export const useAgentStore = defineStore("agent", {
     /** 复制按钮兜底：本轮代码块总数 / 已处理数 */
     copyFallbackTotal: 0,
     copyFallbackSeen: 0,
+    /** 最近一次进入编译的代码指纹（同 seq + 同内容 8 秒内只认一次，防重复编译） */
+    lastCodeKey: "",
+    lastCodeKeyAt: 0,
     /** 用户直接在网页输入框发来的需求原文（空 = 走的是平台输入框） */
     webDirectIntent: "",
     /** 直接网页输入的意图校验是否已做过（每轮只做一次，避免无限重发） */
@@ -1041,6 +1091,8 @@ export const useAgentStore = defineStore("agent", {
         onWebAiUserPrompt((p) => this.onUserPrompt(p)),
         // 网页输入框接管：用户手动发送被桥接拦下后，由平台补齐协议再统一发送
         onWebAiUserSubmit((p) => this.onWebSubmitIntent(p)),
+        // F2 接管开关真实状态回报：桥接未注入 / 未生效时自动重试，绝不允许「假开」
+        onWebAiTakeover((p) => this.onWebTakeover(p)),
         onWebAiRealPaste((p) => this.onRealPaste(p)),
         onWebAiRealEnter((p) => this.onRealEnterRequest(p)),
         onWebAiReject((p) => this.onRejectEvent(p)),
@@ -1058,6 +1110,12 @@ export const useAgentStore = defineStore("agent", {
       unlisteners = [];
       stopWatch?.();
       stopWatch = null;
+      if (takeoverWatch) {
+        clearInterval(takeoverWatch);
+        takeoverWatch = null;
+      }
+      this.webTakeover = null;
+      this.webTakeoverMiss = 0;
       // 离开工作台：关闭接管，网页侧恢复「直接发送、平台被动接管」的默认行为
       void api.setWebTakeover(false).catch(() => {});
     },
@@ -1066,6 +1124,13 @@ export const useAgentStore = defineStore("agent", {
     async onUserPrompt(p: WebAiUserPrompt) {
       let text = (p.text ?? "").trim();
       if (!text) return;
+      // 新一轮需求 = 上一轮的构建诊断已作废：不清掉的话「g++ 编译失败（退出码 5）」
+      // 会一直挂在问题面板上，让人误以为新代码也编译不过（12:03 真机就是这个错觉）。
+      try {
+        useProblemsStore().clear();
+      } catch {
+        /* problems store 未就绪：忽略，构建结束仍会按成功/失败重写 */
+      }
       // 🧭 对话纪律：控制语不参与需求路由；只有控制语时回退原话（交给闲聊链路）。
       const discipline = applyConversationDiscipline(text);
       text = discipline.text;
@@ -1191,12 +1256,126 @@ export const useAgentStore = defineStore("agent", {
       await this.begin();
     },
 
-    /** 同步网页输入框接管开关：专业模式 + 网页已挂载 = 开；开发者模式 / 未挂载 = 关 */
+    /** 期望的接管状态：专业模式 + 网页已挂载 = 开；开发者模式 / 未挂载 = 关 */
+    webTakeoverWanted(): boolean {
+      return useWebchatStore().mounted && !useDevmodeStore().enabled;
+    },
+
+    /**
+     * 同步网页输入框接管开关（F2）。
+     * 宿主 eval 拿不到返回值：页面导航中「eval 成功、桥接尚未注入」会被误判成已开启。
+     * 因此这里不信任回执，一律以桥接 web-ai-takeover 自报值为准，并由周期对账兜底。
+     */
     async syncWebTakeover(): Promise<void> {
       try {
-        await api.setWebTakeover(useWebchatStore().mounted && !useDevmodeStore().enabled);
+        await api.setWebTakeover(this.webTakeoverWanted());
       } catch {
-        /* 网页未挂载 / 桥接未注入：等桥接 ready 事件再同步 */
+        /* 网页未挂载 / 桥接未注入：等桥接 boot / ready 事件再同步 */
+      }
+      if (!takeoverWatch) {
+        takeoverWatch = setInterval(() => {
+          try {
+            this.verifyWebTakeover();
+          } catch {
+            /* store 已销毁：忽略 */
+          }
+          try {
+            void this.drainPendingWebPrompt();
+          } catch {
+            /* 排队消化失败不影响对账 */
+          }
+        }, TAKEOVER_CHECK_MS);
+      }
+    },
+
+    /**
+     * 消化「忙时排队」的网页需求。
+     *
+     * 场景：用户在网页输入框按发送，桥接已 preventDefault 吞掉点击并回传平台；
+     * 但平台上一轮还在跑（mode=auto / 网页生成中）→ dispatch 返回 busy。
+     * 这时既不能丢这句（用户看不到任何反应），也不能立刻重发（网页里会多一轮对话）。
+     * 唯一正确做法：排队，等本轮真正结束再派发。
+     */
+    async drainPendingWebPrompt(): Promise<void> {
+      const text = this.pendingWebPrompt;
+      if (!text) return;
+      // 仍在忙（本条链或构建链）：继续等，不动队列
+      if (this.mode === "auto" || this.webGenerating || useBuildStore().busy) return;
+      const { useOrchestratorStore } = await import("./orchestrator");
+      const orch = useOrchestratorStore();
+      if (orch.running) return;
+      // 阶段未落地（分析/部署/生成/修复）时也不插队，避免与在途流水线抢同一个任务槽
+      if (
+        orch.phase === "analyzing" ||
+        orch.phase === "deploying" ||
+        orch.phase === "generating" ||
+        orch.phase === "repairing"
+      ) {
+        return;
+      }
+      this.pendingWebPrompt = "";
+      useLogStore().push("WEB", `排队需求开始派发：${text.slice(0, 40)}`, "info");
+      const ok = await orch.dispatch(text);
+      if (!ok) {
+        // 又忙了（期间用户又发了新需求 / 新一轮已启动）：放回队列，绝不丢弃
+        this.pendingWebPrompt = text;
+        useLogStore().push("WEB", "排队需求再次遇到忙态，仍在队列中等待下一轮结束", "warn");
+      }
+    },
+
+    /** 桥接自报的接管真实状态：以它为准对账，未生效就重试（不再是静默假成功） */
+    onWebTakeover(p: WebAiTakeover) {
+      const want = this.webTakeoverWanted();
+      if (p.boot) {
+        // 页面导航后桥接是全新实例，接管必然回到关：立刻重新对齐
+        this.webTakeover = false;
+        this.webTakeoverMiss = 0;
+        if (want) void this.syncWebTakeover();
+        return;
+      }
+      if (p.miss === "bridge-not-ready" || p.enabled === null) {
+        // eval 看似成功、桥接实际不存在（导航中）：等 boot / ready 后再同步
+        this.webTakeover = null;
+        useLogStore().push("WEB", "接管开关未落地（网页桥接尚未注入），等待页面就绪后自动重试", "warn");
+        return;
+      }
+      this.webTakeover = !!p.enabled;
+      if (this.webTakeover === want) {
+        this.webTakeoverMiss = 0;
+        return;
+      }
+      this.webTakeoverMiss += 1;
+      if (this.webTakeoverMiss === 1) {
+        useLogStore().push(
+          "WEB",
+          `接管开关未生效（期望${want ? "开" : "关"}，实际${this.webTakeover ? "开" : "关"}），正在重试`,
+          "warn",
+        );
+      }
+      void this.syncWebTakeover();
+    },
+
+    /** 周期对账：期望值与桥接真实值不一致 → 幂等重发；长期不一致才报错 */
+    verifyWebTakeover() {
+      // 终端模式 / 网页未挂载：接管本来就该关，也没有桥接可对话
+      // → 不重试、不告警（否则会在纯 API 终端里刷出假的「接管未生效」）
+      if (!useWebchatStore().mounted || useDevmodeStore().enabled) {
+        this.webTakeoverMiss = 0;
+        return;
+      }
+      const want = this.webTakeoverWanted();
+      if (this.webTakeover === want) {
+        this.webTakeoverMiss = 0;
+        return;
+      }
+      void this.syncWebTakeover();
+      this.webTakeoverMiss += 1;
+      if (this.webTakeoverMiss === 5) {
+        useLogStore().push(
+          "WEB",
+          `接管开关连续 5 次未生效（期望${want ? "开" : "关"}），请确认网页是否已正常加载`,
+          "err",
+        );
       }
     },
 
@@ -1248,7 +1427,16 @@ export const useAgentStore = defineStore("agent", {
         // 用户答完还被「继续沿用」上一轮技能 —— 等于先干活再问人。
         let finalText = text;
         try {
-          await useRequirementStore().analyze(text);
+          // 意图分析只是「增强」，不是闸门。主脑 / 免费池抖动时它可能挂很久
+          // （真机 12-06 06:12→06:14 现场：卡了 100 秒），而这句需求已被桥接拦下，
+          // 平台拖着不放的结果就是「用户点了发送，网页和平台都毫无反应」。
+          await withTimeout(
+            useRequirementStore().analyze(text),
+            ANALYZE_TIMEOUT_MS,
+            "需求分析",
+          ).catch((e) => {
+            log.push("BRAIN", `需求分析超时/失败（按原需求继续派发）：${errMsg(e)}`, "warn");
+          });
           const clarified = await this.clarifyGate(text);
           if (clarified === null) {
             log.push("USER", "本轮澄清被放弃，未派发（可重新输入需求）", "warn");
@@ -1261,10 +1449,29 @@ export const useAgentStore = defineStore("agent", {
           log.push("BRAIN", `澄清闸门异常（按原需求继续派发）：${errMsg(e)}`, "warn");
         }
         const { useOrchestratorStore } = await import("./orchestrator");
-        const ok = await useOrchestratorStore().dispatch(finalText);
+        const orch = useOrchestratorStore();
+        const ok = await orch.dispatch(finalText);
         if (!ok) {
-          await api.sendWebPrompt(finalText, true);
-          log.push("WEB", "总控未接管，已按原样发送网页输入内容", "warn");
+          // 忙 ≠ 没接管。忙的时候再往网页发一遍，就是同一句话两轮对话
+          // （真机 12-06 00:21 复现：长协议 336px 一轮 + 短原话 60px 一轮）。
+          // 但桥接已经 preventDefault 吞掉用户那次点击，这句也绝不能丢 → 入队，本轮结束补发。
+          if (orch.dispatchReject === "busy" || orch.dispatchReject === "retrying") {
+            this.pendingWebPrompt = finalText;
+            log.push(
+              "WEB",
+              "上一轮仍在执行：本轮需求已排队，本轮结束后自动派发（未重复发送网页）",
+              "warn",
+            );
+            // 网页输入框已经吞掉了用户这次点击，必须让他看见「这句话没有丢」
+            useToastStore().push("上一轮还在跑，这句已排队，本轮结束后自动发出", 5000);
+          } else {
+            await api.sendWebPrompt(finalText, true);
+            log.push(
+              "WEB",
+              `总控未接管（${orch.dispatchReject || "unknown"}），已按原样发送网页输入内容`,
+              "warn",
+            );
+          }
         }
       } catch (e) {
         try {
@@ -1991,7 +2198,7 @@ export const useAgentStore = defineStore("agent", {
       this.copyFallbackTotal = 0;
       this.copyFallbackSeen = 0;
       const log = useLogStore();
-      log.push("WEB", "[RPA] DOM 抓码失败：尝试点击网页「复制」按钮读取完整代码…", "info");
+      log.push("WEB", "[RPA] DOM 抓码失败：按 DOM 顺序拼装各代码块（不点网页复制、不碰剪贴板权限）…", "info");
       try {
         await api.execWebviewScript(
           "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__._capture && window.__WTE_BRIDGE__._capture.copyAllBlocks && window.__WTE_BRIDGE__._capture.copyAllBlocks();",
@@ -2008,10 +2215,19 @@ export const useAgentStore = defineStore("agent", {
 
     /** 复制兜底：处理单个代码块（有按钮优先读剪贴板，读不到用 DOM 文本） */
     async collectCopyBlock(ev: { index: number; total: number; code: string; hasBtn: boolean }): Promise<void> {
-      if (!this.copyFallbackBusy) return;
+      // 桥接自行发起的兜底可能没经过 tryCopyFallback（例如抓取判"源头残缺"）：
+      // 这里就地接手，绝不静默丢事件（旧实现 return 之后整轮再无下文）。
+      if (!this.copyFallbackBusy) {
+        this.copyFallbackBusy = true;
+        this.copyFallbackUsed = true;
+        this.copyFallbackParts = [];
+        this.copyFallbackSeen = 0;
+        window.setTimeout(() => {
+          if (this.copyFallbackBusy) this.finishCopyFallback("15 秒内未收到完整代码块");
+        }, 15_000);
+      }
       this.copyFallbackTotal = Math.max(this.copyFallbackTotal, ev.total);
-      // 站点写剪贴板是异步的：桥接点击后已等 450ms，这里再补 280ms 余量
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 280));
+      // 旧实现会先等站点写剪贴板：现在兜底改为纯 DOM 取码，不需要这个等待
       const domCode = ev.code.trim();
       let code = "";
       if (ev.hasBtn) {
@@ -2041,11 +2257,11 @@ export const useAgentStore = defineStore("agent", {
       this.copyFallbackParts = [];
       const code = parts.join("\n\n").trim();
       if (!code) {
-        log.push("WEB", `复制兜底失败：${reason || "网页复制按钮没有可读内容"}，请手动复制或重试`, "warn");
+        log.push("WEB", `复制兜底失败：${reason || "网页里没有可读的代码块"}，请手动复制或重试`, "warn");
         return;
       }
       if (this.mode !== "auto") {
-        usePreviewStore().set(code, "网页复制兜底（剪贴板拼装）");
+        usePreviewStore().set(code, "网页兜底（DOM 拼装）");
         log.push("WEB", `复制兜底拿到 ${(code.length / 1024).toFixed(1)} KB，未在自动模式，已放入预览`, "warn");
         return;
       }
@@ -2126,6 +2342,18 @@ export const useAgentStore = defineStore("agent", {
         log.push("SKILL", "📚 书籍/文档 → 技能：需要开发者模式（本地文件读写 + 章节抽取），请切换后发送。", "warn");
         return requirement;
       }
+      // 文档交付（PPT）：要驱动本机 WPS COM 并落盘 .pptx，网页 AI 通道做不了。
+      // 与 book_to_skill 的区别：那条要翻本地书库、有越权感，所以让用户自己切；
+      // PPT 只是本机文档生成，无越界风险 → 直接自动切终端。
+      // persist:false：这是平台为完成任务自动切通道，不改「用户上次选的开机模式」。
+      if (intent.skill === "ppt_maker" && !devmode.enabled) {
+        devmode.setEnabled(true, { persist: false });
+        log.push(
+          "SKILL",
+          "📑 PPT 需求：已自动切到开发者终端（本机 WPS COM 生成可编辑 pptx，不走网页出码/编译）",
+          "ok",
+        );
+      }
 
       // ── 第三方 / 知识类技能路由（skillRoute.json）──
       // 内置规则完全没命中（L5 兜底）时，先让第三方技能接一手：例如「帮我拷问这个架构方案」
@@ -2159,8 +2387,12 @@ export const useAgentStore = defineStore("agent", {
       }
 
       let target = intent.skill;
+      // 确定性交付类（PPT / 书籍转技能）不进模型仲裁：产物是 .pptx 或技能文件，
+      // 靠本机 COM / 文件落盘产出，压根没有「换个技术栈」的余地。
+      // 进去就会被仲裁跑偏——「做个汇报PPT」曾被仲裁成 mobile_web 去出码（12:02 真机实测）。
+      const docDeliveryLocked = target === "ppt_maker" || target === "book_to_skill";
       // G11：明确语言/框架的 L3 硬锁不动；跨域与弱兜底才让模型做语义仲裁。
-      if (modelAssist && available.length > 1 && /^(L4|L5)/.test(intent.layer)) {
+      if (modelAssist && available.length > 1 && /^(L4|L5)/.test(intent.layer) && !docDeliveryLocked) {
         const fallbackConfidence = intent.layer.startsWith("L4") ? 0.86 : 0.35;
         const decision = await selectSkillWithModel(
           requirement,
@@ -2237,7 +2469,12 @@ export const useAgentStore = defineStore("agent", {
      */
     async routeAndSend(requirement: string): Promise<boolean> {
       let text = requirement.trim();
-      if (!text) return false;
+      if (!text) {
+        this.routeReject = "not-started";
+        return false;
+      }
+      // 【TRACE 12-06】入口探针：区分「总控派发」与「自愈/切站/续跑直接调用」
+      traceCall("routeAndSend", text);
       // 🧭 对话纪律：先把「只问一个问题 / 先听我说 / 别套模板 / 撤回假设」等控制语
       // 从需求里剥离，避免它们被当成功能点送进写码流水线；无控制语时 text 原样不变。
       const discipline: DisciplineResult = applyConversationDiscipline(text);
@@ -2410,9 +2647,13 @@ export const useAgentStore = defineStore("agent", {
       }
       // 所有需求统一进入开发流水线：有任务在跑时只做串行保护
       if (this.mode === "auto" || useBuildStore().busy) {
+        // 关键：这是「忙」而不是「失败」。上层（网页输入框接管）必须能区分出来，
+        // 否则会把这句需求再往网页发一遍 → 同一句话两轮对话（真机 12-06 00:21）。
+        this.routeReject = "busy";
         log.push("SYS", "当前有任务进行中：请等本轮结束后再下发新需求", "warn");
         return false;
       }
+      this.routeReject = "";
       // 没目录就静默建；已有「平台自动建的项目」时新需求另开新项目——
       // 绝不复用旧目录，否则新游戏会沿用旧项目名、旧 exe 残留还会被当成新产物运行
       {
@@ -2433,7 +2674,10 @@ export const useAgentStore = defineStore("agent", {
       // 需求理解：先结构化 + 能力探测（非阻塞卡片），再按技能路由；Qt 未配置时可自动降级
       {
         const requirement = useRequirementStore();
-        await requirement.analyze(text);
+        // 同上：分析是增强不是闸门，超时就按本地规则继续，绝不让用户需求卡在这里
+        await withTimeout(requirement.analyze(text), ANALYZE_TIMEOUT_MS, "需求分析").catch((e) => {
+          log.push("BRAIN", `需求分析超时/失败（按原需求继续派发）：${errMsg(e)}`, "warn");
+        });
         // 终极意图理解引擎 · 置信度拦截（H3：与 onUserPrompt 共用 clarifyGate）：
         // 置信度 <70 或技术栈判定不了 → 弹澄清面板，回写显式点名短语重跑分析。
         // 返回 null = 用户取消，放弃本轮。
@@ -3479,8 +3723,35 @@ export const useAgentStore = defineStore("agent", {
       let p = pIn;
       // 🚀 开发者模式物理隔离：绝不触发任何网页桥接逻辑（必须是第一行）
       if (useDevmodeStore().enabled) return;
+      // 守住视图姿态：抓码只更新右栏代码预览，绝不能把会话切成 build ——一旦切成
+      // build，中栏网页被 v-show 隐藏、底部输入框不再渲染，用户就没法接着对话了
+      // （真机 06:38 的「中栏变成代码视图、输入框消失」）。这里兜住外部误切。
+      {
+        const session = useSessionModeStore();
+        if (session.isBuild && !useDevmodeStore().enabled) {
+          session.setMode("chat");
+        }
+      }
       // 图谱 MCP 车道：网页 AI 顺口吐的代码片段一律不进预览、不编译、不记日志
       if (this.mcpLane) return;
+      // 【同一份代码 8 秒内只进一次编译】真机 12-06 11:12：抓码链路（主抓取 / 提前抓取 /
+      // 代码块稳定 / DOM 兜底）在同一秒各回传一次同一份代码，前端连开 3 次编译；
+      // 第 3 次按「终止旧构建」处理，把刚启动的 g++ 一起打死（退出码 5、零输出）。
+      // 物理去重：同 seq + 同内容 8 秒内直接丢弃，只留第一次。
+      {
+        const key = `${p.seq ?? this.acceptSeq}:${p.code.length}:${p.code.slice(0, 80)}:${p.code.slice(-80)}`;
+        const now = Date.now();
+        if (this.lastCodeKey === key && now - this.lastCodeKeyAt < 8000) {
+          useLogStore().push(
+            "WEB",
+            `[RPA] 同一份代码在 ${Math.round((now - this.lastCodeKeyAt) / 1000)} 秒内重复回传，已忽略（防重复编译）`,
+            "info",
+          );
+          return;
+        }
+        this.lastCodeKey = key;
+        this.lastCodeKeyAt = now;
+      }
       this.noCodeRounds = 0; // 抓到代码：连续空抓计数清零
       // 抓到完整代码：流式中断的断点续传锚点使命完成，立即清空，避免污染后续轮次
       this.partialFallback = null;
@@ -3769,6 +4040,18 @@ export const useAgentStore = defineStore("agent", {
         this.webMessage = p.message ?? "";
         return;
       }
+      // F4：桥接的「拦截 / 跳过」明细只进日志，绝不改状态栏
+      // （正常输入也会产生「过短放行」这类记录，塞进状态栏会把页面刷花）
+      if (p.stage === "bridge-debug") {
+        log.push("WEB", p.message || "[WEB-BRIDGE]", "info");
+        return;
+      }
+      // F1：被动兜底接管成功 —— 用户已经发出、平台原本不知情，捞回来必须显式可见
+      if (p.stage === "passive-takeover") {
+        log.push("WEB", p.message || "被动兜底：网页已发出新消息，平台重新接管", "ok");
+        this.status = "被动兜底已接管：网页那边已经发出，平台接回来继续盯";
+        return;
+      }
       if (p.stage === "boot") {
         // 新页面注入：旧页面的 ready 作废，等基线建立后重新置位
         this.webReady = false;
@@ -3875,6 +4158,15 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", p.message || "[ERROR] 抓取到了系统提示词，已丢弃", "err");
         return;
       }
+      if (p.stage === "code-stable") {
+        // 代码块静止 3 秒 = 网页输出结束（回复容器里可能一直有计时器噪声，静默/超时都失效）
+        log.push("WEB", p.message || "代码块已稳定，判定网页输出结束，立即抓取", "info");
+        return;
+      }
+      if (p.stage === "include-repaired") {
+        log.push("WEB", p.message || "尖括号被网页吞掉的 #include 已自动补回", "warn");
+        return;
+      }
       if (p.stage === "capture-empty") {
         // 桥接还在内部重试：这里只提示，不做判定
         this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
@@ -3916,6 +4208,25 @@ export const useAgentStore = defineStore("agent", {
           log.push("WEB", p.message || "自动拖拽未通过滑块验证，请手动完成", "warn");
           useToastStore().push("自动拖拽未通过验证，请在右侧网页手动完成滑块", 6000);
         }
+        return;
+      }
+      if (p.stage === "copy-fallback-start") {
+        // 桥接自己发起的兜底（例如抓取判"源头残缺"时）不会走 tryCopyFallback，
+        // 旧实现因为 copyFallbackBusy=false 直接丢掉后续 copy-block → 整轮静默卡死。
+        // 这里统一在这里置忙并重置拼装状态，保证哪种来源的兜底都能落到编译。
+        const total = Number((p as unknown as { total?: number }).total ?? 0);
+        if (!this.copyFallbackBusy) {
+          this.copyFallbackBusy = true;
+          this.copyFallbackUsed = true;
+          this.copyFallbackParts = [];
+          this.copyFallbackSeen = 0;
+        }
+        this.copyFallbackTotal = Math.max(this.copyFallbackTotal, total);
+        log.push("WEB", p.message || "开始按 DOM 拼装代码块", "info");
+        // 看门狗：桥接事件丢了也必须有终点，不能把主流程悬在半空
+        window.setTimeout(() => {
+          if (this.copyFallbackBusy) this.finishCopyFallback("15 秒内未收到完整代码块");
+        }, 15_000);
         return;
       }
       if (p.stage === "copy-block") {
@@ -3972,6 +4283,20 @@ export const useAgentStore = defineStore("agent", {
         this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
         log.push("WEB", p.message || "网页 45 秒无响应，未抓到代码", "err");
         if (this.mode === "auto" && this.phase === "waiting") void this.retryNoCode();
+        return;
+      }
+      if (p.stage === "text-answer") {
+        // 本轮协议 action≠create（chat / analyze）：网页给的是**文字结论**，
+        // 没有代码块属于预期结果。旧路径会落到 capture-aborted → 连报 3 次 → 回传纠正指令，
+        // 把一次正常回答当成「抓码失败」中止（真机 12-06 00:21「看看今天有哪些待办」）。
+        this.noCodeHint = "";
+        this.webGenerating = false;
+        this.copyFallbackBusy = false;
+        this.copyFallbackParts = [];
+        log.push("WEB", p.message || "本轮为对话/分析：已按文本结论收尾（不抓代码）", "info");
+        this.status = "已收到网页结论（本轮无代码需求）";
+        if (this.mode === "auto") this.mode = "manual";
+        this.phase = "idle";
         return;
       }
       if (p.stage === "capture-aborted") {
@@ -5365,6 +5690,23 @@ export const useAgentStore = defineStore("agent", {
         .filter(Boolean)
         .join("\n");
       const detail = detailOverride || err || allLogs || "编译失败，但未能提取错误信息";
+      // 资源编译不可用（windres 被系统/安全软件拦截、工具链缺件）：这不是页面代码的
+      // 问题，拿去让模型改 HTML 永远不会成功，只会白烧一轮并触发反思重规划。
+      // 正常情况后端已有「重试 → 去图标 → 只嵌页面 → C++ 内嵌」多级降级，走到这里
+      // 说明连内嵌兜底都失败了，属于环境故障，应当停下来交给用户。
+      if (useBuildStore().done?.code === "RESOURCE_FAILED") {
+        log.push(
+          "BUILD",
+          "🛑 资源编译工具异常（windres）：页面代码没有问题，本轮不回传 AI 修复",
+          "warn",
+        );
+        useToastStore().push(
+          "H5 套壳的资源编译工具被系统拦截，页面代码本身没问题；构建目录已保留，详情见构建日志",
+          8000,
+        );
+        this.stop("paused", "资源编译工具异常（windres），已暂停托管");
+        return;
+      }
       // 环境快照记录真实报错：下一轮规划/修复直接引用，不再重新猜环境
       useEnvSnapshotStore().recordCompileError(detail);
 

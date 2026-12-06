@@ -1525,10 +1525,16 @@ pub async fn release_web_submit_hold(app: tauri::AppHandle) -> Result<serde_json
 }
 
 /// 生成接管开关脚本（纯函数，便于单测）。
+///
+/// F2 真机教训（12-05）：宿主 `eval` 拿不到返回值，页面导航中桥接尚未注入时
+/// `window.__WTE_BRIDGE__ && ...` 求值为 `undefined`，eval 依旧返回 Ok ——
+/// 前端于是以为接管已开、实际一次都没开过。
+/// 这里改为：桥接不存在就通过 IPC 主动回报 `miss:"bridge-not-ready"`，
+/// 前端收到后等 boot/ready 自动重试；桥接存在则返回真实生效值。
 fn takeover_script(enabled: bool) -> String {
     format!(
-        "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.setTakeOver({});",
-        if enabled { "true" } else { "false" }
+        r#"(function(){{var b=window.__WTE_BRIDGE__;if(!b||typeof b.setTakeOver!=="function"){{try{{window.__TAURI_INTERNALS__.invoke("plugin:event|emit",{{event:"web-ai-takeover",payload:{{enabled:null,expect:{v},applied:false,miss:"bridge-not-ready",ts:Date.now()}}}});}}catch(e){{}}return false;}}return b.setTakeOver({v})==={v};}})();"#,
+        v = if enabled { "true" } else { "false" }
     )
 }
 
@@ -2546,6 +2552,13 @@ mod tests {
         let off = takeover_script(false);
         assert!(off.contains("setTakeOver(false)"), "{off}");
         assert!(!off.contains("setTakeOver(true)"), "{off}");
+
+        // F2：桥接未注入时必须主动回报 miss，否则「eval 成功、实际没开」会静默假成功
+        for s in [&on, &off] {
+            assert!(s.contains("bridge-not-ready"), "缺 miss 上报: {s}");
+            assert!(s.contains("web-ai-takeover"), "缺回报事件: {s}");
+            assert!(s.contains("applied:false"), "缺 applied 标记: {s}");
+        }
     }
 
     /// 防死锁判定真值表：运行 exe 在源码 target 内 → 锁定；发行版（AppData）→ 放行。

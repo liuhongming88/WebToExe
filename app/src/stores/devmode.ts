@@ -91,6 +91,17 @@ import {
   resetTurnBuffers,
 } from "./devStreamBuffer";
 export { planStepStates } from "./devStreamBuffer";
+// P0 死循环熔断：思考流重复检测（纯函数模块，见 utils/streamLoopGuard）
+import { createLoopGuardState, pushToLoopGuard, resetLoopGuard } from "../utils/streamLoopGuard";
+
+// 模块级状态，与 streamBuf 同生命周期：一轮模型输出内累积思考片段。
+// 命中打转后置 reasonLoopAborted，本轮流式思考直接丢弃并请求取消本轮生成。
+const reasonLoopGuard = createLoopGuardState();
+let reasonLoopAborted = false;
+function resetReasonLoopGuard(): void {
+  resetLoopGuard(reasonLoopGuard);
+  reasonLoopAborted = false;
+}
 
 const WANTS_DELIVERABLE_RE =
   /(生成|写|做|实现|开发|制作|搭建|创建|输出|产出|出个|出一份|做一个|做个)/;
@@ -406,13 +417,15 @@ export const useDevmodeStore = defineStore("devmode", {
     requestTerminalMenu() {
       this.terminalMenuTick += 1;
     },
-    setEnabled(on: boolean) {
+    setEnabled(on: boolean, opts?: { persist?: boolean }) {
       const wasOn = this.enabled;
       this.enabled = on;
       // 开发者终端 = 编程会话（两者是同一件事）。从儿童模式返回终端时，
       // sessionMode 仍是进儿童前被置的 chat → 底部坞只剩一颗 💬（用户看到的
       // 「儿童切开发者，下面按钮是网页聊天状态」）。进终端一律同步回编程态。
-      if (on) useSessionModeStore().setMode("build");
+      // persist:false 用于「平台为完成某类任务自动切通道」（如 PPT 需求自动进终端），
+      // 这种自动切换不写盘，避免把平台的动作当成用户的选择、影响下次开机姿态。
+      if (on) useSessionModeStore().setMode("build", { persist: opts?.persist });
       // 纯 API 终端与网页 RPA 硬隔离：挂起网页定时器/抓取，并清掉上一次网页会话残留的
       // 风控告警与状态，避免「当前在 API 模式却提示网页被风控」的状态串台。
       if (on) {
@@ -558,6 +571,8 @@ export const useDevmodeStore = defineStore("devmode", {
     clear() {
       // 清空流式缓冲（含 100ms 合并定时器、plan 去重表、轮次计数）
       resetStreamBuffers();
+      // 一并复位死循环熔断状态，避免旧轮次的打转标记影响新会话
+      resetReasonLoopGuard();
       // 清空终端即作废本轮心跳，避免看门狗读到上一轮的旧时间戳
       resetDevStreamBeat();
       this.lines = [];
@@ -670,6 +685,8 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamCount = 0;
       // 只丢本轮半截输出，计划去重表跨轮保留（重试/降级只是重发正文）
       resetTurnBuffers();
+      // 重试/降级会从头重发，思考计数也必须清零，否则旧轮的打转片段会污染新轮
+      resetReasonLoopGuard();
     },
     /** 主通道失败：按真实原因提示（402=渠道额度不足 / 400=模型不存在 / 超时 / 连接失败） */
     onFallback(label?: string, code?: string, reason?: string) {
@@ -698,9 +715,26 @@ export const useDevmodeStore = defineStore("devmode", {
       if (text.startsWith(REASON_MARK)) {
         const r = text.slice(REASON_MARK.length);
         if (!r) return;
+        // 本轮已判定思考打转：丢弃后续思考增量，等协作式取消把工具循环叫停
+        if (reasonLoopAborted) return;
         streamBuf.turnHadOutput = true;
         this.reasonSeen = true;
         streamBuf.reason += r;
+        const loopHit = pushToLoopGuard(reasonLoopGuard, r);
+        if (loopHit.looped) {
+          reasonLoopAborted = true;
+          // 丢掉还没刷出去的尾巴（已刷出的历史保留，用户能看见它确实在打转）
+          streamBuf.reason = "";
+          this.log(
+            "warn",
+            `⚠️ 检测到模型思考打转（同一段内容重复 ${loopHit.count} 次），已自动停止本轮生成。` +
+              `请换个说法重试，或在设置里换一个模型/渠道。`,
+          );
+          // 纯思考重复不产生工具调用，绕过了同错/同目标连读熔断。
+          // 直接走正常停止链路：取消排队 + abortTask + 复位 busy，避免模型继续吐字空转。
+          this.cancelCurrent("模型思考打转，已自动停止");
+          return;
+        }
         if (streamBuf.reasonTimer === null) {
           streamBuf.reasonTimer = setTimeout(() => {
             streamBuf.reasonTimer = null;
@@ -777,6 +811,8 @@ export const useDevmodeStore = defineStore("devmode", {
     beginStreamTurn() {
       flushStreamPending(this);
       flushReasonPending(this);
+      // 新的一轮模型输出：思考打转计数从零开始（上一轮的重复不应牵连新轮）
+      resetReasonLoopGuard();
       // 终端已清空 = 新任务开局：轮次从 1 数起，绝不继承上个任务的计数
       const freshSession = this.lines.length === 0;
       // 上一轮真的吐出过东西（正文/代码/计划）才加轮次分隔线，避免空轮也打一条

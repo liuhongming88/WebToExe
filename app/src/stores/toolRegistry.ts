@@ -24,6 +24,13 @@ import {
   type ToolErrorCode,
   type ToolErrorContext,
 } from "./toolError";
+// P1 联网搜索：无需 API Key，复用 webAcquire 抓结果页 + 纯函数解析（见 utils/webSearch）
+import {
+  buildSearchUrl,
+  dedupeHits,
+  parseSearchResults,
+  type SearchEngine,
+} from "../utils/webSearch";
 // L6 多智能体编排：角色 → 工具白名单（纯函数，无副作用，可安全 import）
 import { toolsForRole, type AgentRole } from "../utils/managerAgent";
 // ponytail 反冗余门禁：写盘后按「新增文件数 / 新增行数 / 单文件行数」预警
@@ -425,6 +432,7 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "analyze_ui_style",
   "wte_fetch", // V8.2：内置无头浏览器，只在「抓取失败 / 批量抓」意图下 load_tool 唤醒
   "web_acquire", // V8.6：统一采集路由，自动在 10 个开源引擎里选当前可用者
+  "web_search", // P1：按关键词联网搜索（无 Key），低频但 token 重，按需披露
   "evolve_read_file", // L7 自进化：只在已开启进化会话时按需披露
   "evolve_apply_patch", // L7 自进化：沙箱内改码，绝不动活源码
 ]);
@@ -955,6 +963,79 @@ register(
         timeMs: c.timeMs,
         subject: c.subject,
       })),
+    };
+  },
+);
+
+// ---------- Git 写操作（P1：补齐「能改代码却不能收尾」的缺口） ----------
+// 后端 git_stage / git_unstage / git_commit 早已存在（commands/git.rs），
+// 但此前只暴露了只读三件套，导致 agent 改完代码无法自己暂存/提交，必须人工收尾。
+// 风险分级：staging 可逆 → low；commit 写入历史 → high（弹黄卡确认）。
+
+register(
+  {
+    name: "git_stage",
+    description:
+      "把改动加入 Git 索引。paths 为空表示暂存全部改动（含新增/删除，等价 git add -A）；只改索引，不动工作区，可用 git_unstage 撤销。",
+    args: {
+      paths: { type: "array", description: "项目内相对路径数组；留空 = 暂存全部改动" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const paths = Array.isArray(args.paths) ? args.paths.map(String).filter(Boolean) : [];
+    await api.gitStage(root, paths.length ? paths : undefined);
+    const s = await api.gitStatus(root);
+    return {
+      staged: paths.length ? paths : "all",
+      stagedCount: s.stagedCount,
+      unstagedCount: s.unstagedCount,
+    };
+  },
+);
+
+register(
+  {
+    name: "git_unstage",
+    description:
+      "把已暂存的改动退回工作区（git reset HEAD）。paths 为空表示取消全部暂存；不改文件内容，只改索引。",
+    args: {
+      paths: { type: "array", description: "项目内相对路径数组；留空 = 取消全部暂存" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const paths = Array.isArray(args.paths) ? args.paths.map(String).filter(Boolean) : [];
+    await api.gitUnstage(root, paths.length ? paths : undefined);
+    const s = await api.gitStatus(root);
+    return { unstaged: paths.length ? paths : "all", stagedCount: s.stagedCount };
+  },
+);
+
+register(
+  {
+    name: "git_commit",
+    description:
+      "提交暂存区内容并返回短哈希（高危：写入提交历史，需用户确认）。暂存区为空时会返回 GIT_NOTHING_STAGED，" +
+      "请先用 git_stage 暂存；message 用一句话说清这次改了什么。",
+    args: {
+      message: { type: "string", description: "提交信息（非空，建议「动词 + 改动范围」）", required: true },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const message = str(args, "message").trim();
+    if (!message) throw Object.assign(new Error("git_commit 缺少非空 message"), { code: "BAD_ARGS" });
+    const shortHash = await api.gitCommit(root, message);
+    const s = await api.gitStatus(root);
+    return {
+      shortHash: (shortHash ?? "").trim(),
+      message,
+      branch: s.branch,
+      remainingUnstaged: s.unstagedCount,
     };
   },
 );
@@ -1569,6 +1650,70 @@ register(
       degradedReason: r.degradedReason ?? undefined,
       notes: r.notes,
     };
+  },
+);
+
+// ---------- 联网搜索（P1：补齐「按关键词搜索」，此前只有按 URL 抓取） ----------
+// 不做需要 API Key 的搜索服务：复用 webAcquire 抓结果页，纯函数解析成结构化列表。
+// 默认 DuckDuckGo HTML 版（无 Key、对脚本友好），被反爬时自动切 Bing。
+
+register(
+  {
+    name: "web_search",
+    description:
+      "联网搜索（无需 API Key）：输入查询词，返回标题/链接/摘要列表。默认 DuckDuckGo，失败自动切 Bing。" +
+      "适合查最新文档、比对方案、找报错原因；拿到结果后用 web_acquire 打开具体链接读全文。只读。",
+    args: {
+      query: { type: "string", description: "搜索关键词，越具体越好", required: true },
+      limit: { type: "number", description: "返回条数，默认 8，上限 15" },
+      engine: { type: "string", description: "duckduckgo（默认）/ bing" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const query = str(args, "query").trim();
+    const limit = Math.max(1, Math.min(15, num(args, "limit", 8)));
+    const preferred = (typeof args.engine === "string" ? args.engine.trim().toLowerCase() : "") as
+      | SearchEngine
+      | "";
+    const order: SearchEngine[] = preferred === "bing" ? ["bing", "duckduckgo"] : ["duckduckgo", "bing"];
+    const tried: { engine: SearchEngine; note: string }[] = [];
+
+    for (const engine of order) {
+      const url = buildSearchUrl(engine, query);
+      ctx.onProgress?.(`联网搜索（${engine}）：${query}`);
+      let r: Awaited<ReturnType<typeof api.webAcquire>>;
+      try {
+        r = await api.webAcquire({ url, mode: "html", timeoutSecs: 20 });
+      } catch (e) {
+        tried.push({ engine, note: e instanceof Error ? e.message : String(e) });
+        continue;
+      }
+      if (!r.ok) {
+        tried.push({ engine, note: r.notes.join("；") || "采集失败" });
+        continue;
+      }
+      const hits = dedupeHits(parseSearchResults(engine, r.content ?? "", limit), limit);
+      if (!hits.length) {
+        tried.push({ engine, note: "结果页无可用条目（可能被反爬）" });
+        continue;
+      }
+      return {
+        query,
+        engine,
+        count: hits.length,
+        results: hits,
+        note: tried.length
+          ? `已降级：${tried.map((t) => `${t.engine} ${t.note}`).join("；")}`
+          : undefined,
+      };
+    }
+
+    throw toolError(
+      "EXEC_FAILED",
+      `搜索无结果：${tried.map((t) => `${t.engine}=${t.note}`).join("；")}`,
+      { suggestion: "换更具体的查询词，或直接用 web_acquire 打开已知文档 URL。" },
+    );
   },
 );
 
@@ -3052,6 +3197,9 @@ const LOW_RISK_TOOLS = new Set([
   "git_status", // 只读：Git 状态
   "git_diff", // 只读：文件差异
   "git_log", // 只读：提交历史
+  "git_stage", // 只改索引不动工作区，可 git_unstage 撤销
+  "git_unstage", // 撤销暂存，不碰文件内容
+  "web_search", // 联网搜索：只读，结果仅回灌给模型
 ]);
 const HIGH_RISK_TOOLS = new Set([
   "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",
@@ -3060,6 +3208,7 @@ const HIGH_RISK_TOOLS = new Set([
   "desktop_input", // V8.5 手：真实物理键鼠，必须过安全门
   "delete_entry", // L7 红线：真实删除文件/目录，后端还有一次性审批 + 频次熔断
   "batch_tool", // V9.5 批量写盘：仅在 apply:true 时按 high 处理（dry-run 只读，见 checkPermissionGate）
+  "git_commit", // 写入提交历史，必须过黄卡确认
 ]);
 
 /** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */

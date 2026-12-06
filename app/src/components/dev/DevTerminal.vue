@@ -472,6 +472,24 @@ const slowText = computed(() => {
   if (dev.reasonSeen) return "仍在接收思考内容；等待正文时可停止重试";
   return "仍未收到模型内容，可停止后切换模型重试";
 });
+/**
+ * 疑似卡死兜底（真机 P0-2 提示侧）：超过 120 秒仍没有任何正文增量，
+ * 说明模型可能陷在思考链路里空转（熔断会兜底，但用户需要更早、更显眼的出口）。
+ * 单独抽 computed 是为了让模板能同时改样式并亮出「立即停止」按钮。
+ */
+const stuckHard = computed(
+  () => (dev.busy || sending.value) && busySec.value >= 120 && !dev.streamSeenText,
+);
+/** 疑似卡死时的一键停止：复用正常停止链路（取消排队 + abortTask + 复位状态） */
+function stopStuck() {
+  if (dev.busy) {
+    dev.cancelCurrent("等待超时，用户手动停止");
+    return;
+  }
+  // 前置阶段（sending）尚未进入 busy：直接撤掉提示并取消排队任务
+  queue.requestCancel("等待超时，用户手动停止");
+  sending.value = false;
+}
 watch(
   () => dev.busy,
   (busy) => {
@@ -1267,12 +1285,20 @@ function onBrainConfigUpdated() {
       </div>
       <!-- 阶段提示：需求准备 / 等待首段 / 思考链 / 正文分别如实展示；
            超过 30 秒给出可执行的停止与换模型建议，不再笼统声称工具链仍在运行。 -->
-      <div v-if="dev.busy || sending" class="gen-hint" :class="{ thinking: !dev.streamSeenText }">
+      <div
+        v-if="dev.busy || sending"
+        class="gen-hint"
+        :class="{ thinking: !dev.streamSeenText, stuck: stuckHard }"
+      >
         <span class="wand">{{ dev.streamSeenText ? "🪄" : "🧠" }}</span>
         <span>{{ busyText }}</span>
         <span class="elapsed" :title="`已等待 ${busySec} 秒`">{{ busySec }}s</span>
         <span v-if="queue.pending.length" class="queue-count">· 已排队 {{ queue.pending.length }}</span>
-        <span v-if="busySec >= 30" class="slow-note">· {{ slowText }}</span>
+        <span v-if="stuckHard" class="slow-note">· 超过 2 分钟仍无正文，疑似卡死，建议立即停止后换模型</span>
+        <span v-else-if="busySec >= 30" class="slow-note">· {{ slowText }}</span>
+        <button v-if="stuckHard" class="stuck-stop" title="立即停止本轮生成" @click.stop="stopStuck">
+          ⏹ 立即停止
+        </button>
         <span class="dots"><i>.</i><i>.</i><i>.</i></span>
       </div>
       <div class="composer" :class="{ busy: dev.busy }" @click.stop>
@@ -1864,6 +1890,21 @@ function onBrainConfigUpdated() {
 /* 深度思考档：换个冷色 + 呼吸的脑子，和「已经在冒字」的暖色 🪄 一眼区分 */
 .gen-hint.thinking { color: var(--accent); }
 .gen-hint.thinking .wand { animation: breathe 2.4s ease-in-out infinite; }
+/* 疑似卡死：优先于 thinking 的冷色，改成告警色并给出一键停止 */
+.gen-hint.stuck { color: var(--c-gold, #f0b429); }
+.gen-hint.stuck .wand { animation: breathe 1.2s ease-in-out infinite; }
+.stuck-stop {
+  margin-left: 2px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: inherit;
+  border-radius: 6px;
+  cursor: pointer;
+  color: #fff;
+  background: var(--c-red, #d93025);
+  border: 1px solid transparent;
+}
+.stuck-stop:hover { filter: brightness(1.1); }
 /* 秒表：等多久一眼可核对，数字不跳动（等宽字体 + 固定最小宽度） */
 .gen-hint .elapsed {
   min-width: 30px;

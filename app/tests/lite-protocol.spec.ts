@@ -51,7 +51,9 @@ describe("首轮瘦身协议", () => {
   it("首轮协议超单条预算时回退最小内核", () => {
     // 防止 RAG / 设计增强 / 自举 / 续写锚点把首轮重新撑到 4 段
     expect(agent).toContain("WEB_SINGLE_MSG_BUDGET");
-    expect(agent).toContain("fitProtocolBudget(core, specBlock)");
+    // 压缩时连技能硬约束一起带回来（14354 → 317 字那次的教训）
+    expect(agent).toContain("fitProtocolBudget(core, specBlock, WEB_SINGLE_MSG_BUDGET, hardRules)");
+    expect(agent).toContain("extractHardRules(");
     expect(agent).toContain("out.length <= WEB_SINGLE_MSG_BUDGET");
   });
 });

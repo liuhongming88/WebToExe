@@ -73,7 +73,7 @@ afterEach(() => {
 });
 
 describe("复制按钮兜底 copyAllBlocks", () => {
-  it("点击代码块的复制按钮并按顺序回传 copy-block 事件", async () => {
+  it("按 DOM 顺序回传代码块，且不再点击网页复制按钮（避免剪贴板权限弹窗）", async () => {
     document.body.innerHTML =
       '<div id="answer"><pre><code>#include &lt;iostream&gt;\nint main(){ return 0; }</code></pre>' +
       '<button id="copy" aria-label="复制">复制</button></div>';
@@ -86,13 +86,18 @@ describe("复制按钮兜底 copyAllBlocks", () => {
     });
 
     loadBridge().copyAllBlocks();
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(200);
 
-    expect(clicked).toBe(1);
+    // 真机 12-06 10:1x：点网页「复制」会触发 WebView2 剪贴板权限弹窗把整页挡住，
+    // 兜底改为纯 DOM 取码，任何情况下都不得再点网页按钮。
+    expect(clicked).toBe(0);
+    const started = events.filter((e) => e.stage === "copy-fallback-start");
+    expect(started).toHaveLength(1);
+    expect(started[0].total).toBe(1);
     const blocks = events.filter((e) => e.stage === "copy-block");
     expect(blocks).toHaveLength(1);
     expect(blocks[0].total).toBe(1);
-    expect(blocks[0].hasBtn).toBe(true);
+    expect(blocks[0].hasBtn).toBe(false);
     expect(String(blocks[0].code)).toContain("int main()");
   });
 
@@ -210,5 +215,99 @@ describe("复制按钮兜底 copyAllBlocks", () => {
     const blocks = events.filter((e) => e.stage === "copy-block");
     expect(blocks).toHaveLength(1);
     expect(String((blocks[0].capture as Record<string, unknown>).sessionKey)).toContain("/chat/abc123");
+  });
+
+  it("同一轮只兜一次：重复调用不会重复回传代码块（防连开多次编译）", async () => {
+    const input = document.createElement("textarea");
+    document.body.appendChild(input);
+    stubSize(input, 400, 100);
+    const bridge = loadBridge();
+    bridge.sendPrompt("写一个 C++ 程序");
+    document.body.innerHTML =
+      '<div><pre><code>#include &lt;iostream&gt;\nint main(){ return 0; }</code></pre></div>';
+    stubSize(document.querySelector("pre"), 400, 200);
+
+    bridge.copyAllBlocks();
+    bridge.copyAllBlocks(); // 真机 11:12：主抓取 / 静默 / 稳定看门狗各兜一次 → 同一秒连开 3 次编译
+    await vi.advanceTimersByTimeAsync(120);
+
+    const blocks = events.filter((e) => e.stage === "copy-block");
+    expect(blocks).toHaveLength(1);
+    // 只派发过一轮兜底事件
+    expect(events.filter((e) => e.stage === "copy-fallback-start")).toHaveLength(1);
+  });
+
+  it("代码块表头（cpp / 复制 / 下载）被剔出代码，不再误判「开头不是代码起始行」", async () => {
+    const input = document.createElement("textarea");
+    document.body.appendChild(input);
+    stubSize(input, 400, 100);
+    const bridge = loadBridge();
+    bridge.sendPrompt("写一个 C++ 程序");
+    document.body.innerHTML =
+      "<div><pre><code>cpp\n复制\n下载\n// filename=src/main.cpp\n#include &lt;iostream&gt;\nint main(){ return 0; }</code></pre></div>";
+    stubSize(document.querySelector("pre"), 400, 200);
+
+    bridge.copyAllBlocks();
+    await vi.advanceTimersByTimeAsync(60);
+
+    const blocks = events.filter((e) => e.stage === "copy-block");
+    expect(blocks).toHaveLength(1);
+    const code = String(blocks[0].code);
+    expect(code).not.toMatch(/^\s*下载/);
+    expect(code).not.toMatch(/^\s*cpp\s*$/m);
+    expect(code).toContain("#include <iostream>");
+    expect(code).toContain("int main()");
+  });
+
+  it("整份代码以注释开头（// filename=…）时不再误判「中段残片」", async () => {
+    const input = document.createElement("textarea");
+    document.body.appendChild(input);
+    stubSize(input, 400, 100);
+    const bridge = loadBridge();
+    bridge.sendPrompt("写一个文本计算器");
+    const filler = Array.from({ length: 60 }, (_, i) => `  int v${i} = ${i};`).join("\n");
+    document.body.innerHTML =
+      "<div><pre><code>// filename=src/main.cpp\n#include &lt;iostream&gt;\nint main(){\n" +
+      '  std::cout &lt;&lt; "ok";\n' +
+      filler +
+      "\n  return 0;\n}</code></pre></div>";
+    stubSize(document.querySelector("pre"), 400, 200);
+    await vi.advanceTimersByTimeAsync(1500);
+    bridge.forceExtract("test");
+
+    const captured = events.filter((e) => e.event === "web-ai-code");
+    expect(captured.length).toBeGreaterThan(0);
+    const code = String(captured[captured.length - 1].code ?? "");
+    expect(code).toContain("int main()");
+    // 开头注释允许保留，关键是不能再被当成残片拒收
+    expect(events.filter((e) => String(e.message || "").includes("开头不是代码起始行"))).toHaveLength(0);
+  });
+
+  it("尖括号被网页吞掉的 #include 会按用到的符号补回，不再误判源头残缺", async () => {
+    const input = document.createElement("textarea");
+    document.body.appendChild(input);
+    stubSize(input, 400, 100);
+    const bridge = loadBridge();
+    bridge.sendPrompt("写一个文本计算器 命令行风格");
+    // 真机现场：DeepSeek 把 `#include <iostream>` 渲染成 HTML 标签吞掉，DOM 里只剩一行 `#include`
+    const filler = Array.from({ length: 40 }, (_, i) => `  int v${i} = ${i};`).join("\n");
+    document.body.innerHTML =
+      "<div><pre><code>#include\nusing namespace std;\nint main(){\n" +
+      '  cout &lt;&lt; "hello" &lt;&lt; endl;\n' +
+      filler +
+      "\n  return 0;\n}</code></pre></div>";
+    stubSize(document.querySelector("pre"), 400, 200);
+    await vi.advanceTimersByTimeAsync(1200);
+
+    // 等待期间可能已被提前抓取；forceExtract 对已回传轮次返回 false 属正常
+    bridge.forceExtract("test");
+
+    const captured = events.filter((e) => e.event === "web-ai-code");
+    expect(captured.length).toBeGreaterThan(0);
+    const code = String(captured[captured.length - 1].code ?? "");
+    // 按 cout 推断出 <iostream>；原代码里的其它行保持不动
+    expect(code).toContain("#include <iostream>");
+    expect(code).toContain("int main()");
+    expect(code).toContain("return 0;");
   });
 });

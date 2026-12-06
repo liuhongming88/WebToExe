@@ -8,7 +8,7 @@ import { Terminal, type IDisposable } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { api, errMsg } from "../../api/invoke";
 import type { TerminalExitPayload, TerminalOutputPayload } from "../../api/modules/terminal";
-import { useLayoutStore } from "../../stores/layout";
+import { useLayoutStore, TERMINAL_MIN_H, TERMINAL_MAX_H } from "../../stores/layout";
 import { useProjectStore } from "../../stores/project";
 import { useThemeStore } from "../../stores/theme";
 
@@ -16,9 +16,60 @@ const project = useProjectStore();
 const layout = useLayoutStore();
 const theme = useThemeStore();
 const host = ref<HTMLDivElement | null>(null);
+const panelEl = ref<HTMLElement | null>(null);
 const status = ref<"idle" | "opening" | "running" | "exited" | "error">("idle");
 const errorText = ref("");
 const cwd = ref("");
+
+/**
+ * 终端高度：可拖拽（上边缘拖动条）+ 记住用户拖动结果（layout.terminalHeight 持久化）。
+ * 旧版把 240px 写死在样式里，1080p 屏上只剩十来行，读一次编译日志要滚半天。
+ */
+const dragging = ref(false);
+const maximized = ref(false);
+let dragStartY = 0;
+let dragStartH = 0;
+let restoreHeight: number | null = null;
+
+/** 当前中栏能给终端的上限：留 160px 给上方对话/网页，避免终端把整栏吃掉 */
+function maxAllowed(): number {
+  const parentH = panelEl.value?.parentElement?.clientHeight ?? 900;
+  return Math.max(TERMINAL_MIN_H, Math.min(TERMINAL_MAX_H, parentH - 160));
+}
+
+function startResize(e: PointerEvent) {
+  dragging.value = true;
+  maximized.value = false;
+  restoreHeight = null;
+  dragStartY = e.clientY;
+  dragStartH = layout.terminalHeight;
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+}
+
+function moveResize(e: PointerEvent) {
+  if (!dragging.value) return;
+  const next = dragStartH - (e.clientY - dragStartY);
+  layout.setTerminalHeight(Math.min(maxAllowed(), Math.max(TERMINAL_MIN_H, next)));
+}
+
+function endResize(e: PointerEvent) {
+  if (!dragging.value) return;
+  dragging.value = false;
+  (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+}
+
+/** 铺满中栏 / 还原：一键把终端拉到可用高度，再点回到原来的高度 */
+function toggleMaximize() {
+  if (!maximized.value) {
+    restoreHeight = layout.terminalHeight;
+    layout.setTerminalHeight(maxAllowed());
+    maximized.value = true;
+  } else {
+    layout.setTerminalHeight(restoreHeight ?? layout.terminalHeight);
+    restoreHeight = null;
+    maximized.value = false;
+  }
+}
 
 let terminal: Terminal | null = null;
 let fitAddon: FitAddon | null = null;
@@ -32,6 +83,11 @@ let unlisteners: UnlistenFn[] = [];
 // open 命令返回前 PTY 可能已有输出；先缓存，拿到 sessionId 后按 id 补写。
 let earlyOutput: TerminalOutputPayload[] = [];
 let earlyExit: TerminalExitPayload[] = [];
+// 秒退自愈：shell 起来后几秒内非 0 退出（子进程被拦 / conhost 回收 / 杀软干扰）时自动重开，
+// 而不是把一个「已退出 · 退出码 N」的死终端丢在用户面前。最多连着重开 2 次。
+let startedAt = 0;
+let autoRetry = 0;
+let retryTimer = 0;
 
 const statusText = computed(() => ({
   idle: project.root ? "待连接" : "等待项目",
@@ -67,6 +123,19 @@ function onProcessExit(payload: TerminalExitPayload) {
   if (payload.sessionId !== sessionId) return;
   status.value = "exited";
   const code = payload.code === null ? "未知退出码" : `退出码 ${payload.code}`;
+  const lifetime = startedAt ? Date.now() - startedAt : Number.MAX_SAFE_INTEGER;
+  // 秒退自愈：启动 5 秒内非 0 退出，多半是子进程被拦 / conhost 被回收，自动重开一次比让用户自己点强
+  if (lifetime < 5000 && payload.code !== 0 && autoRetry < 2 && !disposed) {
+    autoRetry += 1;
+    terminal?.writeln(`\r\n[shell 启动即退出 · ${code}；自动重开第 ${autoRetry} 次…]`);
+    window.clearTimeout(retryTimer);
+    retryTimer = window.setTimeout(() => {
+      if (!disposed) void startSession(true);
+    }, 500);
+    return;
+  }
+  // 稳定运行过再退出：清零自愈计数，下次启动照样有重试机会
+  autoRetry = 0;
   terminal?.writeln(`\r\n[进程已结束 · ${code}；点「重开」启动新会话]`);
 }
 
@@ -101,9 +170,14 @@ function scheduleFit() {
   resizeFrame = requestAnimationFrame(() => fit());
 }
 
-async function startSession() {
+async function startSession(retry = false) {
   if (starting || disposed) return;
   starting = true;
+  // 用户手动「重开」重置自愈计数；自动重开则沿用当前计数
+  if (!retry) {
+    autoRetry = 0;
+    window.clearTimeout(retryTimer);
+  }
   const oldId = sessionId;
   sessionId = "";
   earlyOutput = [];
@@ -132,6 +206,7 @@ async function startSession() {
     sessionId = opened.sessionId;
     cwd.value = opened.cwd;
     status.value = "running";
+    startedAt = Date.now();
     for (const p of earlyOutput.filter((p) => p.sessionId === sessionId)) terminal?.write(p.data);
     const exited = earlyExit.find((p) => p.sessionId === sessionId);
     earlyOutput = [];
@@ -185,6 +260,7 @@ watch(() => theme.isDark, (dark) => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  window.clearTimeout(retryTimer);
   cancelAnimationFrame(resizeFrame);
   resizeObserver?.disconnect();
   resizeObserver = null;
@@ -202,7 +278,25 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="terminal-panel" aria-label="项目系统终端">
+  <section
+    ref="panelEl"
+    class="terminal-panel"
+    :class="{ resizing: dragging, maximized }"
+    :style="{ height: `${layout.terminalHeight}px` }"
+    aria-label="项目系统终端"
+  >
+    <!-- 上边缘拖动条：按住上下拖动改终端高度，双击恢复默认（窗口高 42%） -->
+    <div
+      class="terminal-resize"
+      title="按住上下拖动调整终端高度（双击恢复默认）"
+      @pointerdown="startResize"
+      @pointermove="moveResize"
+      @pointerup="endResize"
+      @pointercancel="endResize"
+      @dblclick="layout.resetTerminalHeight()"
+    >
+      <span class="terminal-grip"></span>
+    </div>
     <header class="terminal-head">
       <span class="terminal-status" :class="status"></span>
       <strong>系统终端</strong>
@@ -210,7 +304,14 @@ onBeforeUnmount(() => {
       <span class="terminal-root" :title="cwd || project.root || ''">{{ rootName || "未选择项目" }}</span>
       <span v-if="errorText" class="terminal-error" :title="errorText">{{ errorText }}</span>
       <div class="terminal-actions">
-        <button :disabled="starting" title="关闭当前进程并在项目根目录重新打开" @click="startSession">重开</button>
+        <button
+          :title="maximized ? '还原终端高度' : '终端铺满中栏'"
+          :aria-label="maximized ? '还原终端高度' : '终端铺满中栏'"
+          @click="toggleMaximize"
+        >
+          {{ maximized ? "⤡" : "⤢" }}
+        </button>
+        <button :disabled="starting" title="关闭当前进程并在项目根目录重新打开" @click="startSession()">重开</button>
         <button title="清空终端显示" @click="terminal?.clear()">清空</button>
         <button title="关闭终端并结束当前 shell" aria-label="关闭系统终端" @click="layout.showTerminal = false">✕</button>
       </div>
@@ -221,8 +322,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .terminal-panel {
-  height: 240px;
-  flex: 0 0 240px;
+  /* 高度由 layout.terminalHeight 内联控制（上边缘拖动条可上下拉伸、双击复位、⤢ 铺满） */
+  flex: 0 0 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -230,14 +331,35 @@ onBeforeUnmount(() => {
   background: #080b12;
   position: relative;
   z-index: 4;
+  transition: height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.terminal-panel.resizing { transition: none; }
+/* 上边缘拖动条：与主脑面板同一套「刻度尺」语言，悬停/拖动时变强调色 */
+.terminal-resize {
+  position: absolute; top: 0; left: 0; right: 0; height: 9px;
+  z-index: 5; cursor: row-resize; touch-action: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.terminal-grip {
+  width: 64px; height: 5px; border-radius: 0;
+  background: repeating-linear-gradient(90deg, var(--line-strong) 0 1px, transparent 1px 6px);
+  transition: width 0.12s ease;
+}
+.terminal-resize:hover .terminal-grip,
+.terminal-panel.resizing .terminal-grip {
+  width: 96px;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 1px, transparent 1px 6px);
+}
+.terminal-panel.resizing { border-color: var(--accent); }
 .terminal-head {
-  height: 32px;
-  flex: 0 0 32px;
+  /* 顶部 9px 让给拖动条命中区，标题行本身仍占满 32px */
+  height: 41px;
+  flex: 0 0 41px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 8px 0 11px;
+  padding: 9px 8px 0 11px;
   color: var(--t2);
   background: var(--surface-1);
   border-bottom: 1px solid var(--line);

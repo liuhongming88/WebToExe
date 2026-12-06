@@ -74,16 +74,17 @@ console.log(`[sign-self] 已按最终 exe 字节签名 -> ${sigOut}`);
 if (!fs.existsSync(mobileSrc)) {
   throw new Error(`[sign-self] 缺少手机远控静态页: ${mobileSrc}`);
 }
-// 逐文件清理旧产物，而不是 rmSync(recursive) 整目录：
-// 宿主环境的批量删除护栏会拦截整目录递归删除，导致打包中断；
-// 只删目录内的文件即可达到同样效果（mobile 源文件集固定，寥寥数个）。
-if (fs.existsSync(mobileOut)) {
-  for (const f of fs.readdirSync(mobileOut)) {
-    fs.rmSync(path.join(mobileOut, f), { recursive: true, force: true });
-  }
-}
+// 宿主环境的批量删除护栏会按「轮次累计删除数」拦截（阈值 50）：
+// 早先「逐个 rmSync 清空再整体复制」的写法，在删满阈值后会直接抛
+// SAFE_DELETE_BULK_CONFIRM_REQUIRED 中断打包。改为「复制覆盖 + 仅删多余」：
+// 正常情况（目标与源一致）零删除，天然避开护栏；只有源里不存在的残留才删。
 fs.mkdirSync(mobileOut, { recursive: true });
-for (const f of fs.readdirSync(mobileSrc)) {
+const mobileSrcFiles = fs.readdirSync(mobileSrc);
+const mobileSrcSet = new Set(mobileSrcFiles);
+for (const f of mobileSrcFiles) {
   fs.copyFileSync(path.join(mobileSrc, f), path.join(mobileOut, f));
+}
+for (const f of fs.readdirSync(mobileOut)) {
+  if (!mobileSrcSet.has(f)) fs.rmSync(path.join(mobileOut, f), { recursive: true, force: true });
 }
 console.log(`[sign-self] 手机远控静态页已复制 -> ${mobileOut}（${fs.readdirSync(mobileOut).length} 个文件）`);

@@ -174,6 +174,27 @@ export type WebAiUserSubmit = Pick<WebAiUserPrompt, "text" | "ts">;
 export function onWebAiUserSubmit(cb: (p: WebAiUserSubmit) => void): Promise<() => void> {
   return listen<WebAiUserSubmit>("web-ai-user-submit", (e) => cb(e.payload));
 }
+/**
+ * 接管开关真实状态回报（F2：消灭「假成功」）。
+ * 桥接每次 setTakeOver 都会回一条，`applied=false` 或 `miss="bridge-not-ready"`
+ * 表示宿主 eval 看似成功、实际没落到桥接上，前端据此自动重试。
+ */
+export interface WebAiTakeover {
+  /** 桥接里真实生效的值；未注入时为 null */
+  enabled: boolean | null;
+  /** 宿主期望的值；boot 自报时为 null */
+  expect?: boolean | null;
+  /** enabled === expect；未知时为 null */
+  applied?: boolean | null;
+  /** 失败原因：bridge-not-ready = 页面导航中桥接尚未注入 */
+  miss?: string;
+  /** 页面加载完成后的自报基线（此时接管必然是关的） */
+  boot?: boolean;
+  ts?: number;
+}
+export function onWebAiTakeover(cb: (p: WebAiTakeover) => void): Promise<() => void> {
+  return listen<WebAiTakeover>("web-ai-takeover", (e) => cb(e.payload));
+}
 export function onWebAiRealPaste(cb: (p: WebAiRealPaste) => void): Promise<() => void> {
   return listen<WebAiRealPaste>("web-ai-realpaste", (e) => cb(e.payload));
 }

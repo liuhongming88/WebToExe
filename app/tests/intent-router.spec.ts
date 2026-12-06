@@ -641,7 +641,7 @@ describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () =
     }
   });
 
-  it("resolveIntent：免费池全灭时改用已挂载网页 AI 兜底", async () => {
+  it("resolveIntent：网页已挂载（用户可见）时禁止拿网页做意图分类", async () => {
     setActivePinia(createPinia());
     (globalThis as Record<string, unknown>).localStorage = {
       getItem: () => null,
@@ -664,10 +664,12 @@ describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () =
       const req = useRequirementStore();
       req.recentDialogue = [];
       const d = await req.resolveIntent("帮我写个程序");
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(d.source).toBe("web-ai");
-      expect(d.language).toBe("html");
-      expect(d.ui_type).toBe("dashboard");
+      // 真机 12-06 06:14：brainAsk 会把「你是 WebToExeLhm 平台的意图理解 Agent…」
+      // 直接注入用户正在看的对话，网页 AI 回一行 JSON 又被 RPA 当回复去抓 → 连抓 3 次失败中止。
+      // 所以专业/儿童模式（网页用户可见）一律不走网页意图通道，退回本地规则。
+      expect(ask).not.toHaveBeenCalled();
+      expect(d.source).not.toBe("web-ai");
+      expect(d.language).toBeTruthy();
     } finally {
       route.mockRestore();
       pool.mockRestore();

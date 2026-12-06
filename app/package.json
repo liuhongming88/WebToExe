@@ -11,8 +11,9 @@
     "build": "node scripts/gen-qa-stats.mjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "update:latest": "node ../scripts/update_latest_json.js",
-    "verify:latest": "node ../scripts/update_latest_json.js --check",
+    "update:latest": "node scripts/sync-latest.mjs --apply",
+    "verify:latest": "node scripts/sync-latest.mjs",
+    "verify:release": "node scripts/sync-latest.mjs && node ../scripts/verify-self-signature.mjs",
     "verify:self": "node ../scripts/verify-self-signature.mjs"
   },
   "dependencies": {

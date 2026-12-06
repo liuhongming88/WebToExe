@@ -1749,21 +1749,63 @@ description: 从 YouTube/B站/抖音/Twitter 等上千站点下载视频、提�
 // V9.2 文档工作技能：PPT 演示文稿制作（COM 直控本机 WPS 演示 KWPP，零第三方库零下载）
 const PPT_MAKER_MD: &str = r#"---
 name: ppt_maker
-description: 直接控制本机 WPS 演示（KWPP）生成、修改 PowerPoint(.pptx) 演示文稿——新建演示、加标题/正文/图片/表格、设置版式配色、导出 PDF。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片」时使用。触发词：PPT、演示文稿、幻灯片、pptx。
+description: 直接控制本机 WPS 演示（KWPP）生成、修改 PowerPoint(.pptx) 演示文稿——先判演示场景与叙事主线，再逐页生成可编辑的原生形状/文本框/图表，附演讲备注，最后自检可讲/可改/可交付。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片 / 做个汇报 / 路演稿 / 答辩 / 述职 / 培训课件 / 项目复盘 / 客户方案」时使用。触发词：PPT、pptx、幻灯片、演示文稿、汇报、路演、答辩、述职、培训课件、复盘、方案。
 ---
 
-# 技能：PPT 演示文稿制作（ppt_maker · COM 直控 WPS）
+# 技能：PPT 演示文稿制作（ppt_maker · 方法论 + COM 直控 WPS）
 
 用 PowerShell COM 直接驱动本机 WPS 演示（KWPP.Application），零第三方库、零下载。生成的是真·Office 文档，兼容性最好。
+**但先记住两条立场，它们决定这份 PPT 成不成：**
 
-## 前置检查
-- 本机已装 WPS（COM ProgID `KWPP.Application` 已实测可用）。
-- 确认用户诉求：主题、页数、风格（商务/学术/汇报）、是否需要图片。
+1. **「能不能讲」比「好不好看」重要。** 大多数 AI PPT 跳过了最关键的一步：判断这份 PPT 是拿来干什么的。
+   同一份材料，给老板讲、给客户讲、给团队讲、给投资人讲，结构完全不一样。
+2. **真 PPT = 回头还能改。** 标题、文本框、形状、图表、备注、页序都必须可继续编辑。
+   整页导出成一张大图的做法一律禁止——好 PPT 是讲一遍、改一遍、再讲一遍磨出来的。
 
-## 执行方式
+## 第 0 步（不许跳过）：判场景 → 定结构
+
+动手排版之前，先用一句话判出三件事，判不出来就先问用户（最多问 1 轮，别把他问烦）：
+
+| 维度 | 要判什么 | 为什么 |
+|---|---|---|
+| 听众 | 老板 / 客户 / 团队 / 投资人 / 评审 | 决定他关心什么 |
+| 时长 | 10 分钟汇报 / 40 分钟培训 | 决定页数与信息密度 |
+| 目标 | 要对方**拍板** / 只要**对齐** / 只是**科普** | 决定结尾落在决策还是待办 |
+
+判完选一条叙事框架（第一页是判断题，不是封面）：
+
+- 问题 → 原因 → 方案 → 行动（要对方拍板时）
+- 现状 → 判断 → 机会 → 路径（争取资源时）
+- 过去做了什么 → 现在卡在哪 → 下一步怎么打（项目复盘）
+- 用户痛点 → 产品能力 → 交付案例 → 商业价值（客户方案）
+
+结构选错，后面每一页都跟着别扭——所以这一步宁可多花 3 分钟。
+
+## 拆页纪律：一页只回答一个核心问题
+
+每个候选内容都要被分到四个去向之一，**不许全都塞正文**：
+
+1. 放正文（这一页的核心论点，最多 3 条支撑）
+2. 放演讲备注（讲的时候说、但不该印在屏上的细节）
+3. 做成图表（数字对比、趋势、占比）
+4. 直接删掉（说不清作用的，就是废话）
+
+容量红线：单页正文超过 6 行要点 = 该拆页；单页只有一个大标题配一堆小字 = 该改版式。
+
+## 设计规格先确认（默认版就够用，别过度设计）
+
+生成前给出 5 个参数让用户确认（用户说「不用确认，直接来」就跳过）：
+
+- 比例：16:9（默认）／4:3（老投影）／9:16（手机竖版）
+- 页数：汇报 8–12 页，培训 15–25 页，路演 10–14 页
+- 配色：商务深蓝灰／科技深色／学术浅色；全篇只用一个主色 + 一个强调色
+- 字体：标题一种、正文一种，字号梯度固定（标题 40 / 副标题 28 / 正文 20 / 注释 14）
+- 图标与图片：统一线性图标，图片必须与内容相关，禁止装饰性乱贴图
+
+## 执行方式（COM 直控 WPS）
+
 写一个 PowerShell 脚本（.ps1），用 COM 驱动 WPS 演示，跑完必须 Quit 释放进程。
 
-## PowerShell 代码范式
 ```powershell
 $wpp = New-Object -ComObject KWPP.Application
 $wpp.Visible = $false
@@ -1776,6 +1818,8 @@ $s.Shapes.Title.TextFrame.TextRange.Font.Size = 40
 $s2 = $prs.Slides.Add(2, 1)
 $s2.Shapes.Title.TextFrame.TextRange.Text = "第2页"
 $s2.Shapes(2).TextFrame.TextRange.Text = "正文内容"
+# 演讲备注（讲的人看，不投影）
+$s2.NotesPage.Shapes(2).TextFrame.TextRange.Text = "这一页要讲的故事与数据出处"
 # 保存 pptx + 导出 PDF（32 = ppSaveAsPDF）
 $prs.SaveAs("C:\输出\演示.pptx")
 $prs.SaveAs("C:\输出\演示.pdf", 32)
@@ -1783,6 +1827,7 @@ $prs.Close(); $wpp.Quit()
 ```
 
 ## 命令路由表（按用户诉求）
+
 | 诉求 | 做法 |
 |---|---|
 | 新建演示 | `$prs = $wpp.Presentations.Add()` |
@@ -1790,18 +1835,45 @@ $prs.Close(); $wpp.Quit()
 | 加标题+内容页 | `$prs.Slides.Add(2, 1)`（1=标题+内容） |
 | 写标题 | `$s.Shapes.Title.TextFrame.TextRange.Text = "..."` |
 | 写正文 | `$s.Shapes(2).TextFrame.TextRange.Text = "..."` |
+| 写备注 | `$s.NotesPage.Shapes(2).TextFrame.TextRange.Text = "..."` |
 | 设字号 | `.TextRange.Font.Size = 40` |
 | 加图片 | `$s.Shapes.AddPicture("图.png", 0, 0, 500, 300)` |
+| 加形状/色块 | `$s.Shapes.AddShape(1, x, y, w, h)`（1=矩形） |
+| 画表格 | `$s.Shapes.AddTable(行, 列, x, y, w, h)` |
 | 保存 pptx | `$prs.SaveAs("路径.pptx")` |
 | 导出 PDF | `$prs.SaveAs("路径.pdf", 32)` |
 | 打开已有修改 | `$prs = $wpp.Presentations.Open("已有.pptx")` |
 
-## 硬性约束
+## 可编辑硬约束（违反 = 交付报废）
+
+1. **每一页都必须是原生对象**：标题、正文走占位符（`Shapes.Title` / 文本框），形状走 `AddShape`，表格走 `AddTable`。
+2. **禁止整页图片化**：不允许把一页渲染成 PNG 再 `AddPicture` 铺满——那样用户改不了字。
+3. 正文用文本框层级，不要把所有内容塞进一个 TextRange 里换行凑数（改起来会崩版）。
+4. 页码、页脚、装饰线条统一放母版或每页同一坐标，保证跨页对齐。
+
+## 交付前自检三条（不过就别交）
+
+- **可讲**：每页说得出「这一页要让人记住什么」；说不出的页，删或降级成备注。
+- **可改**：随便挑一页，能改标题字、能改正文、能拖形状、能换图；改不动就是不合格。
+- **可交付**：页数符合约定、全篇配色字体一致、无错别字、有备注、pptx 与 PDF 都能打开。
+
+## 反模式清单（命中任一条立刻回退重做）
+
+- 一页塞满 bullet（超过 6 条）
+- 照搬原文/材料原文大段贴进正文
+- 只有好看没有逻辑：版式炫但说不清主线
+- 每页都是「标题 + 三句套话」，换个题目也能用
+- 忘给讲的人留备注
+- 配色五种以上、字号七种以上
+- 数据没有来源（与用户素材对不上）
+
+## 硬性约束（工程侧）
+
 1. COM 后台自动化设 `Visible = $false`，完成后必须 `Quit()` 释放进程，不留僵尸 wpp.exe。
 2. 中文路径/标题用绝对路径，UTF-8 无乱码。
 3. 内容事实必须有来源（用户素材/已读文件），不编造数据、不写占位假文案。
 4. 修改已有文件前先复制备份（COM 修改不可回滚）。
-5. 完成报输出绝对路径与页数。
+5. 完成报输出绝对路径、页数与自检结论。
 "#;
 
 // V9.2 文档工作技能：Word 文档制作（COM 直控本机 WPS 文字 KWPS，零第三方库零下载）
@@ -2856,6 +2928,27 @@ pub fn ensure_default_skills() {
         let _ = std::fs::write(&om_path, om_body);
     }
 
+    // V9.6 PPT 方法论（吸收 ppt-master）：ppt_maker 走单独版本化。
+    // 为什么不能只靠 BUILTIN_SKILL_VERSION：那个版本号是"整批内置技能"的标记，
+    // 本次只改了 ppt_maker 一份正文，抬全局版本会把其它内置技能全部重写一遍
+    // （冲掉用户对它们的微调）。所以照 seedance / ui_design_intelligence 的既有做法，
+    // 只比对这一个文件的正文，内容变了就静默覆盖。
+    let ppt_path = dir.join("ppt_maker.md");
+    let ppt_body = format!("{}{}", builtin_marker(), PPT_MAKER_MD);
+    let ppt_stale = std::fs::read_to_string(&ppt_path)
+        .map(|existing| existing != ppt_body)
+        .unwrap_or(true);
+    if ppt_stale {
+        if ppt_path.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = std::fs::copy(&ppt_path, dir.join(format!("ppt_maker.md.user-bak-{ts}.md")));
+        }
+        let _ = std::fs::write(&ppt_path, ppt_body);
+    }
+
     // Seedance 导演工艺同样单独版本化：只比对本文件正文，改动时静默覆盖，
     // 不牵动 BUILTIN_SKILL_VERSION 全量重写。
     let sd_path = dir.join("seedance_director.md");
@@ -2901,6 +2994,16 @@ pub fn ensure_default_skills() {
         .unwrap_or(true);
     if pdf_stale {
         let _ = std::fs::write(&pdf_path, pdf_body);
+    }
+
+    // 已下线的内置技能（GGUF 模型体检已整块移除）：清掉旧版本写下的文件，
+    // 避免用户技能列表里留下一个指向已不存在工具的空壳。只删带内置标记的，不动用户自建同名技能。
+    let retired = dir.join("gguf_scanner.md");
+    let retired_is_builtin = std::fs::read_to_string(&retired)
+        .map(|existing| existing.starts_with(BUILTIN_MARKER_PREFIX))
+        .unwrap_or(false);
+    if retired_is_builtin {
+        let _ = std::fs::remove_file(&retired);
     }
 }
 
@@ -4635,6 +4738,18 @@ mod tests {
         assert!(PONYTAIL_LAZY_MD.contains("shortcut:"));
         assert!(PONYTAIL_LAZY_MD.contains("## 五、每条交付回复的末尾两行"));
         assert!(PONYTAIL_LAZY_MD.contains("name: ponytail_lazy"));
+        // V9.6 PPT 方法论（吸收 ppt-master）：先判场景 → 定叙事 → 逐页克制 → 可编辑交付 → 自检
+        assert!(BUILTIN_SKILLS.contains(&"ppt_maker"));
+        assert!(PPT_MAKER_MD.starts_with("---\nname: ppt_maker\n"));
+        assert!(PPT_MAKER_MD.contains("第 0 步（不许跳过）：判场景"));
+        assert!(PPT_MAKER_MD.contains("问题 → 原因 → 方案 → 行动"));
+        assert!(PPT_MAKER_MD.contains("一页只回答一个核心问题"));
+        assert!(PPT_MAKER_MD.contains("禁止整页图片化"));
+        assert!(PPT_MAKER_MD.contains("交付前自检三条"));
+        assert!(PPT_MAKER_MD.contains("## 反模式清单"));
+        // COM 执行范式不能被"方法论"挤掉：没有它这份技能就无法落地
+        assert!(PPT_MAKER_MD.contains("KWPP.Application"));
+        assert!(PPT_MAKER_MD.contains("NotesPage"));
         // V9.4 Seedance 导演工艺：注册进内置清单，核心工艺闸门齐全，且不超单条注入上限
         assert!(BUILTIN_SKILLS.contains(&"seedance_director"));
         assert!(SEEDANCE_DIRECTOR_MD.starts_with("---\nname: seedance_director\n"));

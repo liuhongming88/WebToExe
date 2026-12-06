@@ -8,6 +8,8 @@ const LS_LOG = "webtoexe.layout.showLog";
 const LS_FILES = "webtoexe.layout.showFiles";
 // P0 内嵌系统终端：中栏底部真实 shell 面板（与 AI 开发者终端不同）
 const LS_TERMINAL = "webtoexe.layout.showTerminal";
+// 系统终端高度：可拖拽 + 持久化（旧版写死 240px，用户抱怨「只有那么小的窗口」）
+const LS_TERMINAL_H = "webtoexe.layout.terminalHeight";
 // v2：产物列表面板改为默认可显隐（左栏唯一的常驻板块），升 key 让旧的隐式 "0" 失效一次
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts.v2";
 // 新手引导是否已完成（"1"=已登录完成，与 OnboardingOverlay 旧 key 保持一致）
@@ -18,6 +20,18 @@ const LS_BRAIN_H = "webtoexe.layout.brainPanelHeight.v2";
 /** 主脑面板高度上下限（拖动条用；上限再由窗口高度在组件里二次裁剪） */
 export const BRAIN_MIN_H = 120;
 export const BRAIN_MAX_H = 720;
+/** 系统终端高度上下限（拖动条用；上限再由组件在拖动时按中栏实际高度二次裁剪） */
+export const TERMINAL_MIN_H = 120;
+export const TERMINAL_MAX_H = 900;
+
+/**
+ * 系统终端默认高度：窗口高度的 42%。
+ * 旧版写死 240px，在 1080p 屏上只剩十来行，读编译日志基本没法用。
+ */
+function defaultTerminalHeight(): number {
+  const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+  return Math.min(TERMINAL_MAX_H, Math.max(260, Math.round(vh * 0.42)));
+}
 
 function readBool(key: string, fallback: boolean): boolean {
   const v = localStorage.getItem(key);
@@ -54,6 +68,8 @@ export const useLayoutStore = defineStore("layout", {
       showFiles: readBool(LS_FILES, false),
       /** 是否显示中栏底部的项目系统终端（默认关） */
       showTerminal: readBool(LS_TERMINAL, false),
+      /** 系统终端面板高度（px）：上边缘拖动条调整，持久化；默认窗口高 42% */
+      terminalHeight: readNum(LS_TERMINAL_H, defaultTerminalHeight(), TERMINAL_MIN_H, TERMINAL_MAX_H),
       /** 是否显示构建产物（左栏产物列表；默认开，可折叠/隐藏） */
       showArtifacts: readBool(LS_ARTIFACTS, true),
       /**
@@ -125,6 +141,14 @@ export const useLayoutStore = defineStore("layout", {
     },
     toggleTerminal() {
       this.showTerminal = !this.showTerminal;
+    },
+    /** 设置系统终端高度（拖动时连续调用，内部做上下限裁剪） */
+    setTerminalHeight(h: number) {
+      this.terminalHeight = Math.min(TERMINAL_MAX_H, Math.max(TERMINAL_MIN_H, Math.round(h)));
+    },
+    /** 双击拖动条：恢复默认高度（窗口高 42%） */
+    resetTerminalHeight() {
+      this.terminalHeight = defaultTerminalHeight();
     },
     toggleArtifacts() {
       this.showArtifacts = !this.showArtifacts;
@@ -218,5 +242,6 @@ export function watchLayoutPersist() {
     localStorage.setItem(LS_TERMINAL, state.showTerminal ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
     localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
+    localStorage.setItem(LS_TERMINAL_H, String(state.terminalHeight));
   });
 }

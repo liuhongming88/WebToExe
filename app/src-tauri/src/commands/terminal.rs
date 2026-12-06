@@ -349,4 +349,50 @@ mod tests {
         assert!(status.success(), "shell 退出状态异常：{status}");
         std::fs::remove_dir_all(&root).ok();
     }
+
+    /// 真机排查钩子：在任意目录（如真实项目根）启动 PTY，打印首屏输出与退出码。
+    /// 用法：`WTE_PTY_ROOT="C:/.../proj_xxx" cargo test --lib probe_real_root -- --ignored --nocapture`
+    #[test]
+    #[ignore = "需要真实目录：设 WTE_PTY_ROOT 后加 --ignored 运行"]
+    fn probe_real_root() {
+        use std::time::{Duration, Instant};
+
+        let Ok(root) = std::env::var("WTE_PTY_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let spawned = spawn_terminal(&root, 80, 24).unwrap();
+        let SpawnedTerminal {
+            mut session,
+            mut reader,
+            mut child,
+        } = spawned;
+        session
+            .writer
+            .write_all(b"Write-Output ('WTE_REAL_OK|' + (Get-Location).Path); exit\r")
+            .unwrap();
+        session.writer.flush().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = String::new();
+        let mut buf = [0u8; 8192];
+        while Instant::now() < deadline {
+            match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                        session.writer.write_all(b"\x1b[1;1R").unwrap();
+                        session.writer.flush().unwrap();
+                    }
+                    output.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if output.contains("WTE_REAL_OK|") {
+                        break;
+                    }
+                }
+            }
+        }
+        let status = child.wait().unwrap();
+        println!("root={root:?}\nexit={status}\noutput={output:?}");
+        assert!(output.contains("WTE_REAL_OK|"), "真实目录下 shell 未跑起来");
+    }
 }

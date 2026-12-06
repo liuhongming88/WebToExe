@@ -3,6 +3,60 @@
   "note": "第三方/知识类技能的路由表。id 必须与 skills/ 目录名一致（外部只读目录自动加 ext__ 前缀，匹配时会同时认两者）。mode=prompt-mount 表示把技能知识拼进 prompt（不切换当前技能）；mode=select 表示命中后切换当前技能。triggers.strong 权重 3，weak 权重 1，negative 命中 -3。",
   "rules": [
     {
+      "id": "ppt_maker",
+      "title": "PPT 演示文稿制作",
+      "kind": "builtin",
+      "mode": "select",
+      "priority": 88,
+      "budget": 12000,
+      "triggers": {
+        "strong": [
+          "ppt",
+          "pptx",
+          "幻灯片",
+          "演示文稿",
+          "演示稿",
+          "汇报材料",
+          "汇报ppt",
+          "路演",
+          "路演稿",
+          "答辩",
+          "述职",
+          "培训课件",
+          "课件",
+          "项目复盘",
+          "客户方案",
+          "做个汇报",
+          "做ppt",
+          "生成ppt",
+          "powerpoint"
+        ],
+        "weak": [
+          "汇报",
+          "讲稿",
+          "提案",
+          "宣讲",
+          "复盘",
+          "培训",
+          "方案",
+          "页面美化",
+          "排版"
+        ]
+      },
+      "negative": [
+        "ppt播放器",
+        "ppt 播放器",
+        "播放器",
+        "ppt解析",
+        "解析ppt",
+        "读取ppt",
+        "pdf翻译",
+        "海报",
+        "视频",
+        "爬虫"
+      ]
+    },
+    {
       "id": "gamedev_router",
       "title": "游戏开发技能路由",
       "kind": "builtin",

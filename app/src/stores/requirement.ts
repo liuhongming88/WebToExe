@@ -1456,6 +1456,25 @@ function analyzeIntentBase(text: string, available: string[]): IntentAnalysis {
     };
   }
 
+  // 🔧 V9.6 文档交付：PPT / 演示文稿 → ppt_maker（本机 WPS COM，生成可编辑 pptx）
+  // 为什么必须在这里拦一手：真机实测「做个汇报PPT」会掉进 L5 兜底的 mobile_web，
+  // 被当成 H5 网页去出码，或者进网页 AI → g++ 的代码链路（PPT 根本不是代码任务）。
+  // 交付物是 .pptx 文档 ⇒ 只能走本机 COM 落盘，与 book_to_skill 同属「文档通道」。
+  const PPT_MAKER_RE =
+    /(ppt|pptx|幻灯片|演示文稿|演示稿|汇报材料|路演稿|答辩稿|述职报告|培训课件|项目复盘|客户方案|powerpoint)/i;
+  const PPT_MAKER_NEG_RE =
+    /(ppt播放器|ppt解析|ppt插件|读取ppt|解析ppt|批量提取|批量导出ppt|ppt转图片脚本|播放器)/i;
+  if (PPT_MAKER_RE.test(t) && !PPT_MAKER_NEG_RE.test(t) && has("ppt_maker")) {
+    matched.push(...(t.match(PPT_MAKER_RE) ?? []));
+    return {
+      mode: "developer",
+      skill: "ppt_maker",
+      reason: "文档交付：PPT 演示文稿（本机 WPS COM 生成可编辑 pptx，先判场景再拆页）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+
   // 🔧 V8.5 新增：运维部署 / 数据分析 / 游戏服务端
   // 纯运维操作（部署网关/端口）已经被 L1 OS 硬拦 → mode=developer。
   // 这里只处理"写代码来做领域事"的情况：用户说"写个守护进程 exe" → 命中 cpp；
@@ -2605,24 +2624,38 @@ export const useRequirementStore = defineStore("requirement", {
           // ③.6 网页 AI 兜底：免费网关/免费池全灭时，只要用户已挂载网页 AI，就还能做出真实判断。
           // 「网关全瘫 ≠ 智能全瘫」——网页还在，就不该被迫退回本地正则。
           // 开发者模式直走 API，不降级到网页 AI。
+          //
+          // ⚠️ 真机 12-06 06:14 重大修正：网页已挂载且用户可见时，**绝不能**拿它做意图分类。
+          // 因为 brainAsk 是把「你是 WebToExeLhm 平台的意图理解 Agent…只输出一行 JSON」
+          // 直接注入用户正在看的那个对话窗口 —— 用户亲眼能看到平台内部提示词，
+          // 网页 AI 接着吐一行 {"action":"create",…} 被 RPA 当成「回复」去抓代码，
+          // 于是连抓 3 次失败中止，用户的需求则根本没发出去（现场日志：670x336 注入 + 3 连 RPA 空转）。
+          // 结论：网页车道里，意图分类只能靠 真实副脑 / 免费池 / 本地规则，不许动用户那根网线。
           const realBrainNow = !!brain && brain.source === "brain" && !!brain.language;
           const realPoolNow = !!freePool && freePool.source === "free-pool" && !!freePool.language;
           if (!brainOnly && !realBrainNow && !realPoolNow) {
-            try {
-              const { useWebchatStore } = await import("./webchat");
-              const webchat = useWebchatStore();
-              // 网页 AI 在「中栏」：专业模式启动即挂载；开发者模式默认不挂，
-              // 这里按需后台挂载（隐藏），否则会误判成「没有网页可兜底」。
-              if (!webchat.mounted) {
-                await webchat.attach(true);
-              }
-              if (webchat.mounted) {
-                notify("免费模型不可用，正在改用网页 AI 兜底判断…", 8000);
-                const raw = await webchat.brainAsk(buildWebAiIntentPrompt(effective, context || undefined), 45000);
-                webAi = parseWebAiIntent(raw);
-              }
-            } catch {
+            const { useWebchatStore } = await import("./webchat");
+            const { useDevmodeStore } = await import("./devmode");
+            const webchat = useWebchatStore();
+            // 网页是用户正在看的对话窗口（专业/儿童模式）→ 禁止污染，直接放弃网页意图通道
+            const webIsUserFacing = webchat.mounted && !useDevmodeStore().enabled;
+            if (webIsUserFacing) {
               webAi = null;
+              notify("主脑与免费池暂不可用：本轮意图按本地规则判定（不改动你的网页对话）", 6000);
+            } else {
+              try {
+                // 开发者模式默认不挂网页，这里按需后台挂载（隐藏），否则会误判成「没有网页可兜底」
+                if (!webchat.mounted) {
+                  await webchat.attach(true);
+                }
+                if (webchat.mounted) {
+                  notify("免费模型不可用，正在改用网页 AI 兜底判断…", 8000);
+                  const raw = await webchat.brainAsk(buildWebAiIntentPrompt(effective, context || undefined), 45000);
+                  webAi = parseWebAiIntent(raw);
+                }
+              } catch {
+                webAi = null;
+              }
             }
           }
           // 只缓存真实模型命中：本地降级结果不缓存，避免把「当时不可用」冻结 10 分钟

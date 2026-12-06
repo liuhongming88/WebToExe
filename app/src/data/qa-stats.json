@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-05 21:32",
-  "rustTests": 1286,
-  "rustIgnored": 33,
-  "frontendTests": 2849,
-  "specFiles": 258,
+  "generatedAt": "2026-12-06 21:33",
+  "rustTests": 1290,
+  "rustIgnored": 34,
+  "frontendTests": 2908,
+  "specFiles": 266,
   "ipcCommands": 412,
-  "toolCount": 54,
+  "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 231335,
-  "frontendLines": 114622,
-  "rustLines": 116713,
+  "codeLines": 233115,
+  "frontendLines": 115862,
+  "rustLines": 117253,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1024,
-  "commitsLast7d": 195,
-  "commitsToday": 16,
+  "gitCommits": 1025,
+  "commitsLast7d": 156,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "af45e9d",
+      "date": "2026-12-05",
+      "subject": "docs(report): 记录 r9/r10 安装包与 R9/R10 修复，修正 R8 段时间戳"
+    },
     {
       "hash": "094b095",
       "date": "2026-12-05",
@@ -66,21 +71,12 @@
       "hash": "ff2732d",
       "date": "2026-12-05",
       "subject": "fix(dev): 分析请求不再误判创建，list_dir 明示截断并收敛分析轮次"
-    },
-    {
-      "hash": "ad3cc9b",
-      "date": "2026-12-05",
-      "subject": "docs(v9.2): 记录 R5 真机不编译根因与 r6 安装包"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-22",
-      "n": 6
-    },
-    {
       "date": "11-23",
-      "n": 33
+      "n": 1
     },
     {
       "date": "11-24",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-05",
-      "n": 16
+      "n": 17
+    },
+    {
+      "date": "12-06",
+      "n": 0
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 23,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（155 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（258 个 spec）",
+    "frontend": "vitest list --json（266 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

@@ -128,6 +128,212 @@ fn stderr_tail(s: &str, n: usize) -> String {
     lines[start..].join(" | ")
 }
 
+/// 资源编译的产出方式：正常是 windres 编出的目标文件；windres 彻底不可用时退回
+/// 「C++ 数组内嵌」（页面 + meta 编进只读数据段，图标/本地依赖/启动屏降级丢失）。
+enum ResPlan {
+    Rc(PathBuf),
+    Embedded,
+}
+
+/// windres 失败的取证块：退出码（十进制 + 十六进制）、输入文件状态、PATH 头、
+/// 完整 stdout/stderr。
+///
+/// 真机出现过「退出码 5 + 零输出」：过去 message 只有一句「（无 stderr 输出）」，
+/// Healer 拿不到任何可操作信息，只能猜，猜不中就去改 HTML —— 方向从一开始就错了。
+fn rc_diag(
+    work: &Path,
+    stderr: &str,
+    stdout: &str,
+    code: Option<i32>,
+    path_env: &std::ffi::OsStr,
+) -> String {
+    let hex = match code {
+        Some(c) => format!("{c} (0x{:X})", c as u32),
+        None => "无（进程被信号/异常终止）".to_string(),
+    };
+    let files = ["index.html", "app.rc", "app.ico", "meta.json", "assets.txt"]
+        .iter()
+        .map(|n| match std::fs::metadata(work.join(n)) {
+            Ok(m) => format!("{n}={}B", m.len()),
+            Err(_) => format!("{n}=缺失"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "exit={hex} | 文件 {files} | PATH头={} | stdout={} | stderr={}",
+        path_env
+            .to_string_lossy()
+            .chars()
+            .take(240)
+            .collect::<String>(),
+        stdout.trim(),
+        stderr.trim()
+    )
+}
+
+/// 从资源脚本里去掉「1 ICON」行：多尺寸 ico 是 windres 最容易崩的输入，
+/// 降级时先舍图标（功能不受影响，只是没有自定义任务栏图标）。
+fn strip_icon_line(rc: &str) -> String {
+    rc.lines()
+        .filter(|l| !l.trim_start().starts_with("1 ICON"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 只保留页面资源行（去掉图标 / 元数据 / 启动屏 / 本地依赖）。
+fn strip_to_html_only(rc: &str) -> String {
+    rc.lines()
+        .filter(|l| l.trim_start().starts_with("APP_HTML"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 字节 → C 数组字面量（每行 20 个，避免单行过长拖慢编译）
+fn bytes_to_c(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 6);
+    for (i, byte) in b.iter().enumerate() {
+        if i % 20 == 0 {
+            s.push('\n');
+        }
+        s.push_str(&format!("0x{byte:02x},"));
+    }
+    s
+}
+
+/// windres 不可用时的兜底：把页面（和 meta.json）生成成 C++ 数组头文件，
+/// 由 loader.cpp 在 `-DWTE_EMBED_HTML` 下直接引用，完全绕开 PE 资源节。
+fn embed_fallback(app: &AppHandle, build_id: &str, work: &Path) -> Result<ResPlan, AppError> {
+    let html = std::fs::read(work.join("index.html")).map_err(|e| {
+        AppError::new("COMPILE_FAILED", "读取页面失败（内嵌兜底）").with_detail(e.to_string())
+    })?;
+    let meta = std::fs::read(work.join("meta.json")).ok();
+    let mut h = String::new();
+    h.push_str("// 自动生成：windres 不可用时的资源内嵌兜底（仅页面 + 元数据）\n#pragma once\n");
+    h.push_str(&format!(
+        "static const unsigned char WTE_EMBED_HTML[] = {{{}}};\nstatic const unsigned int WTE_EMBED_HTML_LEN = {}u;\n",
+        bytes_to_c(&html),
+        html.len()
+    ));
+    if let Some(m) = &meta {
+        h.push_str(&format!(
+            "static const unsigned char WTE_EMBED_META[] = {{{}}};\nstatic const unsigned int WTE_EMBED_META_LEN = {}u;\n#define WTE_HAS_EMBED_META 1\n",
+            bytes_to_c(m),
+            m.len()
+        ));
+    }
+    std::fs::write(work.join("app_embed.h"), h)
+        .map_err(|e| AppError::new("COMPILE_FAILED", "写入内嵌资源头文件失败").with_detail(e.to_string()))?;
+    log_line(
+        app,
+        build_id,
+        "stderr",
+        format!(
+            "已生成 C++ 内嵌资源兜底：页面 {}B{}（图标/本地依赖/启动屏本次降级）",
+            html.len(),
+            if meta.is_some() { "，含 meta.json" } else { "，无 meta.json" }
+        ),
+    );
+    Ok(ResPlan::Embedded)
+}
+
+/// 资源编译（windres）的三层保底：完整脚本 → 去掉应用图标 → 只嵌页面，每层重试一次；
+/// 全部失败再退到 C++ 数组内嵌。
+///
+/// windres 是工具链里最脆的一环（真机 06:38 出现退出码 5 + 零输出，进程像是被系统/
+/// 安全软件静默终止）。它一旦失败，过去整条 H5 流水线就停在最后一步，而且错误被当成
+/// 「用户代码有问题」丢给 Healer 去改 HTML —— 必然是无效修复，还会触发反思重规划。
+/// 这里的原则：资源编译失败绝不让构建失败，也绝不伪装成代码错误。
+async fn compile_resource(
+    app: &AppHandle,
+    build_id: &str,
+    work: &Path,
+    windres: &Path,
+    path_env: &std::ffi::OsStr,
+    cancel: &Arc<AtomicBool>,
+    rc_body: &str,
+) -> Result<ResPlan, AppError> {
+    if !windres.is_file() {
+        log_line(
+            app,
+            build_id,
+            "stderr",
+            format!("未找到 windres（{}），直接改用 C++ 内嵌资源", windres.display()),
+        );
+        return embed_fallback(app, build_id, work);
+    }
+
+    let mut variants: Vec<(&str, String)> = vec![("完整资源", rc_body.to_string())];
+    let no_icon = strip_icon_line(rc_body);
+    if no_icon != rc_body {
+        variants.push(("去掉应用图标", no_icon));
+    }
+    variants.push(("只嵌页面", strip_to_html_only(rc_body)));
+
+    let mut evidence: Vec<String> = Vec::new();
+    for (idx, (label, body)) in variants.iter().enumerate() {
+        // 同一级重试一次：退出码 5 在真机上是偶发的，一次重试比「立刻判死」便宜得多
+        for attempt in 0..2u8 {
+            std::fs::write(work.join("app.rc"), body).map_err(|e| {
+                AppError::new("COMPILE_FAILED", "写入资源脚本失败").with_detail(e.to_string())
+            })?;
+            let _ = std::fs::remove_file(work.join("app_res.o"));
+            let mut cmd = Command::new(windres.to_string_lossy().to_string());
+            cmd.current_dir(work);
+            cmd.env("PATH", path_env);
+            cmd.args(["app.rc", "-o", "app_res.o"]);
+            let out = match run_cancellable(&mut cmd, cancel, Duration::from_secs(120)).await {
+                Ok(o) => o,
+                Err(e) => {
+                    log_line(app, build_id, "stderr", format!("windres 终止：{}", e.message));
+                    return Err(e);
+                }
+            };
+            if out.status.success() && work.join("app_res.o").is_file() {
+                if idx > 0 || attempt > 0 {
+                    log_line(
+                        app,
+                        build_id,
+                        "stderr",
+                        format!("⚠ windres 已降级为「{label}」并成功（第 {} 次尝试），产物可用", attempt + 1),
+                    );
+                }
+                return Ok(ResPlan::Rc(PathBuf::from("app_res.o")));
+            }
+            let diag = rc_diag(
+                work,
+                &String::from_utf8_lossy(&out.stderr),
+                &String::from_utf8_lossy(&out.stdout),
+                out.status.code(),
+                path_env,
+            );
+            let line = format!("[{label} 第{}次] {diag}", attempt + 1);
+            log_line(app, build_id, "stderr", line.clone());
+            evidence.push(line);
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        }
+    }
+
+    log_line(
+        app,
+        build_id,
+        "stderr",
+        "windres 三级重试全部失败，改走 C++ 内嵌资源（图标/本地依赖/启动屏本次降级）",
+    );
+    embed_fallback(app, build_id, work).map_err(|e| {
+        AppError::new(
+            "RESOURCE_FAILED",
+            "资源编译不可用（windres 多级降级后仍失败）：这是工具链/系统拦截问题，与页面代码无关，不需要修改 HTML",
+        )
+        .with_detail(format!(
+            "windres 取证：\n{}\n内嵌兜底失败：{}",
+            evidence.join("\n"),
+            e.detail.unwrap_or_else(|| e.message.clone())
+        ))
+    })
+}
+
 /// 可取消、带超时的子进程执行：spawn + 三选一（完成 / 取消 / 超时），返回与
 /// `tokio::process::Command::output()` 相同的 `Output` 结构，下游（`rc_out.status`/
 /// `rc_out.stderr`）无需改动。
@@ -603,33 +809,20 @@ impl WebExeBuilder {
         std::fs::write(work.join("loader.cpp"), LOADER_CPP)
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入启动器源码失败").with_detail(e.to_string()))?;
 
-        // ---- windres：把 index.html 编成 RCDATA 资源 ----
-        // 可取消 + 超时（此前裸 .output().await 既不可取消也无超时，与 cpp17 范式不一致）。
+        // ---- 资源编译：windres 三级降级 + C++ 内嵌兜底（失败不阻断交付）----
+        // 真机 windres 出现「退出码 5 + 零输出」，过去直接 COMPILE_FAILED，被当成代码
+        // 错误丢给 Healer 改 HTML → 必然无效 → 反思重规划。现在资源编译永不阻断构建。
         let windres = gpp.with_file_name("windres.exe");
-        let mut rc_cmd = Command::new(windres.to_string_lossy().to_string());
-        rc_cmd.current_dir(&work);
-        rc_cmd.env("PATH", &path_env);
-        rc_cmd.args(["app.rc", "-o", "app_res.o"]);
-        let rc_out = match run_cancellable(&mut rc_cmd, &cancel, Duration::from_secs(120)).await {
-            Ok(o) => o,
-            Err(e) => {
-                // 取消 / 超时：终止后续 g++，原样上抛（前端 settleStage 据此判终态）
-                log_line(app, build_id, "stderr", format!("windres 终止：{}", e.message));
-                return Err(e);
-            }
-        };
-        if !rc_out.status.success() {
-            // keep_failed_work：windres/g++ 失败时保留临时构建目录，供事后取证（日志已带尾部 stderr）
-            let rc_err = String::from_utf8_lossy(&rc_out.stderr).trim().to_string();
-            if !rc_err.is_empty() {
-                log_line(app, build_id, "stderr", rc_err.clone());
-            }
-            return Err(AppError::new(
-                "COMPILE_FAILED",
-                format!("资源编译失败（windres，退出码 {:?}）：{}", rc_out.status.code(), stderr_tail(&rc_err, 12)),
-            )
-            .with_detail(rc_err));
-        }
+        let res_plan = compile_resource(
+            app,
+            build_id,
+            &work,
+            &windres,
+            path_env.as_os_str(),
+            &cancel,
+            &rc_body,
+        )
+        .await?;
 
         // ---- g++：链接成 GUI 子系统程序（-municode 让 wWinMain 生效）----
         // -B 显式告诉 g++ 去哪里找 as/ld/cc1plus/libexec：不再依赖 PATH 继承，
@@ -648,7 +841,17 @@ impl WebExeBuilder {
             "-municode",
             "-mwindows",
             "loader.cpp",
-            "app_res.o",
+        ]);
+        // 资源产物：正常吃 windres 的 .o；内嵌兜底时页面走 app_embed.h（无 PE 资源节）
+        match &res_plan {
+            ResPlan::Rc(obj) => {
+                cc_cmd.arg(obj);
+            }
+            ResPlan::Embedded => {
+                cc_cmd.arg("-DWTE_EMBED_PAYLOAD");
+            }
+        }
+        cc_cmd.args([
             "-lshell32",
             "-lgdiplus",   // 启动屏 GDI+ 渲染
             "-lgdi32",
@@ -773,6 +976,48 @@ mod tests {
         // 无 title 不动
         let no_title = "<html><body></body></html>";
         assert_eq!(inject_kid_title(no_title), no_title);
+    }
+
+    /// 资源脚本降级：去图标 / 只留页面必须精确命中，别把别的资源行一起删掉。
+    #[test]
+    fn resource_script_degrades_line_by_line() {
+        let rc = "APP_HTML RCDATA \"index.html\"\n1 ICON \"app.ico\"\nAPP_META RCDATA \"meta.json\"\nASSET0 RCDATA \"assets/a.js\"\n";
+        let no_icon = strip_icon_line(rc);
+        assert!(!no_icon.contains("1 ICON"));
+        assert!(no_icon.contains("APP_HTML"));
+        assert!(no_icon.contains("APP_META"));
+        assert!(no_icon.contains("ASSET0"));
+
+        let bare = strip_to_html_only(rc);
+        assert_eq!(bare, "APP_HTML RCDATA \"index.html\"");
+    }
+
+    /// C 数组兜底的数据必须原样可还原（含 0x00 / 0xff 这类字节）。
+    #[test]
+    fn bytes_to_c_roundtrips_binary() {
+        let input = [0x00u8, 0x3c, 0xff, 0x0a];
+        let src = bytes_to_c(&input);
+        assert!(src.starts_with("\n0x00,"));
+        assert!(src.contains("0xff,"));
+        let parsed: Vec<u32> = src
+            .split(',')
+            .filter_map(|t| t.trim().strip_prefix("0x"))
+            .filter_map(|h| u32::from_str_radix(h, 16).ok())
+            .collect();
+        assert_eq!(parsed, vec![0x00, 0x3c, 0xff, 0x0a]);
+    }
+
+    /// windres 诊断必须带退出码十六进制与文件状态：真机「退出码 5 + 零输出」就是靠这个定位。
+    #[test]
+    fn rc_diag_reports_exit_code_and_files() {
+        let dir = std::env::temp_dir().join(format!("wte-rc-diag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"<html></html>").unwrap();
+        let diag = rc_diag(&dir, "", "", Some(5), std::ffi::OsStr::new("C:\\mingw\\bin"));
+        assert!(diag.contains("exit=5 (0x5)"), "{diag}");
+        assert!(diag.contains("index.html=13B"), "{diag}");
+        assert!(diag.contains("app.ico=缺失"), "{diag}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -982,7 +982,7 @@ impl Cpp17Builder {
                 if let Ok(mut v) = audit_cmdlines.lock() {
                     v.push(cmdline.clone());
                 }
-                let run = run_gpp_invocation(
+                let mut run = run_gpp_invocation(
                     app,
                     build_id,
                     cmd,
@@ -994,6 +994,31 @@ impl Cpp17Builder {
                     attempt_deadline,
                 )
                 .await?;
+                // 【首次 spawn 即死 · 恢复】真机 12-06 11:12 与 06:38 都出现过子进程
+                // 「退出码 5 + 零输出」（windres / g++ 同一族症状），而同一命令行手工执行正常。
+                // 这类失败几乎都是子进程刚起来就被外部结束（构建清理/取消的连带误杀、系统瞬时拒绝）。
+                // 处理：短暂退避后用**完整继承环境**同步重跑一次——成功则本轮继续，失败则把两轮事实都写日志。
+                if !run.cancelled
+                    && !run.success()
+                    && run.exit_code() == Some(5)
+                    && run.stderr_text.trim().is_empty()
+                {
+                    if let Some(retried) = retry_dead_compile_spawn(
+                        app,
+                        build_id,
+                        &compiler_path,
+                        &gpp,
+                        ccache_wrapper.is_some(),
+                        &root,
+                        &tu_flags,
+                        src,
+                        &obj,
+                    )
+                    .await
+                    {
+                        run = retried;
+                    }
+                }
                 if run.cancelled {
                     let audit = finalize_audit(false, None, "cancelled", None);
                     yield_store.close(build_id);
@@ -1823,6 +1848,100 @@ async fn run_gpp_invocation(
         cancelled,
         stderr_text,
     })
+}
+
+/// 「首次 spawn 即死」恢复：子进程刚启动就退出 5 且零输出（windres / g++ 同族症状）。
+///
+/// 真机 12-06 11:12：同一份 10.7 KB C++，手工跑同样命令行 1 秒内成功，
+/// 平台 spawn 出来的 g++ 却在 400ms 内退出 5、stderr 一个字节都没有 ——
+/// 这不是代码错误，也不该丢给 AI 去"修源码"。这里退避 350ms 后用**完整继承环境**
+/// （不覆盖 PATH）同步重跑一次：成功即整轮继续；仍失败则把退出码与两路输出都写进日志，
+/// 让「spawn 环境问题」和「真实编译错误」在日志里一眼可分。
+#[allow(clippy::too_many_arguments)]
+async fn retry_dead_compile_spawn(
+    app: &tauri::AppHandle,
+    build_id: &str,
+    compiler: &Path,
+    gpp: &Path,
+    via_ccache: bool,
+    root: &Path,
+    flags: &[String],
+    src: &Path,
+    obj: &Path,
+) -> Option<GppRun> {
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let mut cmd = std::process::Command::new(compiler);
+    if via_ccache {
+        cmd.arg(gpp);
+    }
+    cmd.current_dir(dunce::simplified(root));
+    cmd.args(flags);
+    cmd.arg("-c")
+        .arg(dunce::simplified(src))
+        .arg("-o")
+        .arg(dunce::simplified(obj));
+    match cmd.output() {
+        Ok(o) => {
+            let ok = o.status.success();
+            let stderr_text = String::from_utf8_lossy(&o.stderr).to_string();
+            let stdout_text = String::from_utf8_lossy(&o.stdout).to_string();
+            crate::events::emit_build(
+                app,
+                build_id,
+                "log",
+                serde_json::json!({
+                    "stream": "stdout",
+                    "line": format!(
+                        "[SYS] 编译进程首次启动即退出（退出码 5、零输出），已用完整环境重试一次：{}",
+                        if ok {
+                            "成功，本轮继续编译".to_string()
+                        } else {
+                            format!(
+                                "仍失败（退出码 {:?}）{}",
+                                o.status.code(),
+                                if stderr_text.trim().is_empty() && stdout_text.trim().is_empty() {
+                                    "，两路输出均为空"
+                                } else {
+                                    ""
+                                }
+                            )
+                        }
+                    ),
+                    "ts": chrono_ms(),
+                }),
+            );
+            if !ok && stderr_text.trim().is_empty() && !stdout_text.trim().is_empty() {
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!("[SYS] 重试的 stdout：{}", stdout_text.trim()),
+                        "ts": chrono_ms(),
+                    }),
+                );
+            }
+            Some(GppRun {
+                status: Some(o.status),
+                cancelled: false,
+                stderr_text,
+            })
+        }
+        Err(e) => {
+            crate::events::emit_build(
+                app,
+                build_id,
+                "log",
+                serde_json::json!({
+                    "stream": "stderr",
+                    "line": format!("[SYS] 重试编译仍无法启动：{e}"),
+                    "ts": chrono_ms(),
+                }),
+            );
+            None
+        }
+    }
 }
 
 /// 把 Qt / OpenCV / FFmpeg 的参数拆成「编译期 -I」与「链接期 -L/-l」两组。
