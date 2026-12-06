@@ -21,12 +21,14 @@ import EvolveApprovalModal from "./components/evolve/EvolveApprovalModal.vue";
 import { useUpgradeCenterStore } from "./stores/upgradeCenter";
 import { useUsageStore } from "./stores/usage";
 import { useOrchestratorStore } from "./stores/orchestrator";
+import { useWorkbenchModeStore } from "./stores/workbenchMode";
 import { maybeAutoEval } from "./utils/evalPolicy";
 
 const agent = useAgentStore();
 const build = useBuildStore();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
+const workbench = useWorkbenchModeStore();
 const log = useLogStore();
 const theme = useThemeStore();
 const toolchain = useToolchainStore();
@@ -40,15 +42,22 @@ const upgradeCenter = useUpgradeCenterStore();
 const orchestrator = useOrchestratorStore();
 
 /**
- * V8.4.44 启动姿态（用户定的唯一形态）：
- *   开机 → 中栏那一块播开机视频（3s 视频 + 2s 定格）→ 直接落「开发者终端」。
+ * V8.4.44 启动画面形态（用户定的唯一形态）：
+ *   开机 → 中栏那一块播开机视频（3s 视频 + 2s 定格）→ 进入工作台。
  * 启动层挂在 MainLayout 的 .center 里（绝对定位只铺满中栏），左右两栏照常显示；
  * 根组件这里不再挂，避免满屏盖住整个软件窗口。
  */
 
-/** 启动模式：V8.0 起固定以「专业模式」开机。
-    不再恢复上次停留的开发者/儿童模式——三模式是会话内切换的功能，不是持久化的界面状态，
-    否则用户上次测完开发者模式、下次打开直接落进终端，会被当成「软件坏了」。 */
+/**
+ * 启动姿态（2026-12-06 定调，与 stores/sessionMode.ts 保持一致——改这里先同步那边）：
+ *   1) 首次安装 / 从未选过 → 专业模式（chat，网页 AI 露出），这是主车道；
+ *   2) 之后记住用户选的**用途**（chat/build，sessionMode 写 localStorage），下次启动按它恢复；
+ *      恢复 build 时 MainLayout.onBootFinished 会 `build ⇒ 强开 dev`。
+ *
+ * 注意：持久化的是 sessionMode 的**用途**（聊天 vs 编程），不是儿童/开发者这个「档位」
+ * （kid.enabled / dev.enabled 不写盘）。别再写「永远固定专业模式 / 不恢复上次模式」——
+ * 那是 2026-12-05 F6 的旧口径，已被本条覆盖。
+ */
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
@@ -92,7 +101,7 @@ watch(
   [() => kid.enabled, () => dev.enabled, () => kid.themeColor],
   ([k, d, c]) => {
     const root = document.documentElement;
-    root.dataset.mode = k ? "kid" : d ? "dev" : "pro";
+    root.dataset.mode = workbench.mode;
     // 儿童模式主题色同步到根变量：标题栏描边 / 其它全局儿童样式都能即时换色。
     if (k) {
       root.style.setProperty("--kid-primary", c);

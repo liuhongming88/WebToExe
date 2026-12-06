@@ -61,6 +61,7 @@ import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, 
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 import { useSessionModeStore } from "../../stores/sessionMode";
+import { useWorkbenchModeStore } from "../../stores/workbenchMode";
 import { useVoiceStore } from "../../stores/voice";
 import { routeVoiceCommand } from "../../utils/voiceRouter";
 import { useVideoPluginStore } from "../../stores/videoPlugin";
@@ -71,6 +72,7 @@ import Assistant3D from "../assistant3d/Assistant3D.vue";
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 const mode = useSessionModeStore();
+const workbench = useWorkbenchModeStore();
 const webchat = useWebchatStore();
 const theme = useThemeStore();
 const layout = useLayoutStore();
@@ -238,7 +240,7 @@ async function openMobileFromTitle() {
   showExtension.value = true;
   await nextTick();
   // 带上来源界面名：返回按钮提示「返回开发者模式 / 儿童模式 / 专业模式」
-  const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+  const origin = workbench.label;
   extHubRef.value?.focusTab?.("mobile", origin);
 }
 /**
@@ -273,7 +275,7 @@ function onBootFinished() {
 async function openTokenFromTitle() {
   showExtension.value = true;
   await nextTick();
-  const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+  const origin = workbench.label;
   extHubRef.value?.focusTab?.("token", origin);
 }
 /**
@@ -283,7 +285,7 @@ async function openTokenFromTitle() {
 async function openPromptsHub(origin?: string) {
   showExtension.value = true;
   await nextTick();
-  const from = origin || (kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式");
+  const from = origin || workbench.label;
   extHubRef.value?.focusTab?.("prompts", from);
 }
 /**
@@ -295,7 +297,7 @@ async function openHubFromDev(tab: HubTab) {
   showExtension.value = true;
   // 必须先等一帧：弹层刚置位还没挂载，此刻 focusTab 会打在上一个实例上
   await nextTick();
-  const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+  const origin = workbench.label;
   extHubRef.value?.focusTab?.(tab, origin);
 }
 /**
@@ -339,11 +341,9 @@ if (!layout.showCode) layout.showCode = true;
  * 运行时窗口图标（任务栏 / 窗口左上角 / Alt+Tab）跟着模式走：
  * 👦 儿童 = 粉色、🚀 开发者 / 🛠 专业（正常）= 深蓝主图标（浅色任务栏里也清晰可见）。
  * 只调用窗口 API 换图标，绝不写 .lnk——桌面快捷方式永远是深蓝主图标。
- * immediate 保证冷启动（固定专业模式）也立刻同步成深蓝图标。
+ * immediate 保证冷启动也立刻同步（冷启动档位见 workbench.mode：没选过=专业，选过=恢复）。
  */
-const runtimeIconMode = computed<"kid" | "pro" | "dev">(() =>
-  kid.enabled ? "kid" : dev.enabled ? "dev" : "pro",
-);
+const runtimeIconMode = computed<"kid" | "pro" | "dev">(() => workbench.mode);
 watch(
   runtimeIconMode,
   (mode) => {

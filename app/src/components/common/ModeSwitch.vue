@@ -4,10 +4,12 @@ import LineIcon from "./LineIcon.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useSessionModeStore } from "../../stores/sessionMode";
+import { useWorkbenchModeStore } from "../../stores/workbenchMode";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 const session = useSessionModeStore();
+const workbench = useWorkbenchModeStore();
 
 withDefaults(
   defineProps<{ tone?: "auto" | "dark" | "light"; variant?: "tri" | "single" }>(),
@@ -19,9 +21,7 @@ withDefaults(
  *   👦 儿童 = 极简游戏大厅；🛠 专业 = 默认工作台（网页 AI + 主脑指令台）；🚀 开发者 = API 终端。
  * 之前只剩儿童一档、关掉强制落开发者终端，专业模式整张工作台没有任何入口能到达——本次修复。
  */
-const current = computed<"kid" | "pro" | "dev">(() =>
-  kid.enabled ? "kid" : dev.enabled ? "dev" : "pro",
-);
+const current = computed<"kid" | "pro" | "dev">(() => workbench.mode);
 
 const TIPS: Record<"kid" | "pro" | "dev", string> = {
   kid: "儿童模式：一键变简，生成直走内置免费池，失败自动兜底网页 AI",
