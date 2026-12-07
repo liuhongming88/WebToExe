@@ -68,7 +68,8 @@ import { routeVoiceCommand } from "../../utils/voiceRouter";
 import { useVideoPluginStore } from "../../stores/videoPlugin";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
-import Assistant3D from "../assistant3d/Assistant3D.vue";
+import AssistantFace from "../assistantFace/AssistantFace.vue";
+import { PHASE_FACE, LISTENING_FACE, SPEAKING_FACE } from "../assistantFace/faces";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -98,10 +99,8 @@ const videoPlugin = useVideoPluginStore();
 // 聊天面板左栏、语音台居中、右下角悬浮球三处共用同一 phase；聆听/播报/执行/成功/失败五态。
 const assistant = useAssistantPhaseStore();
 
-// ===== 3D 助手交互（点击语音对话 / 右键菜单 / 声波驱动 / 形象切换） =====
+// ===== 助手交互（点击语音对话 / 右键菜单 / 圆表情随状态切换） =====
 const voiceStore = useVoiceStore();
-/** 3D 助手组件 ref（喂 TTS 声波给极客形象口型） */
-/** 助手形象：固定程序化极客小人（KayKit glb 形态已移除以缩减安装包体积） */
 /** 助手语音对话进行中（防重入） */
 const assistantBusy = ref(false);
 const lastVoiceHitAt = ref(0);
@@ -117,6 +116,13 @@ function showAssistantHint(msg: string, ms = 2600) {
   if (assistantHintTimer) clearTimeout(assistantHintTimer);
   assistantHintTimer = setTimeout(() => (assistantHint.value = ""), ms);
 }
+
+/** 悬浮球表情：聆听→专注 / 播报→应答 / 其余→主状态圆表情（三模式一致） */
+const fabFace = computed(() => {
+  if (assistant.listening) return LISTENING_FACE.src;
+  if (assistant.speaking) return SPEAKING_FACE.src;
+  return (PHASE_FACE[assistant.phase] ?? PHASE_FACE.idle).src;
+});
 
 /** 点助手 = 直接语音：录音 → 识别 → 文字进对话框（brainInput），由用户确认后发送 */
 function startAssistantTalk() {
@@ -1742,10 +1748,10 @@ onBeforeUnmount(() => {
                  左右两栏照常可见可点；播完淡出，中栏直接露开发者终端。
                  bottom-inset 把底部「输入框 + 悬浮坞」那一整段留出来，视频不抵满中栏。 -->
             <StartupSplash :bottom-inset="splashBottom" @ready="onBootReady" @finished="onBootFinished" />
-            <!-- 🎙️ 语音台：正在聆听时中栏居中悬浮 3D 助手 + 波形 + 停止（聆听期间由 watch 隐藏原生 Webview） -->
+            <!-- 🎙️ 语音台：正在聆听时中栏居中悬浮圆表情助手 + 波形 + 停止（聆听期间由 watch 隐藏原生 Webview） -->
             <Transition name="vs-pop">
               <div v-if="assistant.listening && !kid.enabled" class="voice-stage">
-                <Assistant3D :phase="assistant.phase" :height="220" :show-badge="false" />
+                <AssistantFace :phase="assistant.phase" :listening="assistant.listening" :height="220" :show-badge="false" />
                 <p class="vs-title">{{ assistant.emotion.label }}…</p>
                 <div class="vs-wave" aria-hidden="true">
                   <span v-for="n in 18" :key="n" :style="{ animationDelay: `${(n % 6) * 0.08}s` }" />
@@ -1794,8 +1800,10 @@ onBeforeUnmount(() => {
                 <div class="brain-assistant" v-show="brainModeEff !== 0">
                   <!-- 🤖 助手头像 = 功能入口：单击直接语音对话 / 右键弹出设置·播报菜单。
                        右下角重复浮球已删除，助手功能统一收进对话框里的这个头像。 -->
-                  <Assistant3D
+                  <AssistantFace
                     :phase="assistant.phase"
+                    :listening="assistant.listening"
+                    :speaking="assistant.speaking"
                     :height="132"
                     :show-badge="true"
                     @click="startAssistantTalk"
@@ -2064,7 +2072,7 @@ onBeforeUnmount(() => {
       @click="startAssistantTalk"
       @contextmenu.prevent="openAssistantMenu"
     >
-      <span class="fab-icon" aria-hidden="true">{{ assistant.listening ? "⏹" : "🤖" }}</span>
+      <img class="fab-face" :src="fabFace" alt="助手" :class="{ listening: assistant.listening }" />
       <span v-if="assistantHint" class="fab-hint" role="status">{{ assistantHint }}</span>
     </button>
   </div>
@@ -2787,21 +2795,29 @@ onBeforeUnmount(() => {
   right: 20px;
   bottom: 20px;
   z-index: 2700;
-  width: 52px;
-  height: 52px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
+  border: none;
+  padding: 0;
+  background: transparent;
   box-shadow: var(--shadow-panel);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.15s ease, border-color 0.15s ease;
+  transition: transform 0.15s ease;
 }
-.assistant-fab:hover { transform: scale(1.06); border-color: var(--accent); }
-.assistant-fab .fab-icon { font-size: 24px; line-height: 1; }
-.assistant-fab.listening { border-color: #e03131; animation: fab-pulse 1.2s ease-in-out infinite; }
+.assistant-fab:hover { transform: scale(1.06); }
+.assistant-fab .fab-face {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+.assistant-fab .fab-face.listening { filter: drop-shadow(0 0 6px rgba(126, 168, 255, 0.65)); }
+.assistant-fab.listening { animation: fab-pulse 1.2s ease-in-out infinite; }
 @keyframes fab-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(224, 49, 49, 0.4); }
   50% { box-shadow: 0 0 0 8px rgba(224, 49, 49, 0); }

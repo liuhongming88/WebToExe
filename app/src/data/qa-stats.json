@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-07 16:35",
+  "generatedAt": "2026-12-07 17:13",
   "rustTests": 1298,
   "rustIgnored": 34,
-  "frontendTests": 2933,
-  "specFiles": 268,
+  "frontendTests": 2925,
+  "specFiles": 267,
   "ipcCommands": 404,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 234573,
-  "frontendLines": 116896,
+  "codeLines": 233506,
+  "frontendLines": 115829,
   "rustLines": 117677,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1049,
-  "commitsLast7d": 130,
-  "commitsToday": 20,
+  "gitCommits": 1050,
+  "commitsLast7d": 131,
+  "commitsToday": 21,
   "recentCommits": [
+    {
+      "hash": "afefc8a",
+      "date": "2026-12-07",
+      "subject": "docs(stats): 同步质量台账（悬浮球回归 + 布局修复后口径，git 1049 / 代码 234573）"
+    },
     {
       "hash": "edc2ff3",
       "date": "2026-12-07",
@@ -66,17 +71,12 @@
       "hash": "456cae0",
       "date": "2026-12-07",
       "subject": "refactor(commands): 移除 2 个无调用方的死 IPC（project_revision / save_adapter_override）"
-    },
-    {
-      "hash": "763ba6e",
-      "date": "2026-12-07",
-      "subject": "feat(agent): 验证过程状态条显性化——补「逻辑测试 / UI 验收」两段状态"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 25
+      "n": 23
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 20
+      "n": 21
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 23,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（157 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（268 个 spec）",
+    "frontend": "vitest list --json（267 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

@@ -13,7 +13,6 @@ import KidMathSticks from "./KidMathSticks.vue";
 import KidItem3D from "./KidItem3D.vue";
 import botHappy from "../../assets/assistant/happy.png";
 import botNeutral from "../../assets/assistant/neutral.png";
-import botThinking from "../../assets/assistant/thinking.png";
 import botRunning from "../../assets/assistant/running.png";
 import botExcited from "../../assets/assistant/excited.png";
 import botSad from "../../assets/assistant/sad.png";
@@ -932,9 +931,11 @@ const kidBotFace = computed(() => {
   switch (helperState.value) {
     case "failed": return botSad;
     case "celebrate": return botExcited;
-    case "working": return stepNow.value <= 1 ? botThinking : botRunning;
-    case "listening": return botNeutral;
-    default: return botHappy;
+    // 工作就是快乐：执行中用笑脸（三模式统一）
+    case "working": return botHappy;
+    // 聆听中：专注表情（与专业/开发者模式一致）
+    case "listening": return botRunning;
+    default: return botNeutral;
   }
 });
 

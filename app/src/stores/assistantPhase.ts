@@ -1,6 +1,6 @@
 // 3D 助手 · 统一情绪/状态源（单一事实来源）
 //
-// 聊天面板左栏、语音台居中、右下角悬浮球三处 Assistant3D 共用本 store 的 phase，
+// 聊天面板左栏、语音台居中、右下角悬浮球三处 AssistantFace 共用本 store 的 phase，
 // 不再各自内联一套映射表。情绪优先级（高 → 低）：
 //   ① 正在聆听（ASR）→ thinking（聆听）
 //   ② 主脑终局：failed=error / success=success
@@ -17,7 +17,7 @@ import { voice } from "../utils/voiceKernel";
 import { useAgentStore } from "./agent";
 import { useOrchestratorStore } from "./orchestrator";
 import { useTaskStore } from "./taskStore";
-import type { AssistantPhase } from "../components/assistant3d/engine";
+import type { AssistantPhase } from "../components/assistantFace/faces";
 
 /** 情绪元数据：徽章文案 + 悬浮球 emoji + 配色（供 UI 直接取用） */
 export interface AssistantEmotion {
