@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 17:50",
+  "generatedAt": "2026-12-07 17:52",
   "rustTests": 1298,
   "rustIgnored": 34,
   "frontendTests": 2927,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1052,
-  "commitsLast7d": 133,
-  "commitsToday": 23,
+  "gitCommits": 1053,
+  "commitsLast7d": 134,
+  "commitsToday": 24,
   "recentCommits": [
+    {
+      "hash": "81758e6",
+      "date": "2026-12-07",
+      "subject": "fix(agent): 补「无收敛」熔断——只读分析通道里「话痨打转」不再循环致死"
+    },
     {
       "hash": "fafe616",
       "date": "2026-12-07",
@@ -66,11 +71,6 @@
       "hash": "984a6b8",
       "date": "2026-12-07",
       "subject": "feat(window): 窗口几何记忆 + 小屏自动最大化——启动回到上次位置/尺寸，小屏不再溢出"
-    },
-    {
-      "hash": "ff8da5d",
-      "date": "2026-12-07",
-      "subject": "feat(preview): 新增网页实时预览——项目 HTML 改完即看，不必先编译 exe"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 23
+      "n": 24
     }
   ],
   "tags": [

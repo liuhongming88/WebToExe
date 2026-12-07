@@ -1743,8 +1743,16 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
     // Winsock/WASAPI/COM 自动补库、线程库。此前主脑链路（brain_protocol_build）只带 DEFAULT_ARGS，
     // GUI/网络/音频工程会产出控制台 exe（黑框闪）或 undefined reference，反复重写仍失败。
     let is_gui = sources.iter().any(|p| source_text_has_markers(p, &["WinMain", "CreateWindow"]));
+    let mut compile_args = assemble_compile_args("cpp17");
+    if is_gui {
+        // GUI 编码闭环（对齐 cpp17.rs 的 gui 分支）：Win32 GUI 走 ANSI API
+        // （CreateWindowExA / CreateFontA / MessageBoxA），窄字符串字面量必须按
+        // 系统 ANSI 代码页（GBK）进二进制，否则 UTF-8 字节被当 GBK 读出，窗口
+        // 标题/按钮标签中文乱码（真机「二进制计算器」→「浜嬪姟缂佽缂佽」）。
+        adjust_exec_charset_for_gui(&mut compile_args);
+    }
     let mut cmd = std::process::Command::new(&gpp);
-    cmd.args(assemble_compile_args("cpp17"));
+    cmd.args(&compile_args);
     cmd.arg("-mthreads");
     if is_gui {
         cmd.arg("-mwindows");
@@ -1827,6 +1835,21 @@ fn assemble_compile_args(target: &str) -> Vec<String> {
 /// 宿主默认编译参数（档 3 硬编码回落；亦作为插件未覆盖字段的模板）。
 fn default_compile_args() -> Vec<String> {
     DEFAULT_ARGS.iter().map(|s| s.to_string()).collect()
+}
+
+/// GUI（WinMain / CreateWindow）工程编码调整：把 `-fexec-charset=UTF-8` 换成 GBK。
+///
+/// 背景：g++ 默认按 `-fexec-charset` 把窄字符串字面量编码进二进制。Win32 GUI 走
+/// **ANSI** API（`CreateWindowExA` / `CreateFontA` / `MessageBoxA` / `SetWindowTextA`），
+/// 按系统 ANSI 代码页（GBK）解释这些窄字符串。若 exec-charset 保持 UTF-8，则「二进制
+/// 计算器」的 UTF-8 字节会被 A 版 API 当 GBK 读出，窗口标题/按钮标签变成「浜嬪姟缂佽缂佽」。
+/// 对齐 cpp17.rs 的 gui 分支：GUI 工程用 GBK 执行字符集，非 GUI（控制台 printf / Qt
+/// QString::fromUtf8）保持 UTF-8。仅当参数里显式存在 UTF-8（宿主默认或插件未覆盖）时替换；
+/// 插件显式指定其它 exec-charset 则尊重插件。
+fn adjust_exec_charset_for_gui(args: &mut Vec<String>) {
+    if let Some(pos) = args.iter().position(|a| a == "-fexec-charset=UTF-8") {
+        args[pos] = "-fexec-charset=GBK".to_string();
+    }
 }
 
 /// 源码里是否出现任一标记（只读前 2 MiB，对齐 cpp17 的 detect_gui 扫描上限）。
@@ -2081,6 +2104,24 @@ mod tests {
         let args = build_args_from_spec(spec);
         // 全缺省 → 完整宿主默认模板
         assert_eq!(args, default_compile_args());
+    }
+
+    #[test]
+    fn gui_compile_swaps_exec_charset_to_gbk() {
+        // GUI 工程（WinMain/CreateWindow）必须用 GBK 执行字符集，否则 A 版 API
+        // 把 UTF-8 字面量当 GBK 读出 → 窗口标题/按钮中文乱码（真机「二进制计算器」）。
+        let mut args = default_compile_args();
+        adjust_exec_charset_for_gui(&mut args);
+        assert!(args.iter().any(|a| a == "-fexec-charset=GBK"), "GUI 编译应改用 GBK 执行字符集");
+        assert!(!args.iter().any(|a| a == "-fexec-charset=UTF-8"), "GUI 编译不应再保留 UTF-8 执行字符集");
+    }
+
+    #[test]
+    fn non_gui_compile_keeps_utf8_exec_charset() {
+        // 非 GUI（控制台 printf / Qt QString::fromUtf8）保持 UTF-8，不受调整影响
+        let args = default_compile_args();
+        assert!(args.iter().any(|a| a == "-fexec-charset=UTF-8"));
+        assert!(!args.iter().any(|a| a == "-fexec-charset=GBK"));
     }
 
     // —— review 补测：缺省语义「插件没说 = 保留宿主默认」——
