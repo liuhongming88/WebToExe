@@ -2053,6 +2053,20 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </template>
+    <!-- 🤖 助手悬浮球：右下角常驻语音入口（专业/开发者模式；儿童模式用小 W 头像）。
+         原悬浮球曾被删除收进对话框头像，按用户要求恢复为右下角常驻入口。 -->
+    <button
+      v-if="!kid.enabled"
+      class="assistant-fab"
+      :class="{ listening: assistant.listening }"
+      :title="assistant.listening ? '停止录音' : '点我说话（语音输入需求）'"
+      :aria-label="assistant.listening ? '停止录音' : '语音输入'"
+      @click="startAssistantTalk"
+      @contextmenu.prevent="openAssistantMenu"
+    >
+      <span class="fab-icon" aria-hidden="true">{{ assistant.listening ? "⏹" : "🤖" }}</span>
+      <span v-if="assistantHint" class="fab-hint" role="status">{{ assistantHint }}</span>
+    </button>
   </div>
 </template>
 
@@ -2765,6 +2779,46 @@ onBeforeUnmount(() => {
   background: var(--surface-2);
   box-shadow: var(--shadow-panel);
   font-family: var(--font-mono);
+}
+
+/* ===== 右下角常驻助手悬浮球（专业/开发者模式语音入口）===== */
+.assistant-fab {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2700;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-panel);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.assistant-fab:hover { transform: scale(1.06); border-color: var(--accent); }
+.assistant-fab .fab-icon { font-size: 24px; line-height: 1; }
+.assistant-fab.listening { border-color: #e03131; animation: fab-pulse 1.2s ease-in-out infinite; }
+@keyframes fab-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(224, 49, 49, 0.4); }
+  50% { box-shadow: 0 0 0 8px rgba(224, 49, 49, 0); }
+}
+.fab-hint {
+  position: absolute;
+  right: 60px;
+  bottom: 4px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--t1);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  padding: 3px 8px;
+  box-shadow: var(--shadow-panel);
+  pointer-events: none;
 }
 .assistant-menu-title {
   padding: 4px 8px 6px;

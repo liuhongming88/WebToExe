@@ -937,12 +937,6 @@ const kidBotFace = computed(() => {
     default: return botHappy;
   }
 });
-/** 头像下方的一句话：告诉孩子这个图标现在在干什么、点它会怎样 */
-const avatarLabel = computed(() => {
-  if (listening.value) return "在听…";
-  if (helperState.value === "working") return "正在做…";
-  return "点我说话";
-});
 
 </script>
 
@@ -1116,7 +1110,6 @@ const avatarLabel = computed(() => {
           @click="toggleVoice"
         >
           <img :src="kidBotFace" alt="小 W 助手" />
-          <span class="w-avatar-label">{{ avatarLabel }}</span>
         </button>
 
         <textarea
