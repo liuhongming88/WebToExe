@@ -4,6 +4,8 @@ import { defineStore } from "pinia";
 
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
+// 右栏代码区视图：code=代码编辑器 / preview=网页实时预览（记住上次选择）
+const LS_CODE_VIEW = "webtoexe.layout.codeView";
 // P0-1 项目文件树：右栏代码区左侧的文件树 / Diff 审阅侧栏（默认关闭，避免挤占 Monaco）
 const LS_FILES = "webtoexe.layout.showFiles";
 // P0 内嵌系统终端：中栏底部真实 shell 面板（与 AI 开发者终端不同）
@@ -62,6 +64,13 @@ export const useLayoutStore = defineStore("layout", {
     return {
       /** 是否显示代码预览（默认开） */
       showCode: blankRight ? true : codeOn,
+      /**
+       * 右栏视图：code=代码编辑器（默认）/ preview=网页实时预览。
+       * 网页预览直接跑项目里的 HTML，改完即看，不必先编译成 exe。
+       */
+      codeView: (localStorage.getItem(LS_CODE_VIEW) === "preview" ? "preview" : "code") as
+        | "code"
+        | "preview",
       /** 是否显示执行日志（默认开，占下半区一半高度） */
       showLog: blankRight ? true : logOn,
       /** 是否显示右栏「项目文件」侧栏（文件树 + Diff 审阅；默认关） */
@@ -131,6 +140,15 @@ export const useLayoutStore = defineStore("layout", {
     toggleCode() {
       this.showCode = !this.showCode;
     },
+    /** 切换右栏视图（代码 / 网页预览）；切到预览时确保右栏可见 */
+    setCodeView(view: "code" | "preview") {
+      this.codeView = view;
+      if (view === "preview") this.showCode = true;
+    },
+    /** 代码 ↔ 预览 互切（左栏按钮 / 代码栏按钮共用） */
+    toggleCodeView() {
+      this.setCodeView(this.codeView === "preview" ? "code" : "preview");
+    },
     toggleLog() {
       this.showLog = !this.showLog;
     },
@@ -157,6 +175,7 @@ export const useLayoutStore = defineStore("layout", {
       this.showFiles = false;
       this.showTerminal = false;
       this.showArtifacts = true;
+      this.codeView = "code";
       this.terminalHeight = defaultTerminalHeight();
       this.brainPanelHeight = defaultBrainHeight();
     },
@@ -251,6 +270,7 @@ export function watchLayoutPersist() {
     localStorage.setItem(LS_FILES, state.showFiles ? "1" : "0");
     localStorage.setItem(LS_TERMINAL, state.showTerminal ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
+    localStorage.setItem(LS_CODE_VIEW, state.codeView);
     localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
     localStorage.setItem(LS_TERMINAL_H, String(state.terminalHeight));
   });

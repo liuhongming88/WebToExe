@@ -15,6 +15,7 @@ import { useOrchestratorStore } from "../../stores/orchestrator";
 import ClipboardCodePrompt from "../common/ClipboardCodePrompt.vue";
 import KebabMenu from "./KebabMenu.vue";
 import { usePreviewStore } from "../../stores/preview";
+import { useLayoutStore } from "../../stores/layout";
 import { useProblemsStore } from "../../stores/problems";
 import { useProjectStore } from "../../stores/project";
 import { useEditorTabsStore } from "../../stores/editorTabs";
@@ -44,6 +45,7 @@ function loadMonaco(): Promise<typeof Monaco> {
 }
 
 const preview = usePreviewStore();
+const layout = useLayoutStore();
 const problems = useProblemsStore();
 const project = useProjectStore();
 const orchestrator = useOrchestratorStore();
@@ -1003,6 +1005,16 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <button
+        class="tool icon-only"
+        title="网页实时预览：直接运行项目里的 HTML，改动自动刷新（不用先编译 exe）"
+        @click="layout.setCodeView('preview')"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18M12 3a15 15 0 010 18M12 3a15 15 0 000 18" />
+        </svg>
+      </button>
       <button
         class="tool icon-only"
         title="复制当前代码到剪贴板"

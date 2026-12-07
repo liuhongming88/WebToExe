@@ -7,6 +7,7 @@ import AgentLog from "../AgentLog.vue";
 import PlanPipeline from "../plan/PlanPipeline.vue";
 import TraceTimeline from "../trace/TraceTimeline.vue";
 import CodePreview from "../code/CodePreview.vue";
+import LivePreviewPanel from "../code/LivePreviewPanel.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
 import ProjectFilesPanel from "../code/ProjectFilesPanel.vue";
 import TerminalPanel from "../code/TerminalPanel.vue";
@@ -1230,8 +1231,16 @@ function startBrainResize(e: PointerEvent) {
 
 /** 左栏视图开关：代码预览 */
 function toggleView(kind: "code" | "log") {
-  if (kind === "code") layout.toggleCode();
-  else layout.toggleCode(); // 日志已合并到中栏，log 开关也指向代码预览
+  if (kind === "code") {
+    // 网页预览视图时，点「代码预览」先切回代码编辑器，而不是把整个右栏收起来
+    if (layout.showCode && layout.codeView === "preview") {
+      layout.codeView = "code";
+    } else {
+      layout.toggleCode();
+    }
+  } else {
+    layout.toggleCode(); // 日志已合并到中栏，log 开关也指向代码预览
+  }
   // 面板打开后右栏必须真的有宽度：若被折叠或拖成 0 宽，顺手恢复，否则点了也看不见
   if (layout.showCode) {
     if (rightCollapsed.value) {
@@ -1638,6 +1647,21 @@ onBeforeUnmount(() => {
             </svg>
             <span class="txt">代码预览</span>
           </button>
+          <!-- 网页实时预览：直接跑项目里的 HTML（改完即看，不用编译 exe）；与代码编辑器共用右栏 -->
+          <button
+            class="rail-btn"
+            :class="{ active: layout.showCode && layout.codeView === 'preview' }"
+            :title="layout.codeView === 'preview' && layout.showCode
+              ? '切回代码编辑器'
+              : '网页实时预览：本地 HTML/CSS/JS 改动后自动刷新，不用先编译 exe'"
+            @click="layout.showCode = true; layout.toggleCodeView()"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3a15 15 0 010 18M12 3a15 15 0 000 18" />
+            </svg>
+            <span class="txt">网页预览</span>
+          </button>
           <!-- P0-1 项目文件：右栏文件树 + 检查点 Diff 审阅侧栏（打开时自动展开代码区）；右键：切换/新建项目 -->
           <button
             ref="newProjBtn"
@@ -1950,7 +1974,8 @@ onBeforeUnmount(() => {
             @dblclick="toggleRightCollapse"
           ></div>
           <div v-show="layout.showCode" class="right-code">
-            <CodePreview />
+            <CodePreview v-show="layout.codeView === 'code'" />
+            <LivePreviewPanel v-show="layout.codeView === 'preview'" />
           </div>
         </section>
       </div>

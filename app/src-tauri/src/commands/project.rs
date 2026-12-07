@@ -1379,12 +1379,14 @@ pub async fn clear_snapshots(root: String) -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// 文件树列表项（只回传路径与字节数，不读内容）
+/// 文件树列表项（只回传路径、字节数与修改时间，不读内容）
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFileEntry {
     pub path: String,
     pub bytes: usize,
+    /// 最后修改时间（Unix 毫秒）。网页实时预览靠它判断「项目有没有变」，0 = 读不到
+    pub mtime_ms: u64,
 }
 
 /// list_project_files({ root }) -> ProjectFileEntry[]
@@ -1424,8 +1426,19 @@ pub async fn list_project_files(root: String) -> Result<Vec<ProjectFileEntry>, A
         if is_noise_file(&rel) {
             continue;
         }
-        let bytes = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
-        out.push(ProjectFileEntry { path: rel, bytes });
+        let meta = f.metadata().ok();
+        let bytes = meta.as_ref().map(|m| m.len() as usize).unwrap_or(0);
+        let mtime_ms = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(ProjectFileEntry {
+            path: rel,
+            bytes,
+            mtime_ms,
+        });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
@@ -6642,6 +6655,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         let files = super::list_project_files(root.clone()).await.unwrap();
         assert_eq!(files.len(), 1, "快照副本不能出现在文件树：{files:?}");
         assert_eq!(files[0].path, "src/main.cpp");
+        // 实时预览靠 mtime 判断「文件有没有变」：真实文件必须带毫秒时间戳
+        assert!(files[0].mtime_ms > 0, "真实文件应带 mtime：{files:?}");
 
         let snap = super::read_snapshot_file(root.clone(), 1, "src/main.cpp".to_string())
             .await

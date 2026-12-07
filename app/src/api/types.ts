@@ -571,10 +571,12 @@ export interface CodeIndexSearch {
   truncated: boolean;
 }
 
-/** 项目文件树节点（list_project_files）：只含路径与字节数，内容按需读取 */
+/** 项目文件树节点（list_project_files）：只含路径、字节数与修改时间，内容按需读取 */
 export interface ProjectFileEntry {
   path: string;
   bytes: number;
+  /** 最后修改时间（Unix 毫秒）；0 = 读不到。网页实时预览用它判断项目是否变化 */
+  mtimeMs: number;
 }
 
 /** 文件树 CRUD 结果（create_project_dir / delete_project_path / rename_project_path） */
