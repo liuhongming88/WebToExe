@@ -89,6 +89,21 @@ describe("专业 / 儿童模式极简协议", () => {
     expect(fn).toContain("【编译错误】");
   });
 
+  it("开发者模式纠错要求系统化根因调试（证据→根因→验证→最小修复）", () => {
+    const start = agent.indexOf("function failurePrompt(");
+    const fn = agent.slice(start, agent.indexOf("let unlisteners", start));
+    // 四阶段证据链齐全（借鉴 systematic-debugging：先定位真根因，再打最小补丁）
+    expect(fn).toContain("【证据】");
+    expect(fn).toContain("【根因】");
+    expect(fn).toContain("【验证思路】");
+    expect(fn).toContain("【最小修复】");
+    // 且只在开发者模式：专业/儿童模式在早返回里已离开，绝不把分析模板带给网页 AI
+    const proAt = fn.indexOf("if (isPlainWebMode())");
+    const evidenceAt = fn.indexOf("【证据】");
+    expect(proAt).toBeGreaterThan(-1);
+    expect(evidenceAt).toBeGreaterThan(proAt);
+  });
+
   it("不注入任务规格与「专业设计规范」增强块", () => {
     expect(agent).toContain('if (isPlainWebMode()) specBlock = "";');
     expect(agent).toContain('isPlainWebMode() ? "" : await promptEnhanceBlock(requirement)');
