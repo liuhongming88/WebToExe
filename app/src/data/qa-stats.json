@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-06 21:33",
-  "rustTests": 1290,
+  "generatedAt": "2026-12-07 12:28",
+  "rustTests": 1291,
   "rustIgnored": 34,
-  "frontendTests": 2908,
+  "frontendTests": 2912,
   "specFiles": 266,
-  "ipcCommands": 412,
+  "ipcCommands": 403,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233115,
-  "frontendLines": 115862,
-  "rustLines": 117253,
+  "codeLines": 233290,
+  "frontendLines": 115964,
+  "rustLines": 117326,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,69 +18,65 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1025,
-  "commitsLast7d": 156,
-  "commitsToday": 0,
+  "gitCommits": 1041,
+  "commitsLast7d": 122,
+  "commitsToday": 12,
   "recentCommits": [
     {
-      "hash": "af45e9d",
-      "date": "2026-12-05",
-      "subject": "docs(report): 记录 r9/r10 安装包与 R9/R10 修复，修正 R8 段时间戳"
+      "hash": "456cae0",
+      "date": "2026-12-07",
+      "subject": "refactor(commands): 移除 2 个无调用方的死 IPC（project_revision / save_adapter_override）"
     },
     {
-      "hash": "094b095",
-      "date": "2026-12-05",
-      "subject": "feat(tools): batch_tool 注册成真工具，agent 直接执行不再只回用法"
+      "hash": "763ba6e",
+      "date": "2026-12-07",
+      "subject": "feat(agent): 验证过程状态条显性化——补「逻辑测试 / UI 验收」两段状态"
     },
     {
-      "hash": "95e852f",
-      "date": "2026-12-05",
-      "subject": "feat(meta): 对话自动触发技能发现与拷问澄清（find-skills / grill-me）"
+      "hash": "4e17fbf",
+      "date": "2026-12-07",
+      "subject": "docs(skill): 新增《技能编写规范》，沉淀 superpowers 的「Use when…」触发式 description 写法"
     },
     {
-      "hash": "e318a63",
-      "date": "2026-12-05",
-      "subject": "fix(ui): 修按钮提示与编译静默失灵、弹窗全量置顶，重写批量工具"
+      "hash": "8806914",
+      "date": "2026-12-07",
+      "subject": "feat(agent): 交付前语义审核补「证据先于结论」纪律（verification-before-completion）"
     },
     {
-      "hash": "aed130a",
-      "date": "2026-12-05",
-      "subject": "fix(ui): 统一弹窗 z 轴刻度 + 复制 execCommand 兜底 + 新增 batch_tool 批量脚本"
+      "hash": "2129540",
+      "date": "2026-12-07",
+      "subject": "feat(agent): 编译失败回传升级为系统化根因调试（借鉴 systematic-debugging）"
     },
     {
-      "hash": "bc618b5",
-      "date": "2026-12-05",
-      "subject": "fix(web): 网页输入框接管锁卡死导致「点发送零反应」自愈"
+      "hash": "c61870d",
+      "date": "2026-12-07",
+      "subject": "feat(settings): 新增「恢复默认界面」聚合按钮（外观/编辑器/布局一键归零）"
     },
     {
-      "hash": "dc7f8a7",
-      "date": "2026-12-05",
-      "subject": "feat(skills): 内置 dev-expert-pro 角色包，并补 design_token/frontend_skill"
+      "hash": "19a1868",
+      "date": "2026-12-07",
+      "subject": "feat(settings): 配置导入导出纳入面板布局，版本升 v2 向后兼容 v1"
     },
     {
-      "hash": "8c10f93",
-      "date": "2026-12-05",
-      "subject": "docs(v9.2): 记录 R7 分析链路修复与 r8 安装包"
+      "hash": "27d221b",
+      "date": "2026-12-07",
+      "subject": "perf(build): 补 H2 持久化 ccache——真编译轮/重试轮设 CCACHE_DIR 指向持久目录"
     },
     {
-      "hash": "4be0bb8",
-      "date": "2026-12-05",
-      "subject": "fix(dev): 分析前注入项目骨架，并加技能包漂移守卫与路径沙箱补测"
+      "hash": "c8b85de",
+      "date": "2026-12-07",
+      "subject": "fix(extension): MCP 自定义 Server 注册补高危知情黄卡（统一 security.request）"
     },
     {
-      "hash": "ff2732d",
-      "date": "2026-12-05",
-      "subject": "fix(dev): 分析请求不再误判创建，list_dir 明示截断并收敛分析轮次"
+      "hash": "df3f2cf",
+      "date": "2026-12-07",
+      "subject": "refactor(hindsight): 移除 7 个无 IPC 调用方的 hs_* 命令，核心记忆链走内部函数"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-23",
-      "n": 1
-    },
-    {
       "date": "11-24",
-      "n": 46
+      "n": 38
     },
     {
       "date": "11-25",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-06",
-      "n": 0
+      "n": 4
+    },
+    {
+      "date": "12-07",
+      "n": 12
     }
   ],
   "tags": [
@@ -174,8 +174,8 @@
     }
   ],
   "rustFiles": 155,
-  "stores": 104,
-  "components": 96,
+  "stores": 105,
+  "components": 95,
   "apiModules": 23,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（155 个文件，#[test]/#[tokio::test] 计数）",
