@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 18:42",
+  "generatedAt": "2026-12-07 19:09",
   "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2927,
@@ -8,9 +8,9 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233673,
-  "frontendLines": 115920,
-  "rustLines": 117753,
+  "codeLines": 233741,
+  "frontendLines": 115965,
+  "rustLines": 117776,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1055,
-  "commitsLast7d": 136,
-  "commitsToday": 26,
+  "gitCommits": 1056,
+  "commitsLast7d": 137,
+  "commitsToday": 27,
   "recentCommits": [
+    {
+      "hash": "6d6f68a",
+      "date": "2026-12-07",
+      "subject": "feat(settings): 模型选择弹窗新增「关闭模型思考」开关——推理模型不再只思考不出正文"
+    },
     {
       "hash": "05e19a6",
       "date": "2026-12-07",
@@ -66,17 +71,12 @@
       "hash": "57be2b0",
       "date": "2026-12-07",
       "subject": "docs(stats): 同步质量台账到「网页实时预览 / 窗口记忆 / 诊断包 / 路由回归」后口径"
-    },
-    {
-      "hash": "7e39a95",
-      "date": "2026-12-07",
-      "subject": "feat(route): 意图路由回归集——锁住「网页↔桌面不串 / PPT 不落 C++ / 改现有代码锚定」"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 18
+      "n": 12
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 26
+      "n": 27
     }
   ],
   "tags": [
