@@ -150,6 +150,16 @@ export const useLayoutStore = defineStore("layout", {
     resetTerminalHeight() {
       this.terminalHeight = defaultTerminalHeight();
     },
+    /** 恢复默认布局：显隐回首启缺省（代码/日志/产物开，文件树/终端关），两个高度回窗口默认 */
+    resetLayout() {
+      this.showCode = true;
+      this.showLog = true;
+      this.showFiles = false;
+      this.showTerminal = false;
+      this.showArtifacts = true;
+      this.terminalHeight = defaultTerminalHeight();
+      this.brainPanelHeight = defaultBrainHeight();
+    },
     toggleArtifacts() {
       this.showArtifacts = !this.showArtifacts;
     },

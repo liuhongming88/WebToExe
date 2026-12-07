@@ -139,6 +139,15 @@ function pickImport() {
   importInput.value?.click();
 }
 
+/** 一键恢复默认界面偏好：外观（主题色/字号）+ 编辑器 + 版式布局。
+ *  只重置纯前端可视偏好，不动 API Key / 项目 / 挂机授权等安全状态。 */
+function resetAllUiPrefs() {
+  theme.resetAppearance();
+  editorPrefs.reset();
+  layout.resetLayout();
+  toast.push("已恢复默认界面偏好（外观 / 编辑器 / 布局）", 3200);
+}
+
 /** 读取用户选择的 JSON；字段全部经过 parseSettingsConfig 清洗后才应用 */
 async function onImportFile(e: Event) {
   const input = e.target as HTMLInputElement;
@@ -645,6 +654,9 @@ function toggleIdleEnabled() {
             </button>
             <button class="font-btn" title="从 JSON 文件导入" @click="pickImport">
               <b>导入配置</b>
+            </button>
+            <button class="font-btn" title="外观 / 编辑器 / 布局一键恢复默认" @click="resetAllUiPrefs">
+              <b>恢复默认界面</b>
             </button>
           </div>
         </div>
