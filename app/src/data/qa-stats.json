@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-07 12:28",
-  "rustTests": 1291,
+  "generatedAt": "2026-12-07 13:50",
+  "rustTests": 1298,
   "rustIgnored": 34,
-  "frontendTests": 2912,
-  "specFiles": 266,
-  "ipcCommands": 403,
+  "frontendTests": 2933,
+  "specFiles": 268,
+  "ipcCommands": 404,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233290,
-  "frontendLines": 115964,
-  "rustLines": 117326,
+  "codeLines": 234522,
+  "frontendLines": 116845,
+  "rustLines": 117677,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,35 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1041,
-  "commitsLast7d": 122,
-  "commitsToday": 12,
+  "gitCommits": 1046,
+  "commitsLast7d": 127,
+  "commitsToday": 17,
   "recentCommits": [
+    {
+      "hash": "7e39a95",
+      "date": "2026-12-07",
+      "subject": "feat(route): 意图路由回归集——锁住「网页↔桌面不串 / PPT 不落 C++ / 改现有代码锚定」"
+    },
+    {
+      "hash": "249df86",
+      "date": "2026-12-07",
+      "subject": "feat(diag): 一键诊断包——把日志 / Trace / 环境 / 最近项目打包成文本给开发者定位"
+    },
+    {
+      "hash": "984a6b8",
+      "date": "2026-12-07",
+      "subject": "feat(window): 窗口几何记忆 + 小屏自动最大化——启动回到上次位置/尺寸，小屏不再溢出"
+    },
+    {
+      "hash": "ff8da5d",
+      "date": "2026-12-07",
+      "subject": "feat(preview): 新增网页实时预览——项目 HTML 改完即看，不必先编译 exe"
+    },
+    {
+      "hash": "782dbf4",
+      "date": "2026-12-07",
+      "subject": "docs(stats): 同步质量台账 / dashboard / FEATURE_SUMMARY 到本轮口径"
+    },
     {
       "hash": "456cae0",
       "date": "2026-12-07",
@@ -46,37 +71,12 @@
       "hash": "2129540",
       "date": "2026-12-07",
       "subject": "feat(agent): 编译失败回传升级为系统化根因调试（借鉴 systematic-debugging）"
-    },
-    {
-      "hash": "c61870d",
-      "date": "2026-12-07",
-      "subject": "feat(settings): 新增「恢复默认界面」聚合按钮（外观/编辑器/布局一键归零）"
-    },
-    {
-      "hash": "19a1868",
-      "date": "2026-12-07",
-      "subject": "feat(settings): 配置导入导出纳入面板布局，版本升 v2 向后兼容 v1"
-    },
-    {
-      "hash": "27d221b",
-      "date": "2026-12-07",
-      "subject": "perf(build): 补 H2 持久化 ccache——真编译轮/重试轮设 CCACHE_DIR 指向持久目录"
-    },
-    {
-      "hash": "c8b85de",
-      "date": "2026-12-07",
-      "subject": "fix(extension): MCP 自定义 Server 注册补高危知情黄卡（统一 security.request）"
-    },
-    {
-      "hash": "df3f2cf",
-      "date": "2026-12-07",
-      "subject": "refactor(hindsight): 移除 7 个无 IPC 调用方的 hs_* 命令，核心记忆链走内部函数"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 38
+      "n": 34
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 12
+      "n": 17
     }
   ],
   "tags": [
@@ -173,13 +173,13 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 155,
-  "stores": 105,
-  "components": 95,
+  "rustFiles": 157,
+  "stores": 106,
+  "components": 96,
   "apiModules": 23,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（155 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（266 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（157 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（268 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
