@@ -1222,6 +1222,29 @@ mod tests {
         w.finish().unwrap();
     }
 
+    /// H2 持久化缓存不变量：CCACHE_DIR 真源必须是 ccache.exe 同目录下的 `.cache`
+    /// 子目录（跨构建/重启保留、不进项目目录）。主编译轮 / 重试轮 / 自检轮三处
+    /// 都把 `CCACHE_DIR` 指向它，缓存才真正持久复用；此测试锁定该路径契约。
+    #[test]
+    fn ccache_cache_dir_is_persistent_dotcache_under_toolchains() {
+        let cache = ccache_cache_dir();
+        let exe_dir = ccache_dir();
+        // 是 ccache.exe 同目录的子目录
+        assert_eq!(
+            cache.parent(),
+            Some(exe_dir.as_path()),
+            "cache_dir 应是 ccache_dir 的直接子目录，实际 {cache:?}"
+        );
+        // 目录名固定为 .cache
+        assert_eq!(
+            cache.file_name().and_then(|n| n.to_str()),
+            Some(".cache"),
+            "cache_dir 目录名应为 .cache，实际 {cache:?}"
+        );
+        // 绝不等于 ccache.exe 目录本身（否则缓存与 exe 混放）
+        assert_ne!(cache, exe_dir);
+    }
+
     #[test]
     fn parses_three_missing_header_formats_with_dedup_and_limit() {
         let stderr = concat!(

@@ -1572,6 +1572,12 @@ async fn compile_one_tu(
         cmd.arg(gpp);
     }
     cmd.env("PATH", path_env);
+    // H2 持久化缓存：真编译轮必须把 CCACHE_DIR 指向与自检轮（resolve_ccache_wrapper）同一持久目录，
+    // 否则 ccache 落到默认 ~/AppData 缓存、持久目录形同虚设，跨构建缓存复用失效。
+    // wrapper 为 None（直连 g++）时不设，行为与无 ccache 等价。
+    if ccache_wrapper.is_some() {
+        cmd.env("CCACHE_DIR", crate::builder::dep_fetch::ccache_cache_dir());
+    }
     cmd.current_dir(dunce::simplified(root));
     cmd.args(tu_flags);
     cmd.arg("-c")
@@ -1962,6 +1968,9 @@ async fn retry_dead_compile_spawn(
     let mut cmd = std::process::Command::new(compiler);
     if via_ccache {
         cmd.arg(gpp);
+        // H2 持久化缓存：重试轮同样把 CCACHE_DIR 指向持久目录，与主编译轮/自检轮一致，
+        // 否则重试轮的缓存写到默认目录、白编一次。
+        cmd.env("CCACHE_DIR", crate::builder::dep_fetch::ccache_cache_dir());
     }
     cmd.current_dir(dunce::simplified(root));
     cmd.args(flags);
