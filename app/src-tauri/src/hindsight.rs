@@ -128,6 +128,9 @@ struct Meta {
     exp_at_last_reflect: usize,
 }
 
+/// 四层记忆聚合召回结果（原 hs_recall 命令的返回体）。IPC 入口已移除，
+/// 现仅供测试与潜在内部复用，故 allow(dead_code)。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HsBundle {
@@ -191,7 +194,6 @@ pub fn tag_of(ok: bool, stop_reason: &str) -> String {
 
 /// retain：写入一层记忆。kind = fact | experience | observation | model。
 /// model 一律 human_approved=false（提案），observation 需自带支持数与证据。
-#[tauri::command]
 pub fn hs_retain(
     kind: String,
     project: String,
@@ -275,7 +277,8 @@ pub fn hs_retain(
 
 /// recall：按项目/层/文本过滤召回。默认只回有效记忆；模型只回已人类批准的。
 /// include_pending=true 仅供前端审批页查看提案，主脑链路禁止传 true。
-#[tauri::command]
+/// 注：IPC 入口已移除（前端无记忆管理界面），保留函数体供测试覆盖，故 allow(dead_code)。
+#[allow(dead_code)]
 pub fn hs_recall(
     project: Option<String>,
     kind: Option<String>,
@@ -363,7 +366,8 @@ pub fn recall_for_prompt(text: &str, project: Option<&str>) -> Option<String> {
 /// reflect：确定性聚票反思（无大模型参与，零配额开销）。
 /// 按 (project, tag) 聚合经历：支持数达标产观测；高支持+高成功率产心智模型**提案**。
 /// 同 (project, tag) 观测 upsert 刷新，不重复堆库。
-#[tauri::command]
+/// 注：IPC 入口已移除，生产走 reflect_sync（on_task_end 调用），此包装仅供测试，故 allow(dead_code)。
+#[allow(dead_code)]
 pub fn hs_reflect() -> Result<ReflectReport, AppError> {
     reflect_sync()
 }
@@ -482,7 +486,8 @@ pub fn on_task_end(project: &str, req: &str, ok: bool, stop_reason: &str, task_r
 }
 
 /// amend：修正记忆内容，旧值进 history 保留证据链。
-#[tauri::command]
+/// 注：IPC 入口已移除（前端无记忆管理界面），保留函数体供测试覆盖，故 allow(dead_code)。
+#[allow(dead_code)]
 pub fn hs_amend(kind: String, id: String, new_content: String) -> Result<(), AppError> {
     let nc = new_content.trim().to_string();
     if nc.is_empty() {
@@ -520,7 +525,8 @@ pub fn hs_amend(kind: String, id: String, new_content: String) -> Result<(), App
 }
 
 /// invalidate：标记失效（软删除，保留审计），召回立即不可见。
-#[tauri::command]
+/// 注：IPC 入口已移除（前端无记忆管理界面），保留函数体供测试覆盖，故 allow(dead_code)。
+#[allow(dead_code)]
 pub fn hs_invalidate(kind: String, id: String) -> Result<(), AppError> {
     match kind.as_str() {
         "fact" => {
@@ -546,14 +552,16 @@ pub fn hs_invalidate(kind: String, id: String) -> Result<(), AppError> {
 }
 
 /// 待审批心智模型列表（前端审批页用）。
-#[tauri::command]
+/// 注：IPC 入口已移除（前端无记忆管理界面），保留函数体供测试覆盖，故 allow(dead_code)。
+#[allow(dead_code)]
 pub fn hs_pending_models() -> Result<Vec<HsModel>, AppError> {
     Ok(load::<HsModel>("models.json").into_iter().filter(|m| !m.invalidated && !m.human_approved).collect())
 }
 
 /// 人类批准心智模型固化。**仅注册给前端审批入口，不进主脑 toolRegistry**
 /// （对齐 evolve_approve_apply 的口径：AI 无法自批自己的信念）。
-#[tauri::command]
+/// 注：IPC 入口已移除，保留函数体供测试覆盖，故 allow(dead_code)。
+#[allow(dead_code)]
 pub fn hs_approve_model(id: String) -> Result<(), AppError> {
     let mut v = load::<HsModel>("models.json");
     let it = v.iter_mut().find(|m| m.id == id).ok_or_else(|| AppError::new("HS_MISSING", "模型不存在"))?;

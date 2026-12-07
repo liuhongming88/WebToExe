@@ -803,14 +803,8 @@ pub fn run() {
             memory::memory_remove_fix,
             memory::memory_remove_env,
             memory::memory_clear,
-            // V9.2 Hindsight 四层记忆：hs_approve_model 仅前端审批入口，不进主脑 toolRegistry
-            hindsight::hs_retain,
-            hindsight::hs_recall,
-            hindsight::hs_reflect,
-            hindsight::hs_amend,
-            hindsight::hs_invalidate,
-            hindsight::hs_pending_models,
-            hindsight::hs_approve_model,
+            // V9.2 Hindsight 四层记忆：核心链（on_task_end 自动沉淀 / recall_for_prompt 注入）
+            // 走内部函数，无需 IPC 入口；原 hs_* 7 个命令因前端无记忆管理界面已移除。
             // Token 福利活动：官方活动缓存 + 真实 HTTP 核实 + 雷达扫描
             commands::welfare::welfare_load,
             commands::welfare::welfare_sync,
