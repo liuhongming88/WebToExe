@@ -31,8 +31,13 @@ describe("🎬 开机视频 · 满屏 + 对话框置顶", () => {
   });
 
   it("对话框与工具坞浮在启动视频之上（z-index 高于 3000）", () => {
-    expect(read(DEVTERMINAL)).toMatch(/\.composer-wrap \{[\s\S]*?z-index: 3001/);
-    expect(read(LAYOUT)).toMatch(/\.dev-dock-merge \{[\s\S]*?z-index: 3002/);
+    const term = read(DEVTERMINAL);
+    // composer-wrap 3001 高于启动视频 3000；坞收进它的 dock-pop（同层叠上下文内）
+    expect(term).toMatch(/\.composer-wrap \{[\s\S]*?z-index: 3001/);
+    expect(term).toContain('class="dock-pop"');
+    expect(term).toContain("<FloatingDock");
+    // 坞不再单开 MainLayout 的 dev-dock-merge
+    expect(read(LAYOUT)).not.toContain("dev-dock-merge");
   });
 
   it("MainLayout 按「中栏底边 → 输入框顶边」实测，不用写死像素", () => {

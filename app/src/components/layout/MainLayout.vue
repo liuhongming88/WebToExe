@@ -66,7 +66,6 @@ import { useWorkbenchModeStore } from "../../stores/workbenchMode";
 import { useVoiceStore } from "../../stores/voice";
 import { routeVoiceCommand } from "../../utils/voiceRouter";
 import { useVideoPluginStore } from "../../stores/videoPlugin";
-import FloatingDock from "../workbench/FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 import AssistantFace from "../assistantFace/AssistantFace.vue";
 import { PHASE_FACE, LISTENING_FACE, SPEAKING_FACE } from "../assistantFace/faces";
@@ -1950,11 +1949,8 @@ onBeforeUnmount(() => {
 
             <!-- 编程 = 开发者终端：专业工具栏并进终端底部，平时收成半透明气泡，悬停渐显全量
                  （话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不再单开一条专业坞 -->
-            <!-- 编程 = 开发者终端：坞里已无按钮（👦 儿童模式搬到标题栏），整条坞归零隐藏，
-                 对话框直接贴到中栏底边；组件保持挂载，监听不丢 -->
-            <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge">
-              <FloatingDock />
-            </div>
+            <!-- 编程 = 开发者终端：坞已收进对话框「⋯」按钮（DevTerminal 内），整条坞从这层移除，
+                 对话框直接贴到中栏底边；组件在 DevTerminal 内保持挂载，监听不丢 -->
             <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
             <OnboardingOverlay />
           </section>
@@ -2318,33 +2314,6 @@ onBeforeUnmount(() => {
 .brain-zone.brain-fill { flex: 1 1 auto; height: auto !important; max-height: none; }
 /* 编程 = 开发者终端：原专业模式那条独立坞取消，工具栏并进终端底部，
    压成一枚悬浮气泡；常驻淡显（.38）保证模式气泡始终找得到，鼠标悬停 / 聚焦时渐显全量 */
-.dev-dock-merge {
-  flex-shrink: 0; width: 100%; min-width: 0;
-  display: flex; justify-content: center;
-  /* 上留白把气泡坞和上方输入框拉开，避免图标行贴着输入框底边显得重叠 */
-  padding: 10px 12px 10px;
-  /* 开机视频层 z-index:3000：工具坞同样浮到最顶层，不被视频盖住 */
-  position: relative; z-index: 3002;
-}
-/* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏。
-   选择器写成 .dock-root.dock-root 提高优先级，压过 FloatingDock 自带 scoped 样式，
-   否则打包后 CSS 顺序一旦反转就会退回「整条通栏 + 上边框」的样子。 */
-.dev-dock-merge :deep(.dock-root.dock-root) {
-  width: auto; max-width: 100%;
-  height: 40px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--surface-1);
-  opacity: 0.92;
-}
-.dev-dock-merge :deep(.dock-root.dock-root:hover),
-.dev-dock-merge :deep(.dock-root.dock-root.menu-open) {
-  opacity: 1;
-}
-:global(:root[data-theme="light"] .dev-dock-merge .dock-root.dock-root) {
-  background: var(--surface-1);
-}
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
 .brain-zone.only-trace :deep(.trace) {
   flex: 1; max-height: none; border-bottom: none; min-height: 0;

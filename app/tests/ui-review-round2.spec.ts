@@ -24,12 +24,16 @@ describe("📐 真机审查第 2 轮 · 儿童模式入口", () => {
 });
 
 describe("📐 真机审查第 2 轮 · 对话框贴底", () => {
-  it("开发者模式下底部坞恢复显示（2026-11-26 刘总要求恢复 🌐/💬 等按钮，不再归零隐藏），层级规则仍保留", () => {
-    const src = read(LAYOUT);
-    expect(src).toContain('class="dev-dock-merge"');
-    expect(src).not.toContain('dev-dock-merge is-empty');
-    expect(src).not.toMatch(/\.dev-dock-merge\.is-empty \{\s*display:\s*none;/);
-    expect(src).toMatch(/\.dev-dock-merge \{[\s\S]*?z-index: 3002/);
+  it("开发者模式底部坞收进对话框「⋯」（DevTerminal.dock-pop，不再单开 MainLayout 的 dev-dock-merge）", () => {
+    const layout = read(LAYOUT);
+    const term = read("dev/DevTerminal.vue");
+    // 坞不再挂在 MainLayout 底部
+    expect(layout).not.toContain("dev-dock-merge");
+    expect(layout).not.toContain("<FloatingDock");
+    // 坞收进 DevTerminal 的「⋯」弹出面板（dock-pop 内含 FloatingDock，5 秒自动收起）
+    expect(term).toContain('class="dock-pop"');
+    expect(term).toContain("<FloatingDock");
+    expect(term).toMatch(/\.dock-pop \{[\s\S]*?bottom: calc\(100% \+ 6px\)/);
   });
 });
 

@@ -201,6 +201,8 @@ export const miscApi = {
   pickImage: () => invoke<string | null>("pick_image"),
 /** 一键截屏：截取全屏并返回临时 PNG 路径 + 缩略图 dataURL */
   captureScreen: () => invoke<{ path: string; preview: string }>("capture_screen"),
+/** 截图粘贴：把剪贴板图片（data URL）存成临时 PNG，返回路径供主脑读取（复用图片视觉链路） */
+  savePastedImage: (dataUrl: string) => invoke<{ path: string }>("save_pasted_image", { dataUrl }),
 /** 后台 RPA 探测：在不可见 Webview 里提取精简 DOM（web-ai-dom 事件回传） */
   extractRpaDom: () => invoke<{ ok: boolean }>("extract_rpa_dom"),
 /** 反自动化兜底：在指定逻辑坐标注入 OS 级真实输入（点击聚焦 + 回车键） */

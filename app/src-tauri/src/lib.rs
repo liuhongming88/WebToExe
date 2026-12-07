@@ -561,6 +561,7 @@ pub fn run() {
             commands::app::inject_real_paste,
             commands::app::pick_image,
             commands::app::capture_screen,
+            commands::app::save_pasted_image,
             commands::app::open_url,
             commands::app::send_web_image,
             commands::app::force_extract_web_code,

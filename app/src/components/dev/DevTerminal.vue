@@ -35,6 +35,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLayoutStore } from "../../stores/layout";
 import { useWebchatStore } from "../../stores/webchat";
 import DevTimeline from "./DevTimeline.vue";
+import FloatingDock from "../workbench/FloatingDock.vue";
 
 /**
  * 🧪 测试不限流：只跳过本机内置网关的「平台每日赠送额度」闸，便于联调；
@@ -215,6 +216,47 @@ function toggleReason(id: number) {
 const addMenuOpen = ref(false);
 /** 工具与权限合一菜单：截图 / 提示词 / 圆桌辩论 / 权限三档 / 计费线路 */
 const toolsMenuOpen = ref(false);
+/** 底部工具栏（原气泡坞）收进「⋯」：点 ⋯ 右展开，5 秒无操作自动淡出收起，再点收进气泡 */
+const dockOpen = ref(false);
+let dockHideTimer: ReturnType<typeof setTimeout> | null = null;
+/** 任意窗口级活动（移动/按键）都续命：只要「5 秒没动」就收起，动一下重新计 5 秒 */
+function armDockAutoHide() {
+  if (dockHideTimer) clearTimeout(dockHideTimer);
+  dockHideTimer = setTimeout(() => {
+    dockOpen.value = false;
+    dockHideTimer = null;
+  }, 5000);
+}
+function onDockIdleActivity() {
+  if (dockOpen.value) armDockAutoHide();
+}
+function toggleDock() {
+  dockOpen.value = !dockOpen.value;
+  if (dockOpen.value) armDockAutoHide();
+  else if (dockHideTimer) {
+    clearTimeout(dockHideTimer);
+    dockHideTimer = null;
+  }
+}
+function clearDockHideTimer() {
+  if (dockHideTimer) {
+    clearTimeout(dockHideTimer);
+    dockHideTimer = null;
+  }
+}
+// 打开时挂全局监听：鼠标在坞、弹层（含 Teleport 到 body 的技能面板）上移动都会续命；
+// 关闭时摘除，避免泄漏。
+watch(dockOpen, (open) => {
+  if (open) {
+    window.addEventListener("mousemove", onDockIdleActivity);
+    window.addEventListener("keydown", onDockIdleActivity);
+    armDockAutoHide();
+  } else {
+    window.removeEventListener("mousemove", onDockIdleActivity);
+    window.removeEventListener("keydown", onDockIdleActivity);
+    clearDockHideTimer();
+  }
+});
 const PERM: Array<{ id: PermLevel; label: string; tip: string }> = [
   { id: "auto", label: "自动允许", tip: "常规操作 AI 自审，高风险才弹黄卡" },
   { id: "manual", label: "手动允许", tip: "每个写操作都弹黄卡，逐个确认" },
@@ -268,6 +310,48 @@ async function shotToDraft() {
     toast.push("截图已插入需求", 1800);
   } catch (e) {
     toast.push(`截图失败：${errMsg(e)}`, 3000);
+  }
+}
+
+/** 读剪贴板图片 Blob → data URL（供 savePastedImage 落盘） */
+function fileToDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result ?? ""));
+    fr.onerror = () => reject(fr.error ?? new Error("读取失败"));
+    fr.readAsDataURL(file);
+  });
+}
+
+/** 📋 粘贴图片/截图（Ctrl+V / Win+Shift+S 后 V）：剪贴板里的图片存成临时 PNG，
+ *  挂成目标胶囊并直接显示缩略图——复用「图片文件路径 → 视觉链路」整套流程，
+ *  让对话框也支持图片，不用先存盘再点 🖼️。 */
+async function onPaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  for (const it of items) {
+    if (!it.type.startsWith("image/")) continue;
+    const file = it.getAsFile();
+    if (!file) continue;
+    e.preventDefault();
+    let dataUrl = "";
+    try {
+      dataUrl = await fileToDataUrl(file);
+    } catch {
+      toast.push("读取粘贴图片失败", 2600);
+      return;
+    }
+    try {
+      const r = await api.savePastedImage(dataUrl);
+      if (!r?.path) throw new Error("后端未返回路径");
+      addAnalysisTarget(r.path, "file");
+      // 直接用剪贴板原图做缩略图，省一次后端预览读取
+      thumbs.value[r.path] = dataUrl;
+      toast.push("已粘贴图片，回车发送", 1800);
+    } catch (err) {
+      toast.push(`粘贴图片失败：${errMsg(err)}`, 3000);
+    }
+    return;
   }
 }
 // 技能下拉的搜索与版本标签走共用口径（与控制坞同一套筛选规则）
@@ -1035,6 +1119,11 @@ function onDocClick() {
   skillOpen.value = false;
   addMenuOpen.value = false;
   toolsMenuOpen.value = false;
+  dockOpen.value = false;
+  if (dockHideTimer) {
+    clearTimeout(dockHideTimer);
+    dockHideTimer = null;
+  }
   closeMention();
 }
 
@@ -1327,6 +1416,7 @@ function onBrainConfigUpdated() {
           @input="refreshMention"
           @click="refreshMention"
           @keyup="refreshMention"
+          @paste="onPaste"
         />
         <!-- @ 召唤候选：紧跟输入框弹出，↑↓ 选择、Enter/Tab 插入、Esc 取消 -->
         <div v-if="mentionOpen && mentionList.length" class="pop mention-pop" @click.stop>
@@ -1348,13 +1438,33 @@ function onBrainConfigUpdated() {
              右侧：📷 截图 → 🎤 语音 → 发送/停止。其余低频入口全在下方气泡坞。 -->
         <div class="bar">
           <div class="bar-left">
+            <!-- ⋯ 多按钮：底部工具栏（原气泡坞）收进这里，点开向右展开，5 秒无操作自动收起 -->
+            <button
+              class="icon more"
+              :class="{ open: dockOpen }"
+              title="工具栏：展开/收起底部工具（自动收起）"
+              aria-label="工具栏"
+              @click.stop="toggleDock(); addMenuOpen = false; toolsMenuOpen = false"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="5" r="1.7" />
+                <circle cx="12" cy="5" r="1.7" />
+                <circle cx="19" cy="5" r="1.7" />
+                <circle cx="5" cy="12" r="1.7" />
+                <circle cx="12" cy="12" r="1.7" />
+                <circle cx="19" cy="12" r="1.7" />
+                <circle cx="5" cy="19" r="1.7" />
+                <circle cx="12" cy="19" r="1.7" />
+                <circle cx="19" cy="19" r="1.7" />
+              </svg>
+            </button>
             <div class="mini-wrap">
               <button
                 class="icon plus"
                 :class="{ open: addMenuOpen }"
                 title="添加：新建项目 / 打开目录 / 打开文件 / 选择图片"
                 aria-label="添加"
-                @click.stop="addMenuOpen = !addMenuOpen; toolsMenuOpen = false"
+                @click.stop="addMenuOpen = !addMenuOpen; toolsMenuOpen = false; dockOpen = false"
               >
                 ＋
               </button>
@@ -1504,6 +1614,10 @@ function onBrainConfigUpdated() {
           </button>
           <div v-if="!skillFiltered.length" class="skill-empty">没有匹配的技能，换个词试试</div>
         </div>
+      </div>
+      <!-- 底部工具栏：原气泡坞收进「⋯」，点开向右展开，5 秒无操作自动淡出收起（全局 mousemove 续命） -->
+      <div v-if="dockOpen" class="dock-pop" @click.stop>
+        <FloatingDock />
       </div>
     </div>
   </div>
@@ -2057,6 +2171,9 @@ function onBrainConfigUpdated() {
 }
 .icon:active { transform: scale(0.94); }
 .icon.plus { font-size: 15px; font-weight: 700; }
+/* ⋯ 多按钮（九宫格）：复用 .icon 圆角底座，只把描边点集收进 15px 方块 */
+.icon.more svg { display: block; }
+.icon.more svg circle { fill: currentColor; }
 /* 胶囊：只保留技能下拉，文字超长用省略号，完整名称走 Tooltip */
 .pill {
   display: inline-flex; align-items: center; gap: 6px;
@@ -2069,6 +2186,33 @@ function onBrainConfigUpdated() {
 .pill:hover { border-color: #3a465c; color: var(--t1); }
 .pill svg { flex-shrink: 0; opacity: 0.85; }
 .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ⋯ 展开的底部工具栏：浮在输入框上方、从 ⋯ 向右展开（左对齐 + 内容宽），圆角卡片毛玻璃 */
+.dock-pop {
+  position: absolute; bottom: calc(100% + 6px); left: 0;
+  z-index: 95;
+  display: flex; justify-content: flex-start;
+  width: fit-content; max-width: 100%;
+  padding: 6px;
+  border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--surface-1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  animation: dock-pop-in 0.16s ease-out;
+}
+@keyframes dock-pop-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+/* 植入的 FloatingDock：压成胶囊气泡，宽度跟内容走，不再横贯通栏 */
+.dock-pop :deep(.dock-root.dock-root) {
+  width: auto; max-width: 100%;
+  height: 40px;
+  padding: 0 8px;
+  border: none; border-radius: 999px;
+  background: transparent;
+  opacity: 1;
+}
+.dock-pop :deep(.dock-root.dock-root:hover),
+.dock-pop :deep(.dock-root.dock-root.menu-open) { opacity: 1; }
 /* 圆形发送 */
 .send {
   flex-shrink: 0; width: 36px; height: 36px;

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 19:09",
+  "generatedAt": "2026-12-07 19:50",
   "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2927,
@@ -8,8 +8,8 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233741,
-  "frontendLines": 115965,
+  "codeLines": 233744,
+  "frontendLines": 115968,
   "rustLines": 117776,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1056,
-  "commitsLast7d": 137,
-  "commitsToday": 27,
+  "gitCommits": 1058,
+  "commitsLast7d": 139,
+  "commitsToday": 29,
   "recentCommits": [
+    {
+      "hash": "8843513",
+      "date": "2026-12-07",
+      "subject": "fix(layout): 助手悬浮球被输入框底座截断——右栏折叠后不再「不在顶层」"
+    },
+    {
+      "hash": "05923c6",
+      "date": "2026-12-07",
+      "subject": "docs(qa): 同步 qa-stats 底账——含 540s 卡死 + 关闭思考开关后 1056 提交 / 1300 rust 测试"
+    },
     {
       "hash": "6d6f68a",
       "date": "2026-12-07",
@@ -61,16 +71,6 @@
       "hash": "edc2ff3",
       "date": "2026-12-07",
       "subject": "feat(assistant): 悬浮球回归右下角常驻 + 去掉儿童模式「点我说话」文字"
-    },
-    {
-      "hash": "a2a8137",
-      "date": "2026-12-07",
-      "subject": "fix(layout): 真机反馈回归——项目文件按钮提到代码预览上方，面板不再只剩半截"
-    },
-    {
-      "hash": "57be2b0",
-      "date": "2026-12-07",
-      "subject": "docs(stats): 同步质量台账到「网页实时预览 / 窗口记忆 / 诊断包 / 路由回归」后口径"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 27
+      "n": 29
     }
   ],
   "tags": [

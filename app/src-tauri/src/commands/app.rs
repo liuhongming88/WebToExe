@@ -2019,6 +2019,40 @@ pub async fn capture_screen() -> Result<serde_json::Value, AppError> {
     }))
 }
 
+/// 保存粘贴的剪贴板图片（base64 data URL）到临时目录，返回路径供主脑读取。
+/// 对话框「截图粘贴」：浏览器拿到剪贴板 PNG/JPEG → data URL → 这里解码写盘，
+/// 复用既有「图片文件路径 → 缩略图/视觉链路」流程（与 capture_screen 同口径）。
+#[tauri::command]
+pub fn save_pasted_image(data_url: String) -> Result<serde_json::Value, AppError> {
+    let b64 = data_url
+        .split_once("base64,")
+        .map(|(_, b)| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| AppError::new("PASTE_IMAGE_INVALID", "粘贴内容不是 base64 图片（data:image/...;base64,...）"))?;
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&b64)
+        .map_err(|e| AppError::new("PASTE_IMAGE_INVALID", format!("粘贴图片解码失败：{e}")))?;
+    if bytes.is_empty() {
+        return Err(AppError::new("PASTE_IMAGE_INVALID", "粘贴图片数据为空"));
+    }
+    // 上限 12MB（与 ui_cloner/desktop_look 同口径，避免 base64 大图拖垮 WebView 与请求体）
+    if bytes.len() > 12 * 1024 * 1024 {
+        return Err(AppError::new("PASTE_IMAGE_TOO_BIG", "粘贴图片超过 12MB，请压缩后重试"));
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("webtoexe-paste-{ts}.png"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, &bytes)
+        .map_err(|e| AppError::new("PASTE_IMAGE_SAVE_FAILED", format!("保存粘贴图片失败：{e}")))?;
+    Ok(serde_json::json!({ "path": path.to_string_lossy().to_string() }))
+}
+
 /// send_web_image(image_path, prompt) -> { ok, file_name, bytes }
 ///
 /// 截图转代码：读取本地图片 → base64 → 桥接脚本把图片注入网页 input[type=file]，
