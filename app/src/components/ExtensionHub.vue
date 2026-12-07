@@ -205,6 +205,26 @@ async function submitApiPlugin() {
     apiMsg.value = { ok: false, text: "REST API 地址需以 http:// 或 https:// 开头" };
     return;
   }
+  // MCP 自定义 Server 高危知情确认（统一黄卡）：用户填的是任意 spawn 启动命令，
+  // 平台会在调用时拉起该进程执行。安全执行层已有危险命令黑名单（DANGEROUS）拦截，
+  // 但注册时必须让用户知情「这将授权平台执行外部命令」——对齐 runExePlugin 的
+  // security.request 黄卡范式（用户红线：高危操作一律置顶确认，遮挡即 bug）。
+  if (apiKind.value === "mcp") {
+    const go = await security.request({
+      title: "即将接入自定义 MCP 服务",
+      subtitle: "该服务由你填写的启动命令拉起（平台在调用时 spawn 执行）。平台已有危险命令黑名单拦截 rm/format/shutdown 等高危可执行文件，但请确认该命令来源可信。",
+      items: [
+        `启动命令：${apiEndpoint.value.trim()}`,
+        "接入后主脑可经 callApi 直连该服务并执行其工具",
+      ],
+      level: "warn",
+      confirmText: "我确认命令来源可信，接入",
+    });
+    if (!go) {
+      apiMsg.value = { ok: false, text: "已取消接入自定义 MCP 服务（风险未确认）" };
+      return;
+    }
+  }
   apiBusy.value = true;
   apiMsg.value = null;
   try {
