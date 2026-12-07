@@ -1,5 +1,6 @@
-// 设置配置的导入 / 导出：只包含「外观 + 编辑器」这类纯前端偏好。
+// 设置配置的导入 / 导出：包含「外观 + 编辑器 + 面板布局」这类纯前端偏好。
 // 不触碰 API Key、项目文件、系统环境变量，导入前一律做字段清洗。
+// 安全红线：绝不纳入挂机授权、剪贴板侦测等有安全/副作用含义的行为开关。
 import {
   ACCENT_PRESETS,
   SCALE_DEFAULT,
@@ -9,9 +10,22 @@ import {
   type ThemeMode,
 } from "../stores/theme";
 import { normalizeEditorPrefs, type EditorPrefs } from "../stores/editorPrefs";
+import { BRAIN_MIN_H, BRAIN_MAX_H, TERMINAL_MIN_H, TERMINAL_MAX_H } from "../stores/layout";
 
 export const SETTINGS_CONFIG_FORMAT = "webtoexe.settings";
-export const SETTINGS_CONFIG_VERSION = 1;
+/** v2：新增面板布局（显隐 + 两个高度）。v1 文件仍可导入（无 layout 则不改当前布局）。 */
+export const SETTINGS_CONFIG_VERSION = 2;
+
+/** 面板布局快照：纯视觉偏好，不含任何业务/安全状态。 */
+export interface LayoutSnapshot {
+  showCode: boolean;
+  showLog: boolean;
+  showFiles: boolean;
+  showTerminal: boolean;
+  showArtifacts: boolean;
+  terminalHeight: number;
+  brainPanelHeight: number;
+}
 
 export interface SettingsSnapshot {
   theme: {
@@ -20,6 +34,14 @@ export interface SettingsSnapshot {
     uiScale: number;
   };
   editor: EditorPrefs;
+  layout: LayoutSnapshot;
+}
+
+/** 解析结果里的布局可能为 null：v1 旧文件没有布局字段时，导入不改动当前布局。 */
+export interface ParsedSettings {
+  theme: SettingsSnapshot["theme"];
+  editor: EditorPrefs;
+  layout: LayoutSnapshot | null;
 }
 
 export interface SettingsConfigFile {
@@ -30,7 +52,7 @@ export interface SettingsConfigFile {
 }
 
 export type ParseSettingsConfigResult =
-  | { ok: true; settings: SettingsSnapshot }
+  | { ok: true; settings: ParsedSettings }
   | { ok: false; error: string };
 
 /** 生成可下载的配置对象；editor 也会过一遍清洗，导出的文件永远合法 */
@@ -42,7 +64,39 @@ export function buildSettingsConfig(settings: SettingsSnapshot): SettingsConfigF
     settings: {
       theme: { ...settings.theme },
       editor: normalizeEditorPrefs(settings.editor),
+      layout: normalizeLayout(settings.layout),
     },
+  };
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function boolOf(v: unknown, fallback: boolean): boolean {
+  return typeof v === "boolean" ? v : fallback;
+}
+
+/**
+ * 清洗布局字段：布尔开关非法回默认，两个高度夹回各自上下限。
+ * 默认值与 layout store 首启缺省一致（showCode/showLog/showArtifacts 默认开，其余默认关）。
+ */
+export function normalizeLayout(raw: unknown): LayoutSnapshot {
+  const l = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const termH = Number(l.terminalHeight);
+  const brainH = Number(l.brainPanelHeight);
+  return {
+    showCode: boolOf(l.showCode, true),
+    showLog: boolOf(l.showLog, true),
+    showFiles: boolOf(l.showFiles, false),
+    showTerminal: boolOf(l.showTerminal, false),
+    showArtifacts: boolOf(l.showArtifacts, true),
+    terminalHeight: Number.isFinite(termH)
+      ? clamp(termH, TERMINAL_MIN_H, TERMINAL_MAX_H)
+      : clamp(360, TERMINAL_MIN_H, TERMINAL_MAX_H),
+    brainPanelHeight: Number.isFinite(brainH)
+      ? clamp(brainH, BRAIN_MIN_H, BRAIN_MAX_H)
+      : clamp(400, BRAIN_MIN_H, BRAIN_MAX_H),
   };
 }
 
@@ -80,6 +134,8 @@ export function parseSettingsConfig(text: string): ParseSettingsConfigResult {
     ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, scaleNum))
     : SCALE_DEFAULT;
 
+  // 布局：v2 文件才有。缺失（v1 旧文件或手改无 layout）→ null，导入方不改动当前布局。
+  const hasLayout = s.layout && typeof s.layout === "object";
   return {
     ok: true,
     settings: {
@@ -89,6 +145,7 @@ export function parseSettingsConfig(text: string): ParseSettingsConfigResult {
         uiScale,
       },
       editor: normalizeEditorPrefs(s.editor),
+      layout: hasLayout ? normalizeLayout(s.layout) : null,
     },
   };
 }

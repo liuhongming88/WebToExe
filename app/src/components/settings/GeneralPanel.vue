@@ -6,6 +6,7 @@ import {
   EDITOR_TAB_SIZES,
   useEditorPrefsStore,
 } from "../../stores/editorPrefs";
+import { useLayoutStore } from "../../stores/layout";
 import { useWebchatStore } from "../../stores/webchat";
 import { useTrayQueueStore } from "../../stores/trayQueue";
 import { useAgentStore } from "../../stores/agent";
@@ -16,6 +17,7 @@ import { api } from "../../api/invoke";
 
 const theme = useThemeStore();
 const editorPrefs = useEditorPrefsStore();
+const layout = useLayoutStore();
 const toast = useToastStore();
 const webchat = useWebchatStore();
 const tray = useTrayQueueStore();
@@ -111,6 +113,15 @@ function exportConfig() {
       tabSize: editorPrefs.tabSize,
       wordWrap: editorPrefs.wordWrap,
     },
+    layout: {
+      showCode: layout.showCode,
+      showLog: layout.showLog,
+      showFiles: layout.showFiles,
+      showTerminal: layout.showTerminal,
+      showArtifacts: layout.showArtifacts,
+      terminalHeight: layout.terminalHeight,
+      brainPanelHeight: layout.brainPanelHeight,
+    },
   });
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: "application/json;charset=utf-8",
@@ -140,11 +151,22 @@ async function onImportFile(e: Event) {
     toast.push(`❌ 导入失败：${result.error}`, 4200);
     return;
   }
-  const { theme: t, editor } = result.settings;
+  const { theme: t, editor, layout: l } = result.settings;
   theme.setMode(t.mode);
   theme.setAccent(t.accent);
   theme.setUiScale(t.uiScale);
   editorPrefs.apply(editor);
+  // 布局：v2 才有；v1 旧文件 l 为 null，不动当前布局（向后兼容）。
+  if (l) {
+    // 兜底：代码区与日志区不能同时隐藏（否则右栏只剩空白）。
+    layout.showCode = l.showCode || (!l.showCode && !l.showLog);
+    layout.showLog = l.showLog;
+    layout.showFiles = l.showFiles;
+    layout.showTerminal = l.showTerminal;
+    layout.showArtifacts = l.showArtifacts;
+    layout.setTerminalHeight(l.terminalHeight);
+    layout.setBrainPanelHeight(l.brainPanelHeight);
+  }
   toast.push("✅ 配置已导入并生效", 3200);
 }
 
@@ -614,8 +636,8 @@ function toggleIdleEnabled() {
       <div class="panel-body font-panel">
         <div class="font-row theme-color-row">
           <div class="font-label">
-            备份或迁移外观配置
-            <small>包含主题模式 / 主题色 / 界面字号 / 编辑器字号与换行</small>
+            备份或迁移外观与布局
+            <small>包含主题模式 / 主题色 / 界面字号 / 编辑器字号与换行 / 面板显隐与高度</small>
           </div>
           <div class="font-btns" role="group" aria-label="配置导入导出">
             <button class="font-btn" title="导出为 JSON 文件" @click="exportConfig">
@@ -634,7 +656,7 @@ function toggleIdleEnabled() {
           @change="onImportFile"
         />
         <p class="font-tip">
-          导入会覆盖当前外观与编辑器设置，不会触碰 API Key、项目文件或系统环境变量；格式不符会在应用前拦下。
+          导入会覆盖当前外观、编辑器与面板布局设置，不会触碰 API Key、项目文件、系统环境变量或挂机授权等安全开关；格式不符会在应用前拦下。
         </p>
       </div>
     </details>
