@@ -334,6 +334,35 @@ describe("runModelToolLoop · 工具闭环", () => {
     expect(r.steps.length).toBeLessThan(12);
   });
 
+  it("只读分析通道：模型每轮输出正文但从不给结论、不 finish（话痨打转）→ 无收敛熔断，而非 max_turns 空转", async () => {
+    // 复现「有正文版的循环致死」：readOnlyLane 下 readOnlyTurns 被有意跳过（分析本就只读），
+    // noProgressStreak 因「签名每轮都变」不触发，SILENT 因「每轮都有正文（>60 字）」清零。
+    // 唯一能收口的必须是「连续 N 轮无产物级推进」的无收敛熔断。
+    const blather = (i: number) =>
+      `继续核查模块 ${i} 的导入导出、类型引用与依赖闭环。这部分和前面几个模块结构相似，` +
+      `我需要再完整核对一遍所有调用点与实现，确认没有遗漏或悬空引用，再决定下一步，请稍等。`;
+    const chat = scripted(
+      Array.from({ length: 14 }, (_, i) => ({
+        content: blather(i),
+        calls: [{ name: "list_dir", args: { prefix: `src/mod_${i}` } }],
+      })),
+    );
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "分析这个项目",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+      maxTurns: 14,
+      allowedTools: new Set(["list_dir", "read_file", "grep"]),
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("no_progress");
+    // 阈值 8 → 第 8 轮收口、执行了 7 轮工具；绝不能跑到 max_turns=14
+    expect(r.steps.length).toBeGreaterThanOrEqual(6);
+    expect(r.steps.length).toBeLessThan(14);
+  });
+
   it("模型通道抛错 → chat_failed（不向上抛异常）", async () => {
     const r = await runModelToolLoop({
       system: "sys",

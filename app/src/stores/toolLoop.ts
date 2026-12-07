@@ -160,6 +160,15 @@ const READ_ONLY_IDLE_LIMIT = 5;
  */
 const SILENT_TOOL_TURNS_LIMIT = 8;
 const SILENT_TEXT_CHARS = 60;
+/**
+ * 无收敛熔断（P0 补丁 2）：模型连续 N 轮「没有任何产物级推进」——既没真实写盘、又没编译成功、
+ * 又没步骤标 done、又没 finish/final 收口——无论是否输出正文、无论调什么工具，一律判「原地打转」。
+ * 这是对「只读分析通道（readOnlyLane）」的硬收口：那里 readOnlyTurns 被有意跳过（分析本就只读），
+ * noProgressStreak 又会被「签名每轮都变」绕过、SILENT 熔断只抓「无正文」版；而模型若每轮都输出
+ * 一句「我再看看」（话痨打转）、从不给结论不 finish，此前唯一兜底只剩 max_turns。本闸让「最迟
+ * 第 8 轮必须给出结论」真正落到代码上，且不区分是否分析通道（分析也必须收敛）。
+ */
+const NO_CONVERGE_TURNS_LIMIT = 8;
 /** 控制类工具不参与「无进展」计数：finish / ask_user / load_tool 的重复是流程推进，不是打转 */
 const CONTROL_TOOLS = new Set(["finish", "ask_user", "load_tool"]);
 /** 只读工具：不写盘、不编译、不改变工程状态 */
@@ -986,6 +995,12 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let readOnlyTurns = 0;
   /** P0 静默马拉松：连续 N 轮「调工具但无结论文本」计数（见 SILENT_TOOL_TURNS_LIMIT） */
   let silentToolTurns = 0;
+  /** P0 无收敛：连续 N 轮「无产物级推进」（无写盘/无编译成功/无步骤done/无收口）计数（见 NO_CONVERGE_TURNS_LIMIT） */
+  let noConvergeTurns = 0;
+  /** 本轮是否真实写盘成功（wroteSource 是跨轮累计，不能当「本轮推进」判据） */
+  let turnWroteSource = false;
+  /** 本轮是否推进了计划步骤（markStepDone 成功） */
+  let turnStepAdvanced = false;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -1013,6 +1028,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     turnToolOk = false; // 每轮开头重置，避免 reflection 的 continue 跳过轮末重置
     turnOkTools = [];
     turnBuildOk = false;
+    turnWroteSource = false; // 本轮写盘标志（每轮重置，供「无收敛」判据）
+    turnStepAdvanced = false; // 本轮是否推进计划步骤（每轮重置）
     // 协作式取消 + 物理令牌：轮次边界检查，避免把进行中的落盘 / 编译切成半截
     if (stopRequested(opts)) {
       return done({
@@ -1522,7 +1539,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建。
       // compiled 只认「真正触发成功的构建」——被门禁拦下或失败的 compile 不置位，
       // 这样 expectBuild 的自动推进仍能在「写完源码但没编译成」时把任务推回模型。
-      if ((c.name === "write_file" || c.name === "apply_patch") && result.ok) wroteSource = true;
+      if ((c.name === "write_file" || c.name === "apply_patch") && result.ok) {
+        wroteSource = true;
+        turnWroteSource = true;
+      }
       if (c.name === "compile" || c.name === "build") {
         const data = result.data as { ok?: boolean; durationMs?: number } | undefined;
         // startBuild 的 { buildId } 只代表受理；只有 BuildDone(ok:true) 才算构建成功。
@@ -2164,6 +2184,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           stepStallStreak = 0;
           const advanced = tracker.mutate((p) => markStepDone(p, doing.id), "step_done_advance");
           if (advanced) {
+            turnStepAdvanced = true;
             traceEvent("plan", true, "step_done_advance", { turn, stepId: doing.id });
             const nxt = currentStep(tracker.current);
             if (nxt) {
@@ -2222,6 +2243,38 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           });
         }
         const allReadOnly = business.every((c) => READ_ONLY_TOOLS.has(c.name));
+        // P0 无收敛熔断（补丁 2）：本轮无任何「产物级推进」（无真实写盘、无编译成功、无步骤标
+        // done）→ 连续 NO_CONVERGE_TURNS_LIMIT 轮即判原地打转。本判据**不区分 readOnlyLane**：
+        // 分析通道虽跳过 readOnlyTurns（分析本就只读），但同样必须收敛给出结论，否则模型可以
+        // 每轮输出一句「我再看看」、调不同工具、从不 finish——noProgressStreak（签名每轮变）
+        // 与 SILENT（有正文）都拦不住，此前唯一兜底只剩 max_turns。落到「第 8 轮必须给出结论」。
+        const turnProductive = turnWroteSource || turnBuildOk || turnStepAdvanced;
+        if (turnProductive) {
+          noConvergeTurns = 0;
+        } else {
+          noConvergeTurns++;
+          if (noConvergeTurns >= NO_CONVERGE_TURNS_LIMIT) {
+            try {
+              useLogStore().push(
+                "ORCHESTRATOR",
+                `🧯 连续 ${noConvergeTurns} 轮既未写盘、未编译成功、也未推进步骤，已判定原地打转并熔断`,
+                "warn",
+              );
+            } catch {
+              /* 单测 / 非 Pinia 环境忽略 */
+            }
+            return done({
+              ok: false,
+              stopReason: "no_progress",
+              content:
+                `模型连续 ${noConvergeTurns} 轮调用工具，但始终没有真实写盘、编译成功或推进步骤（仅在读取/探查），` +
+                "判定为无界探索，已自动熔断。请直接给出结论，或先落盘源码再继续。",
+              model,
+              steps,
+              messages,
+            });
+          }
+        }
         if (!readOnlyLane && allReadOnly && !wroteSource && !compiled) {
           readOnlyTurns++;
           if (readOnlyTurns >= READ_ONLY_IDLE_LIMIT) {

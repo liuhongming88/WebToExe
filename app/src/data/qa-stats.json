@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-07 17:29",
+  "generatedAt": "2026-12-07 17:50",
   "rustTests": 1298,
   "rustIgnored": 34,
-  "frontendTests": 2926,
+  "frontendTests": 2927,
   "specFiles": 267,
   "ipcCommands": 404,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233544,
-  "frontendLines": 115867,
+  "codeLines": 233597,
+  "frontendLines": 115920,
   "rustLines": 117677,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1051,
-  "commitsLast7d": 132,
-  "commitsToday": 22,
+  "gitCommits": 1052,
+  "commitsLast7d": 133,
+  "commitsToday": 23,
   "recentCommits": [
+    {
+      "hash": "fafe616",
+      "date": "2026-12-07",
+      "subject": "fix(agent): 补「静默工具马拉松」熔断——分析项目不再循环致死"
+    },
     {
       "hash": "18afbb5",
       "date": "2026-12-07",
@@ -66,11 +71,6 @@
       "hash": "ff8da5d",
       "date": "2026-12-07",
       "subject": "feat(preview): 新增网页实时预览——项目 HTML 改完即看，不必先编译 exe"
-    },
-    {
-      "hash": "782dbf4",
-      "date": "2026-12-07",
-      "subject": "docs(stats): 同步质量台账 / dashboard / FEATURE_SUMMARY 到本轮口径"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 22
+      "n": 23
     }
   ],
   "tags": [
