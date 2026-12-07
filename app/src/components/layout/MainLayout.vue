@@ -2794,7 +2794,10 @@ onBeforeUnmount(() => {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 2700;
+  /* 必须高于 .composer-wrap 的 z-index:3001（它为了浮在开机视频 3000 之上）：
+     右栏折叠后中栏延伸到窗口右缘，composer-wrap 通栏不透明底座会盖住悬浮球上半截
+     （真机「助手被黑块截断、不在顶层」根因）。3002 = 悬浮球压在输入框底座之上。 */
+  z-index: 3002;
   width: 56px;
   height: 56px;
   border-radius: 50%;
