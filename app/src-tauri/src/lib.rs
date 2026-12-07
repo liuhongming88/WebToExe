@@ -47,6 +47,7 @@ pub mod quota_core;
 mod toolchain;
 mod updater_manifest;
 mod web_sites;
+mod window_state;
 mod workspace;
 /// 测试专用：真实工具链用例的全局互斥锁（默认并行 cargo test 也能全绿）
 #[cfg(test)]
@@ -856,6 +857,9 @@ pub fn run() {
             // 曾因此踩坑：GLOBAL_HANDLE / 主脑桥 / 剪贴板兜底启动全在失效的 setup 里，release 下从未执行。
             // 注册全局 AppHandle（供 bridge impl / 剪贴板线程 / 内核报警在 run() 外发事件）
             let _ = GLOBAL_HANDLE.set(app.handle().clone());
+            // 窗口几何记忆 + 小屏自动最大化：必须在任何 show/reveal 之前应用，
+            // 否则用户会先看到默认尺寸窗口闪一下再跳变。
+            crate::window_state::restore_main_window(app);
             // L7 防线二 · 任务级 Budget Cap：注入 AppHandle 供挂起弹窗事件发射
             security::budget_cap::install_handle(app.handle().clone());
             // 系统通知的「是 / 否」只注册动作；是否读取剪贴板仍由隐私开关决定。
@@ -1182,6 +1186,12 @@ pub fn run() {
                     | tauri::WindowEvent::Focused(_)
             ) {
                 crate::commands::app::sync_child_webview_visibility(app);
+                // 几何变化：只缓存在内存（零 I/O），退出时一并落盘
+                crate::window_state::capture(app.app_handle());
+            }
+            // 主窗口销毁（托盘「退出」/ 应用退出）时保存最后一次几何
+            if let tauri::WindowEvent::Destroyed = event {
+                crate::window_state::persist_last();
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = app.state::<AppState>();
