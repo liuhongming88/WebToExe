@@ -523,6 +523,7 @@ pub fn run() {
             commands::computer_use_probe::verify_desktop_action,
             commands::gui_probe::capture_window_pixels,
             commands::app::get_app_info,
+            commands::diagnostics::write_diagnostics,
             commands::app::set_app_runtime_icon,
             commands::app::clear_cache,
             commands::app::get_storage_usage,

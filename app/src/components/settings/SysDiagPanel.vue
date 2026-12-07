@@ -8,8 +8,18 @@
 import { ref } from "vue";
 import { api, errMsg } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
+import { useLogStore } from "../../stores/log";
+import { useProjectStore } from "../../stores/project";
+import { useBuildStore } from "../../stores/build";
+import { useDevmodeStore } from "../../stores/devmode";
+import { exportTraceJson, traceSummary } from "../../stores/trace";
+import { buildDiagnosticsText } from "../../utils/diagnostics";
 
 const toast = useToastStore();
+const logStore = useLogStore();
+const project = useProjectStore();
+const build = useBuildStore();
+const devmode = useDevmodeStore();
 
 interface Proc {
   pid: number;
@@ -107,6 +117,60 @@ async function readReg() {
     regLoading.value = false;
   }
 }
+
+// ---------- 一键诊断包：日志 + trace + 环境 + 最近项目 + Provider ----------
+const diagBusy = ref(false);
+const diagMsg = ref("");
+
+function traceSummaryText(): string {
+  const s = traceSummary();
+  if (s.total === 0) return "（无 Trace 会话）";
+  const fail = s.failed ? `失败 ${s.failed}` : "全链通过";
+  return [
+    `Trace 会话 ${s.id} · 时长 ${s.durationMs}ms · ${s.total} 步 · ${fail}`,
+    `置信均分 ${s.avgConfidence} · 低置信 ${s.lowConfidence} 步`,
+    s.firstFailure ? `首个失败: [${s.firstFailure.phase}] ${s.firstFailure.label}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function exportDiag() {
+  if (diagBusy.value) return;
+  diagBusy.value = true;
+  diagMsg.value = "";
+  try {
+    const [appInfo, env] = await Promise.all([
+      api.getAppInfo(),
+      api.envScan().catch(() => []),
+    ]);
+    const recentProjects = await api.getRecentProjects().catch(() => []);
+    const text = buildDiagnosticsText({
+      app: appInfo,
+      env,
+      logs: logStore.entries,
+      traceJson: exportTraceJson(),
+      traceSummaryText: traceSummaryText(),
+      projectRoot: project.root,
+      recentProjects,
+      provider: {
+        id: devmode.gatewayAuto ? "auto" : "custom",
+        model: devmode.gateway.model,
+        baseUrl: devmode.gateway.baseUrl,
+      },
+      buildStage: build.stage,
+      generatedAt: Date.now(),
+    });
+    const { path } = await api.writeDiagnostics(text);
+    diagMsg.value = `已生成：${path}`;
+    await api.revealLocalPath(path);
+    toast.push("诊断包已生成并定位到文件");
+  } catch (e) {
+    diagMsg.value = `生成失败：${errMsg(e)}`;
+  } finally {
+    diagBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -115,6 +179,21 @@ async function readReg() {
       <b>🛠 系统排查（进程 / 注册表 · 只读为主）</b>
       <small>进程可按名终止（走安全审批）；注册表只读查看，不提供写入</small>
     </summary>
+
+    <!-- 一键诊断包 -->
+    <div class="sysdiag-sec">
+      <div class="sysdiag-head">
+        <b>一键诊断包（日志 + Trace + 环境 + 最近项目）</b>
+        <button class="sysdiag-btn" :disabled="diagBusy" @click="exportDiag">
+          {{ diagBusy ? "生成中…" : "生成诊断包" }}
+        </button>
+        <span class="sysdiag-msg">{{ diagMsg }}</span>
+      </div>
+      <p class="sysdiag-note">
+        把当前系统状态打包成一个文本文件（版本 / 环境探测 / 最近系统日志 / Trace 时间线 / 最近项目 / Provider 配置），
+        并自动在资源管理器中定位——发给开发者即可复现定位，不用来回截屏。
+      </p>
+    </div>
 
     <!-- 进程列表 -->
     <div class="sysdiag-sec">

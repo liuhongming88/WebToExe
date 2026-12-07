@@ -20,6 +20,7 @@ pub mod cruise;
 pub mod debate;
 pub mod desktop_look;
 pub mod dsh_market;
+pub mod diagnostics;
 pub mod env;
 pub mod external_tools;
 pub mod fetch_url;

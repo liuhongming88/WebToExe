@@ -136,6 +136,9 @@ export const miscApi = {
   openLocalPath: (path: string) => invoke<void>("open_local_path", { path }),
 /** 在系统文件管理器中定位本地文件 / 打开所在目录 */
   revealLocalPath: (path: string) => invoke<void>("reveal_local_path", { path }),
+/** 一键诊断包：把前端拼好的诊断文本落盘到应用数据目录，返回文件绝对路径 */
+  writeDiagnostics: (content: string) =>
+    invoke<{ path: string }>("write_diagnostics", { content }),
 /** 检测 ADB 与已连接手机（available=false 时 note 为环境引导话术） */
   adbCheck: () => invoke<{ available: boolean; devices: string[]; note: string }>("adb_check"),
 /** 把 dist/ 下的 APK 一键安装到已连接手机 */
