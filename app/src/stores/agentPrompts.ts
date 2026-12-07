@@ -223,6 +223,10 @@ export const SQUASH_MIN_LINES = 15;
 export const PRE_REVIEW_MAX = 1;
 /** 辩论模式 UI 开关的 localStorage 键（中栏 ⚔️ 按钮，跨会话记忆） */
 export const DEBATE_UI_KEY = "webtoexe.debate.ui";
+/** 编译+探针通过后语义级源码审核开关（localStorage 持久化） */
+export const SOURCE_REVIEW_UI_KEY = "webtoexe.sourceReview.ui";
+/** 交付前源码审核最多消耗的打回轮次（严重缺陷才打回，且最多 1 轮，避免过度工程拖慢交付） */
+export const SOURCE_REVIEW_MAX = 1;
 /** 手动指定网页模型的 localStorage 键（空 = 自动路由） */
 export const PIN_SITE_KEY = "webtoexe.sites.pinned";
 
@@ -629,6 +633,24 @@ export const STATIC_REVIEW_NOTE = [
   "如果没有明显问题，请只回复两个字：通过。有问题则按【根因】【修改点】格式输出，不超过 300 字。",
 ].join("\n");
 
+/**
+ * 交付前语义级源码审核提示词（区别于 STATIC_REVIEW_NOTE 的「编译前语法审查」）。
+ * 场景：编译 + 探针 + 逻辑测试 + UI 验收已全过，代码确定能跑、能算对、界面能点。
+ * 此时唯一测不出的是「语义正确性」——算法逻辑对不对、有没有越界/泄漏/边界 bug、
+ * 需求要素是否真做到（动态测试只覆盖用例路径、G21 验收清单只做关键词浅匹配）。
+ * 严格非阻断：轻微问题只记录，仅「严重缺陷」才打回，避免过度工程拖慢交付。
+ */
+export const SEMANTIC_REVIEW_NOTE = [
+  "（交付前源码审核：这份代码已通过编译、运行探针、逻辑测试和界面验收，确定能跑、能算对、界面能点。）",
+  "请只做语义级审查，重点检查动态测试测不出的问题：",
+  "1. 需求符合性：用户的核心需求要素是否都真正实现了（不只是界面有个壳，而是功能真的能用）；",
+  "2. 算法正确性：核心计算/处理逻辑是否正确，边界条件（空输入、0、极大值、重复值）会不会出错；",
+  "3. 明显隐患：数组越界、内存/资源泄漏、未初始化、悬空指针、明显的崩溃路径。",
+  "判定标准（严格）：只有「核心功能缺失 / 会崩溃 / 明显算错」才算严重缺陷；",
+  "代码风格、可读性、性能优化、轻微不优雅一律不算问题。",
+  "如果没有严重缺陷，请只回复两个字：通过。有严重缺陷则按【严重度】【根因】【修改点】输出，不超过 250 字。",
+].join("\n");
+
 /** 审查员放行判定：全文去标点空白后等价于「通过/审查通过/审核通过」 */
 export function isApproval(advice: string): boolean {
   const t = advice.replace(/[\s。.!！,，;；:："""'']/g, "");
@@ -665,6 +687,19 @@ export function preReviewPrompt(advice: string): string {
     advice,
     "",
     "请逐条对照修改（不要推倒重来、不要忽略审查意见），修改后重新输出完整的代码块。",
+  ].join("\n");
+}
+
+/**
+ * 交付前源码审核打回模板：编译+探针+验收全过后，审查员仍发现「严重语义缺陷」
+ * （核心功能缺失/会崩溃/明显算错）。只对这类硬伤打回，风格/性能类不上此模板。
+ */
+export function semanticReviewRejectPrompt(advice: string): string {
+  return [
+    "【交付前源码审核 · 严重缺陷】你的代码已能编译运行，但审查员发现以下严重语义缺陷（会导致功能不对或崩溃）：",
+    advice,
+    "",
+    "请精准修复这些缺陷（不要推倒重来、不要改动无关部分），修改后重新输出完整的代码块。",
   ].join("\n");
 }
 

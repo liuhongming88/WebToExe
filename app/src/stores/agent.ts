@@ -150,7 +150,7 @@ import { useProblemsStore } from "./problems";
 import { creedBlock } from "../utils/architectCreed";
 
 export * from "./agentPrompts";
-import { AgentMode, AgentPhase, MAX_ROUNDS, logDebate, summarizeToolSteps, intentContractBlock, WEB_REQUEST_LIMIT, COOLDOWN_MIN, COOLDOWN_MAX, PROBE_MS, SQUASH_MIN_CHARS, SQUASH_MIN_LINES, PRE_REVIEW_MAX, DEBATE_UI_KEY, PIN_SITE_KEY, ENV_RULES, isPlainWebMode, kidStyleRule, envRules, HEAVY_DEP_PATTERN, requirementContractBlock, REFINE_TIMEOUT_MS, looksStructurallyClosed, withTimeout, FLATTEN_PROMPT, FLATTEN_PROMPT_SUFFIX, detectForbiddenGraphics, isRewriteWorthyWriteError, detectHyperComplexCode, extractHtmlBlock, TOOL_REPAIR_SYSTEM, STATIC_REVIEW_NOTE, isApproval, notifyBuildResult, preReviewPrompt, useBrainConfig, rpaAsk, skillDisplay, liteProtocol, systemProtocol } from "./agentPrompts";
+import { AgentMode, AgentPhase, MAX_ROUNDS, logDebate, summarizeToolSteps, intentContractBlock, WEB_REQUEST_LIMIT, COOLDOWN_MIN, COOLDOWN_MAX, PROBE_MS, SQUASH_MIN_CHARS, SQUASH_MIN_LINES, PRE_REVIEW_MAX, DEBATE_UI_KEY, PIN_SITE_KEY, ENV_RULES, isPlainWebMode, kidStyleRule, envRules, HEAVY_DEP_PATTERN, requirementContractBlock, REFINE_TIMEOUT_MS, looksStructurallyClosed, withTimeout, FLATTEN_PROMPT, FLATTEN_PROMPT_SUFFIX, detectForbiddenGraphics, isRewriteWorthyWriteError, detectHyperComplexCode, extractHtmlBlock, TOOL_REPAIR_SYSTEM, STATIC_REVIEW_NOTE, isApproval, notifyBuildResult, preReviewPrompt, SEMANTIC_REVIEW_NOTE, semanticReviewRejectPrompt, SOURCE_REVIEW_UI_KEY, SOURCE_REVIEW_MAX, useBrainConfig, rpaAsk, skillDisplay, liteProtocol, systemProtocol } from "./agentPrompts";
 
 /** 全页暴力抓取的等待器：forceExtract 只能异步回传代码，必须等 web-ai-code 事件确认才算真的抓到 */
 let forceCaptureResolver: ((ok: boolean) => void) | null = null;
@@ -909,6 +909,13 @@ export const useAgentStore = defineStore("agent", {
     debateMaxRounds: 2,
     /** 「先审后编」预评审已消耗的打回轮次（上限 PRE_REVIEW_MAX） */
     preReviewRounds: 0,
+    /** 编译+探针通过后的语义级源码审核开关（localStorage 持久化，默认开）。
+     *  与「先审后编」(preReview) 互补：preReview 在编译前查语法硬伤，
+     *  本审核在编译+探针+验收全过后查「算法对不对/越界/泄漏/需求要素真做到没」——
+     *  这些是动态测试（只覆盖用例路径）和关键词验收（浅匹配）都测不出的语义缺陷。 */
+    sourceReviewUiOn: localStorage.getItem(SOURCE_REVIEW_UI_KEY) === "1",
+    /** 本任务源码审核已消耗的打回轮次（上限 SOURCE_REVIEW_MAX） */
+    sourceReviewRounds: 0,
     /** L7 支付页首代圆桌是否已开过（每个任务只开一次） */
     firstGenRoundtableDone: false,
     /** L7 支付页首代圆桌进行中（防并发重复开会） */
@@ -2026,6 +2033,7 @@ export const useAgentStore = defineStore("agent", {
       this.apiFallbackBusy = false;
       this.debateRounds = 0;
       this.preReviewRounds = 0;
+      this.sourceReviewRounds = 0; // 交付前源码审核打回轮次：新任务重新计数
       this.firstGenRoundtableDone = false;
       this.firstGenRoundtableBusy = false;
       this.lastErrorSignature = "";
@@ -5356,6 +5364,9 @@ export const useAgentStore = defineStore("agent", {
           );
         }
         void this.recordStat(this.taskHadFail ? "fixed" : "success");
+        // 交付前语义级源码审核（最后一环）：探针/逻辑测试/UI验收只证明「能跑、能算、能点」，
+        // 没让 AI 读懂代码判断算法对不对、需求要素真做到没。审核返回 false = 已因严重缺陷打回。
+        if (!(await this.reviewSourceAfterPass(out))) return;
         this.finishSuccess(out, logic === "pass" ? "运行正常，测试用例全部通过" : report.reason);
         return;
       }
@@ -6177,6 +6188,19 @@ export const useAgentStore = defineStore("agent", {
       );
     },
 
+    /** 交付前源码审核开关：编译+探针+验收全过后，让审查员再读一遍代码查语义缺陷 */
+    toggleSourceReview() {
+      this.sourceReviewUiOn = !this.sourceReviewUiOn;
+      localStorage.setItem(SOURCE_REVIEW_UI_KEY, this.sourceReviewUiOn ? "1" : "0");
+      useLogStore().push(
+        "DEBATE",
+        this.sourceReviewUiOn
+          ? "🔍 交付前源码审核已开启：产物交付前审查员复核语义正确性（严重缺陷才打回，不阻断交付）"
+          : "交付前源码审核已关闭：验证通过后直接交付",
+        this.sourceReviewUiOn ? "ok" : "info",
+      );
+    },
+
     /**
      * 辩论模式「先审后编」：主脑代码先送审查员静态检阅，
      * 通过（或审查员不可用）才进入编译；被打回则把意见回传主脑重写。
@@ -6236,6 +6260,72 @@ export const useAgentStore = defineStore("agent", {
       } catch (e) {
         log.push("DEBATE", `审查员调用异常：${errMsg(e)}，跳过预评审直接编译`, "warn");
         if (this.mode === "auto") await this.compileNow(code, bytes);
+      } finally {
+        this.reviewing = false;
+      }
+    },
+
+    /**
+     * 交付前语义级源码审核（编译+探针+逻辑测试+UI验收全过后触发）。
+     * 这是平台验证链的最后一环：探针只证明「进程活」、逻辑测试只覆盖用例路径、
+     * G21 验收清单只做关键词浅匹配——都没让 AI「读懂代码」判断算法对不对、
+     * 有没有越界/泄漏、需求要素是否真做到。本审核补这道语义盲区。
+     *
+     * 严格非阻断：轻微问题只记录进日志（不阻断交付）；仅「严重缺陷」（核心功能
+     * 缺失/会崩溃/明显算错）才打回重写，且最多 SOURCE_REVIEW_MAX 轮，避免过度
+     * 工程拖慢交付。复用 preReview 的审查员通道（RPA→API 降级 + isApproval）。
+     *
+     * @returns true = 放行交付；false = 已因严重缺陷打回重写（调用方停止交付）
+     */
+    async reviewSourceAfterPass(out: string): Promise<boolean> {
+      if (!this.sourceReviewUiOn) return true; // 开关关闭：直接放行
+      if (this.sourceReviewRounds >= SOURCE_REVIEW_MAX) return true; // 已用尽打回轮次：放行
+      const code = usePreviewStore().code || "";
+      // 无源码可审（理论上不会到这，探针已跑过）或纯网页产物：放行
+      if (!code.trim()) return true;
+      const log = useLogStore();
+      this.reviewing = true;
+      this.status = "🔍 审查员正在做交付前源码审核…";
+      log.push("DEBATE", `▼ 交付前源码审核：编译/探针/验收已全过，审查员复核语义正确性（${(code.length / 1024).toFixed(1)} KB）`);
+      try {
+        let advice = "";
+        let reviewer = "审查员";
+        // 三级降级：RPA 网页副脑 → API 网关（与 preReview 同范式，30s 超时自动降级）
+        const rpa = await rpaAsk(`${SEMANTIC_REVIEW_NOTE}\n\n【代码】\n${code.slice(0, 10000)}`);
+        if (rpa) {
+          advice = rpa.trim();
+          reviewer = "网页 RPA 副脑";
+        } else {
+          const r = await api.reviewCode(code, SEMANTIC_REVIEW_NOTE);
+          advice = (r.advice ?? "").trim();
+          reviewer = r.reviewer || "API 审查员";
+          if (!r.usedBrain || !advice) {
+            log.push("DEBATE", `审查员不可用（${r.note ?? "未知原因"}），跳过交付前审核，直接交付`, "warn");
+            return true;
+          }
+        }
+        if (isApproval(advice)) {
+          log.push("DEBATE", `✅ 审查员（${reviewer}）交付前审核通过：无严重语义缺陷，交付产物`, "ok");
+          return true;
+        }
+        // 有意见：记录全文（无论是否打回，都让用户看到审查结论）
+        log.push("DEBATE", `▼ 审查员（${reviewer}）的交付前审核意见`, "warn", advice);
+        // 严重缺陷才打回（提示词已约束审查员只报硬伤，这里再按轮次兜底）
+        this.sourceReviewRounds += 1;
+        if (this.sourceReviewRounds >= SOURCE_REVIEW_MAX) {
+          // 已到打回上限：不再阻断，记录缺陷后交付（避免无限循环拖死交付）
+          log.push("DEBATE", `⚠ 已达交付前审核打回上限（${SOURCE_REVIEW_MAX} 轮），记录缺陷后仍交付，请查看上方审核意见`, "warn");
+          return true;
+        }
+        // 打回重写：把审核意见喂回网页 AI，要求精准修复（不推倒重来）
+        this.round += 1;
+        this.taskHadFail = true;
+        this.phase = "cooldown";
+        this.beginCooldown(semanticReviewRejectPrompt(advice));
+        return false;
+      } catch (e) {
+        log.push("DEBATE", `交付前审核异常：${errMsg(e)}，跳过审核直接交付`, "warn");
+        return true;
       } finally {
         this.reviewing = false;
       }

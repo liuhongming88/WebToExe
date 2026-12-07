@@ -548,6 +548,35 @@ function toggleIdleEnabled() {
       </div>
     </details>
 
+    <!-- V9.2 交付前源码审核开关：编译+探针+验收全过后，审查员再读一遍代码查语义缺陷 -->
+    <details id="set-source-review" open class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        交付前源码审核（语义正确性复核）
+      </summary>
+      <div class="panel-body font-panel">
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            交付前源码审核
+            <small>编译、运行探针、逻辑测试、界面验收全过后，审查员再读一遍源码，检查算法对不对、有没有越界/泄漏、需求要素是否真做到；仅严重缺陷才打回（最多 1 轮），轻微问题只记录、不阻断交付</small>
+          </div>
+          <button
+            class="clip-watch-btn"
+            :class="{ on: agent.sourceReviewUiOn }"
+            role="switch"
+            :aria-checked="agent.sourceReviewUiOn ? 'true' : 'false'"
+            :title="agent.sourceReviewUiOn ? '当前：开启（点一下关闭）' : '当前：关闭（点一下开启）'"
+            @click="agent.toggleSourceReview()"
+          >
+            {{ agent.sourceReviewUiOn ? "已开启" : "已关闭" }}
+          </button>
+        </div>
+        <p class="font-tip">
+          与「圆桌辩论」互补：辩论在编译前查语法硬伤，本审核在验证通过后查动态测试测不出的语义缺陷。
+        </p>
+      </div>
+    </details>
+
     <details id="set-voice" open class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
