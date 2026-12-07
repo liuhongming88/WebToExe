@@ -2165,6 +2165,11 @@ async fn chat_once(
 // 15s（首字）/ 30s（卡顿）内终止，错误经 BRAIN_STREAM_INTERRUPTED 回传触发重试/熔断。
 const FIRST_TOKEN_TIMEOUT_MS: u64 = 20_000; // 发出请求后 20s 内收不到首字 → 判定超时（上游慢热给足余量）
 const STALL_TIMEOUT_MS: u64 = 45_000; // 已收到首字后，任意 45s 内无新 chunk → 判定卡顿
+/// 推理模型（商汤 sensenova-6.8 等）只回 reasoning 不回 content 的硬上限：reasoning 增量
+/// 会刷新 got_first 让 STALL 看门狗持续续命，正文却一直不来 → 可能无限等待正文（真机 540s）。
+/// 这里按「请求开始至今仍无任何正文」设硬上限（reasoning 阶段本身可能较长，阈值给推理
+/// 模型足量余量），超时即报 BRAIN_BAD_RESPONSE 中断（不重试——重试也只是再等一轮思考）。
+const CONTENT_STALL_MS: u64 = 240_000; // 240s：纯思考无正文 → 判模型异常，中断
 /// 本机直连模型服务（Ollama / LM Studio 等）会因加载权重、长思考而长时间无新 chunk，
 /// 10s 判死会把正常推理直接掐断，放宽到 30s。
 const LOCAL_STALL_TIMEOUT_MS: u64 = 30_000;
@@ -2609,6 +2614,20 @@ async fn chat_stream_once(
                     break;
                 }
             }
+        }
+        // 推理模型只回 reasoning 不回 content（商汤 sensenova-6.8、部分中转网关）：
+        // reasoning 增量刷新 got_first 让 STALL 看门狗持续续命，正文却一直不来，
+        // 此前可无限等待正文（真机 540s「模型正在思考」）。这里按「请求开始至今仍无
+        // 任何正文」设硬上限，超时即报错中断。走 BRAIN_BAD_RESPONSE（不触发
+        // BRAIN_STREAM_INTERRUPTED 的重试——重试也只是再等一轮思考，无意义）。
+        if out.is_empty() && started.elapsed().as_millis() as u64 > CONTENT_STALL_MS {
+            return Err(AppError::new(
+                "BRAIN_BAD_RESPONSE",
+                format!(
+                    "模型持续输出思考但 {CONTENT_STALL_MS}ms 内始终未给出正文（仅 reasoning、无 content），已中断，请换一个非纯推理模型或稍后重试"
+                ),
+            )
+            .with_detail(format!("已等待正文 {CONTENT_STALL_MS}ms，仅收到思考增量")));
         }
         if !buf.trim().is_empty() {
             let tail = buf.trim().to_string();
@@ -8603,6 +8622,22 @@ where
                 };
                 return Err(AppError::new("BRAIN_STREAM_INTERRUPTED", reason));
             }
+        }
+        // 工具循环同样存在「只回 reasoning、不回 content/tool_calls」的推理模型挂起
+        // （商汤 sensenova-6.8 等）：last_byte 被 reasoning 刷新 → 卡顿看门狗续命，
+        // 单轮 chat() 可拖到前端 guardChatTurn 的 15 分钟硬顶。这里按「请求开始至今
+        // 既无正文也无工具调用」设硬上限，超时即中断（走 BRAIN_STREAM_INTERRUPTED，
+        // 由 toolLoop 的 chat_failed 收口，不再拖满 15 分钟）。
+        if content.is_empty()
+            && calls.is_empty()
+            && started.elapsed().as_millis() as u64 > CONTENT_STALL_MS
+        {
+            return Err(AppError::new(
+                "BRAIN_STREAM_INTERRUPTED",
+                format!(
+                    "工具循环模型持续输出思考但 {CONTENT_STALL_MS}ms 内未给出正文或工具调用，已中断"
+                ),
+            ));
         }
     }
     if !buf.trim().is_empty() && buf.trim().starts_with("data:") {
