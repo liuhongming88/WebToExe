@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 13:50",
+  "generatedAt": "2026-12-07 14:02",
   "rustTests": 1298,
   "rustIgnored": 34,
   "frontendTests": 2933,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1046,
-  "commitsLast7d": 127,
-  "commitsToday": 17,
+  "gitCommits": 1047,
+  "commitsLast7d": 128,
+  "commitsToday": 18,
   "recentCommits": [
+    {
+      "hash": "57be2b0",
+      "date": "2026-12-07",
+      "subject": "docs(stats): 同步质量台账到「网页实时预览 / 窗口记忆 / 诊断包 / 路由回归」后口径"
+    },
     {
       "hash": "7e39a95",
       "date": "2026-12-07",
@@ -66,11 +71,6 @@
       "hash": "8806914",
       "date": "2026-12-07",
       "subject": "feat(agent): 交付前语义审核补「证据先于结论」纪律（verification-before-completion）"
-    },
-    {
-      "hash": "2129540",
-      "date": "2026-12-07",
-      "subject": "feat(agent): 编译失败回传升级为系统化根因调试（借鉴 systematic-debugging）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 17
+      "n": 18
     }
   ],
   "tags": [

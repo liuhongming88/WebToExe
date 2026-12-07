@@ -1628,7 +1628,7 @@ onBeforeUnmount(() => {
           <span class="rail-build" title="构建引擎"><i></i>BUILD</span>
         </div>
         <!-- 构建产物列表（原中栏板块下沉到左栏） -->
-        <div class="rail-list">
+        <div class="rail-list" :class="{ 'has-files': layout.showFiles }">
           <ArtifactsPanel />
           <ProjectFilesPanel v-if="layout.showFiles" />
         </div>
@@ -1636,6 +1636,27 @@ onBeforeUnmount(() => {
         <!-- 贴底工具组（margin-top: auto 自动推到底部）：
              项目列表（当前 + 已编译项目，点开可切换/新建）放在最上面一个 -->
         <div class="rail-bottom">
+          <!-- P0-1 项目文件：右栏文件树 + 检查点 Diff 审阅侧栏（打开时自动展开代码区）；右键：切换/新建项目 -->
+          <button
+            ref="newProjBtn"
+            class="rail-btn"
+            :class="{ active: layout.showFiles }"
+            :title="layout.showFiles ? '收起项目文件侧栏（右键：切换/新建项目）' : '显示项目文件树 / Diff 审阅（右键：切换/新建项目）'"
+            @click="layout.toggleFiles()"
+            @contextmenu.prevent="showProjectList = !showProjectList; showNewProject = false"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
+              <path d="M3 11h18" />
+            </svg>
+            <span class="txt">项目文件</span>
+            <span
+              v-if="problems.items.length"
+              class="rail-badge"
+              :class="{ err: problems.errorCount > 0 }"
+              :title="`${problems.errorCount} 个错误 · ${problems.warningCount} 个警告`"
+            >{{ problems.items.length }}</span>
+          </button>
           <button
             class="rail-btn"
             :class="{ active: layout.showCode }"
@@ -1661,27 +1682,6 @@ onBeforeUnmount(() => {
               <path d="M3 12h18M12 3a15 15 0 010 18M12 3a15 15 0 000 18" />
             </svg>
             <span class="txt">网页预览</span>
-          </button>
-          <!-- P0-1 项目文件：右栏文件树 + 检查点 Diff 审阅侧栏（打开时自动展开代码区）；右键：切换/新建项目 -->
-          <button
-            ref="newProjBtn"
-            class="rail-btn"
-            :class="{ active: layout.showFiles }"
-            :title="layout.showFiles ? '收起项目文件侧栏（右键：切换/新建项目）' : '显示项目文件树 / Diff 审阅（右键：切换/新建项目）'"
-            @click="layout.toggleFiles()"
-            @contextmenu.prevent="showProjectList = !showProjectList; showNewProject = false"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
-              <path d="M3 11h18" />
-            </svg>
-            <span class="txt">项目文件</span>
-            <span
-              v-if="problems.items.length"
-              class="rail-badge"
-              :class="{ err: problems.errorCount > 0 }"
-              :title="`${problems.errorCount} 个错误 · ${problems.warningCount} 个警告`"
-            >{{ problems.items.length }}</span>
           </button>
           <button
             class="rail-btn"
@@ -2112,6 +2112,10 @@ onBeforeUnmount(() => {
 .rail.collapsed { min-width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
 .rail-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* 项目文件面板展开时：产物面板收缩到内容（至多 45% 高），文件面板顶满剩余，
+   顶部紧贴产物面板下边——避免「各占一半、文件面板只剩半截」的观感 */
+.rail-list.has-files > .panel { flex: 0 1 auto; height: auto; min-height: 0; max-height: 45%; }
+.rail-list.has-files > .files-panel { flex: 1 1 0; min-height: 160px; }
 /* 底部工具组最上面的「项目列表」：与其他开关同一套中性样式，不再常亮蓝色 */
 .rail-btn.new { margin-bottom: 6px; }
 .rail-btn {
