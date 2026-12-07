@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-07 19:50",
+  "generatedAt": "2026-12-07 20:20",
   "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2927,
   "specFiles": 267,
-  "ipcCommands": 404,
+  "ipcCommands": 405,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233744,
-  "frontendLines": 115968,
-  "rustLines": 117776,
+  "codeLines": 233894,
+  "frontendLines": 116083,
+  "rustLines": 117811,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1058,
-  "commitsLast7d": 139,
-  "commitsToday": 29,
+  "gitCommits": 1059,
+  "commitsLast7d": 140,
+  "commitsToday": 30,
   "recentCommits": [
+    {
+      "hash": "26ad94f",
+      "date": "2026-12-07",
+      "subject": "feat(dev): 对话框重构——底部工具栏收进「⋯」+ 支持粘贴图片/截图"
+    },
     {
       "hash": "8843513",
       "date": "2026-12-07",
@@ -66,17 +71,12 @@
       "hash": "afefc8a",
       "date": "2026-12-07",
       "subject": "docs(stats): 同步质量台账（悬浮球回归 + 布局修复后口径，git 1049 / 代码 234573）"
-    },
-    {
-      "hash": "edc2ff3",
-      "date": "2026-12-07",
-      "subject": "feat(assistant): 悬浮球回归右下角常驻 + 去掉儿童模式「点我说话」文字"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 12
+      "n": 11
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 29
+      "n": 30
     }
   ],
   "tags": [
