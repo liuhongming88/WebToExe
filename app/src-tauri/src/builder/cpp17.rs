@@ -953,90 +953,77 @@ impl Cpp17Builder {
                 units.push(p.clone());
             }
 
-            // ---- 阶段 A：逐 TU `g++ -c`（失败不中断，收齐全量 stderr 供 AI 看全貌）----
-            let mut objects: Vec<PathBuf> = Vec::with_capacity(units.len());
+            // ---- 阶段 A：并发逐 TU `g++ -c`（失败不中断，收齐全量 stderr 供 AI 看全貌）----
+            // 为什么并发：旧版 `for src in &units { ...await }` 纯串行，多文件工程越拖越慢；
+            // syntax_check 早已用 8 并发 `-fsyntax-only`，这里复用同一范式跑真正的 `-c`。
+            // 关键不变量：
+            //   ① `objects` 仍按 units 原序构造（g++ 链接顺序确定，fresh TU 也占位）；
+            //   ② 取消语义：任一 TU cancelled → 等在飞任务收尾 → 走 build_canceled；
+            //   ③ dead-spawn 恢复 / first_fail_code / compile_errors 全量收集逐条保留。
+            // 编译是 CPU 密集（cc1plus），并发上限按物理核数、夹在 [2,8]，避免超订拖慢单 TU。
+            let compile_concurrency = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8);
+            // .o 路径按原序先算好（含 fresh），链接顺序与旧版逐字一致
+            let obj_paths: Vec<PathBuf> = units
+                .iter()
+                .map(|src| object_path_for(&obj_dir, src, &sig))
+                .collect();
+            let objects: Vec<PathBuf> = obj_paths.clone();
+            // 只并发编译过期 TU（fresh 的直接跳过，等价于旧版的 `continue`）
+            let stale: Vec<(PathBuf, PathBuf)> = units
+                .iter()
+                .zip(obj_paths.iter())
+                .filter(|(src, obj)| !is_object_fresh(obj, src))
+                .map(|(src, obj)| (src.clone(), obj.clone()))
+                .collect();
             let mut compile_errors: Vec<String> = Vec::new();
             let mut first_fail_code: Option<i32> = None;
-            for src in &units {
-                let obj = object_path_for(&obj_dir, src, &sig);
-                objects.push(obj.clone());
-                // 复用：同签名 + .o 比源文件新 → 跳过编译（自愈轮只重链的关键）
-                if is_object_fresh(&obj, src) {
-                    continue;
-                }
-                // 编译轮：ccache 预留位。阶段 0 wrapper 为 None → 直接调用 g++（行为不变）
-                let compiler_path = ccache_wrapper.clone().unwrap_or_else(|| gpp.clone());
-                let mut cmd = Command::new(&compiler_path);
-                if ccache_wrapper.is_some() {
-                    // wrapper 语义：ccache <真正的编译器> <编译参数...>
-                    cmd.arg(&gpp);
-                }
-                cmd.env("PATH", &path_env);
-                cmd.current_dir(dunce::simplified(&root));
-                cmd.args(&tu_flags);
-                cmd.arg("-c")
-                    .arg(dunce::simplified(src))
-                    .arg("-o")
-                    .arg(dunce::simplified(&obj));
-                let cmdline = render_cmdline(&compiler_path, &cmd);
-                if let Ok(mut v) = audit_cmdlines.lock() {
-                    v.push(cmdline.clone());
-                }
-                let mut run = run_gpp_invocation(
-                    app,
-                    build_id,
-                    cmd,
-                    &cmdline,
-                    &audit_so,
-                    &audit_se,
-                    &audit_first_ms,
-                    &cancel,
-                    attempt_deadline,
-                )
-                .await?;
-                // 【首次 spawn 即死 · 恢复】真机 12-06 11:12 与 06:38 都出现过子进程
-                // 「退出码 5 + 零输出」（windres / g++ 同一族症状），而同一命令行手工执行正常。
-                // 这类失败几乎都是子进程刚起来就被外部结束（构建清理/取消的连带误杀、系统瞬时拒绝）。
-                // 处理：短暂退避后用**完整继承环境**同步重跑一次——成功则本轮继续，失败则把两轮事实都写日志。
-                if !run.cancelled
-                    && !run.success()
-                    && run.exit_code() == Some(5)
-                    && run.stderr_text.trim().is_empty()
-                {
-                    if let Some(retried) = retry_dead_compile_spawn(
-                        app,
-                        build_id,
-                        &compiler_path,
-                        &gpp,
-                        ccache_wrapper.is_some(),
-                        &root,
-                        &tu_flags,
-                        src,
-                        &obj,
-                    )
-                    .await
-                    {
-                        run = retried;
+            let mut any_cancelled = false;
+            if !stale.is_empty() {
+                use futures_util::StreamExt;
+                let outcomes: Vec<Result<TuOutcome, AppError>> = futures_util::stream::iter(stale)
+                    .map(|(src, obj)| {
+                        compile_one_tu(
+                            app,
+                            build_id,
+                            src,
+                            obj,
+                            &gpp,
+                            ccache_wrapper.clone(),
+                            &path_env,
+                            &root,
+                            &tu_flags,
+                            audit_cmdlines.clone(),
+                            audit_so.clone(),
+                            audit_se.clone(),
+                            audit_first_ms.clone(),
+                            cancel.clone(),
+                            attempt_deadline,
+                        )
+                    })
+                    .buffer_unordered(compile_concurrency)
+                    .collect()
+                    .await;
+                for o in outcomes {
+                    match o? {
+                        TuOutcome::Ok => {}
+                        TuOutcome::Cancelled => any_cancelled = true,
+                        TuOutcome::Failed { exit, err } => {
+                            if first_fail_code.is_none() {
+                                first_fail_code = exit;
+                            }
+                            compile_errors.push(err);
+                        }
                     }
                 }
-                if run.cancelled {
-                    let audit = finalize_audit(false, None, "cancelled", None);
-                    yield_store.close(build_id);
-                    return Ok(build_canceled(build_id, gui, audit, started));
-                }
-                if !run.success() {
-                    if first_fail_code.is_none() {
-                        first_fail_code = run.exit_code();
-                    }
-                    compile_errors.push(format!(
-                        "[{}]\n{}",
-                        src.strip_prefix(&root)
-                            .unwrap_or(src)
-                            .to_string_lossy()
-                            .replace('\\', "/"),
-                        run.stderr_text.trim()
-                    ));
-                }
+            }
+            // 并发轮里若发生过取消：等在飞任务已收尾（collect 已完成），整轮按取消收场
+            if any_cancelled {
+                let audit = finalize_audit(false, None, "cancelled", None);
+                yield_store.close(build_id);
+                return Ok(build_canceled(build_id, gui, audit, started));
             }
 
             // ---- 编译失败：先自愈（缺头文件 → 依赖自寻址），自愈不了再判死 ----
@@ -1545,6 +1532,108 @@ impl GppRun {
     fn exit_code(&self) -> Option<i32> {
         self.status.and_then(|s| s.code())
     }
+}
+
+/// 单个 TU 的编译结局（并发阶段 A 的归约单元）。
+#[derive(Debug)]
+enum TuOutcome {
+    Ok,
+    Cancelled,
+    Failed { exit: Option<i32>, err: String },
+}
+
+/// 并发编译单个 TU：构造 `g++ -c` 命令 → 跑 → dead-spawn 自愈 → 归约为 TuOutcome。
+/// 由阶段 A 用 `buffer_unordered(N)` 并发拉起；共享状态（audit 缓冲 / cancel / 命令行审计）
+/// 都是 `Arc` 基础，clone 廉价，多个在飞任务安全共享。
+/// 返回 `Err`（AppError）= 硬错误（spawn 失败/参数污染），向上 `?` 传播，与旧串行版语义一致。
+#[allow(clippy::too_many_arguments)]
+async fn compile_one_tu(
+    app: &tauri::AppHandle,
+    build_id: &str,
+    src: PathBuf,
+    obj: PathBuf,
+    gpp: &Path,
+    ccache_wrapper: Option<PathBuf>,
+    path_env: &std::ffi::OsStr,
+    root: &Path,
+    tu_flags: &[String],
+    audit_cmdlines: Arc<std::sync::Mutex<Vec<String>>>,
+    audit_so: crate::builder::audit::TeeBuf,
+    audit_se: crate::builder::audit::TeeBuf,
+    audit_first_ms: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    attempt_deadline: Instant,
+) -> Result<TuOutcome, AppError> {
+    // 编译轮：ccache 预留位。wrapper 为 None → 直接调用 g++（行为不变）
+    let compiler_path = ccache_wrapper.clone().unwrap_or_else(|| gpp.to_path_buf());
+    let mut cmd = Command::new(&compiler_path);
+    if ccache_wrapper.is_some() {
+        // wrapper 语义：ccache <真正的编译器> <编译参数...>
+        cmd.arg(gpp);
+    }
+    cmd.env("PATH", path_env);
+    cmd.current_dir(dunce::simplified(root));
+    cmd.args(tu_flags);
+    cmd.arg("-c")
+        .arg(dunce::simplified(&src))
+        .arg("-o")
+        .arg(dunce::simplified(&obj));
+    let cmdline = render_cmdline(&compiler_path, &cmd);
+    if let Ok(mut v) = audit_cmdlines.lock() {
+        v.push(cmdline.clone());
+    }
+    let run = run_gpp_invocation(
+        app,
+        build_id,
+        cmd,
+        &cmdline,
+        &audit_so,
+        &audit_se,
+        &audit_first_ms,
+        &cancel,
+        attempt_deadline,
+    )
+    .await?;
+    // 【首次 spawn 即死 · 恢复】退出码 5 + 零输出 → 短暂退避后用完整继承环境重跑一次
+    let mut run = run;
+    if !run.cancelled
+        && !run.success()
+        && run.exit_code() == Some(5)
+        && run.stderr_text.trim().is_empty()
+    {
+        if let Some(retried) = retry_dead_compile_spawn(
+            app,
+            build_id,
+            &compiler_path,
+            gpp,
+            ccache_wrapper.is_some(),
+            root,
+            tu_flags,
+            &src,
+            &obj,
+        )
+        .await
+        {
+            run = retried;
+        }
+    }
+    if run.cancelled {
+        return Ok(TuOutcome::Cancelled);
+    }
+    if !run.success() {
+        return Ok(TuOutcome::Failed {
+            exit: run.exit_code(),
+            err: format!(
+                "[{}]\n{}",
+                src.strip_prefix(root)
+                    .unwrap_or(&src)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                run.stderr_text.trim()
+            ),
+        });
+    }
+    Ok(TuOutcome::Ok)
 }
 
 /// ccache 接入（阶段 1）：决定是否走 ccache wrapper，以及自举 + 首次自检。
