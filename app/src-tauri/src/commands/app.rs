@@ -2403,17 +2403,6 @@ pub async fn exec_webview_script(
     }
 }
 
-/// 自愈选择器落盘：校验白名单后写入 adapters_override.json。
-#[tauri::command]
-pub fn save_adapter_override(
-    site_id: String,
-    field: String,
-    value: String,
-) -> Result<serde_json::Value, AppError> {
-    crate::web_sites::save_adapter_override(&site_id, &field, &value)?;
-    Ok(serde_json::json!({ "ok": true }))
-}
-
 /// 构造注入网页的强制抓取脚本。
 ///
 /// `skip_validate` 决定桥接是否跳过完整性校验：

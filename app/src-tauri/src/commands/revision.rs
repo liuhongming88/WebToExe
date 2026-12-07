@@ -136,6 +136,8 @@ fn rev_log_path(root: &Path) -> std::path::PathBuf {
 }
 
 /// 当前项目写入版本号（= 台账行数）。读不到按 0。
+/// 供导出快照清单（write_snapshot_manifest）与单测使用；保留为公开工具，避免随 IPC 命令移除而误删。
+#[allow(dead_code)]
 pub fn current_rev(root: &Path) -> u64 {
     let raw = match std::fs::read_to_string(rev_log_path(root)) {
         Ok(s) => s,
@@ -204,44 +206,6 @@ pub fn write_snapshot_manifest(root: &Path, files: &[String], tag: &str) -> Opti
     });
     std::fs::write(&path, serde_json::to_string_pretty(&body).ok()?).ok()?;
     Some(path.to_string_lossy().to_string())
-}
-
-/// 项目写入版本总览（前端/排查用）：当前 rev + 最近几条写入台账。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RevisionInfo {
-    /// 当前写入版本号（= 台账行数，0 表示该项目还没有写过）
-    pub rev: u64,
-    /// 台账文件绝对路径（不存在也为该路径）
-    pub log_path: String,
-    /// 最近 N 条台账（原样 JSON，最新在后）
-    pub recent: Vec<serde_json::Value>,
-}
-
-/// project_revision({ root }) -> { rev, logPath, recent }
-///
-/// 只读查询：给「这次导出/发布对应哪个写入版本」和事故复盘用。
-#[tauri::command]
-pub async fn project_revision(root: String) -> Result<RevisionInfo, AppError> {
-    let root_path = crate::security::validate_project_root(&root)?;
-    let log = rev_log_path(&root_path);
-    let rev = current_rev(&root_path);
-    let recent = std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .rev()
-        .take(5)
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    Ok(RevisionInfo {
-        rev,
-        log_path: log.to_string_lossy().to_string(),
-        recent,
-    })
 }
 
 #[cfg(test)]

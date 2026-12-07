@@ -424,8 +424,6 @@ pub fn run() {
             commands::code_index::search_project_code,
             commands::project::audit_project_stats,
             commands::project::read_project_files,
-            // 写盘并发保护（revision / CAS）：查当前写入版本号与最近台账
-            commands::revision::project_revision,
             commands::syntax_check::syntax_check,
             skills::get_skills,
             skills::read_skill,
@@ -559,7 +557,6 @@ pub fn run() {
             commands::app::exec_webview_script,
             commands::app::inject_real_enter,
             commands::app::inject_real_paste,
-            commands::app::save_adapter_override,
             commands::app::pick_image,
             commands::app::capture_screen,
             commands::app::open_url,
