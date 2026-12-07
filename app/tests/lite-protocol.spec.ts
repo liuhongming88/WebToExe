@@ -138,3 +138,24 @@ describe("编译约束注入", () => {
     expect(requirement).not.toContain("必须实现的关键要素");
   });
 });
+
+// 交付前语义审核：证据先于结论（verification-before-completion）。
+// 审查员判定「有严重缺陷」时必须附代码证据，杜绝凭感觉打回、拖慢交付。
+describe("交付前语义审核 · 证据纪律", () => {
+  const prompts = src("src/stores/agentPrompts.ts");
+
+  it("SEMANTIC_REVIEW_NOTE 要求每条结论附代码证据", () => {
+    const start = prompts.indexOf("export const SEMANTIC_REVIEW_NOTE = [");
+    const seg = prompts.slice(start, prompts.indexOf("].join(", start));
+    expect(seg).toContain("证据先于结论");
+    expect(seg).toContain("【代码证据】");
+    expect(seg).toContain("无证据的怀疑一律视为通过");
+  });
+
+  it("仍然严格非阻断：只有核心缺失/崩溃/算错才算严重缺陷", () => {
+    const start = prompts.indexOf("export const SEMANTIC_REVIEW_NOTE = [");
+    const seg = prompts.slice(start, prompts.indexOf("].join(", start));
+    expect(seg).toContain("只有「核心功能缺失 / 会崩溃 / 明显算错」才算严重缺陷");
+    expect(seg).toContain("代码风格、可读性、性能优化、轻微不优雅一律不算问题");
+  });
+});
