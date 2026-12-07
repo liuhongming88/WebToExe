@@ -309,6 +309,31 @@ describe("runModelToolLoop · 工具闭环", () => {
     expect(r.steps).toHaveLength(3);
   });
 
+  it("连续多轮只调工具、不输出结论文本（调用签名每轮都变）→ 静默马拉松熔断，而非 max_turns 空转", async () => {
+    // 复现「平台分析项目循环致死」：模型每轮换一个文件读（签名每轮都变 → 绕过
+    // noProgressStreak 的「同签名」判据），且 never 输出正文。readOnlyLane 走只读
+    // 授权（跳过只读空转判据），唯一能收口的必须是「连续 N 轮无结论文本」这一熔断。
+    const chat = scripted(
+      Array.from({ length: 12 }, (_, i) => ({
+        calls: [{ name: "list_dir", args: { prefix: `src/mod_${i}` } }],
+      })),
+    );
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "分析这个项目",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+      maxTurns: 12,
+      allowedTools: new Set(["list_dir", "read_file", "grep"]),
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("no_progress");
+    // 阈值 8 → 第 8 轮收口、执行了 7 轮工具；绝不能跑到 max_turns=12
+    expect(r.steps.length).toBeGreaterThanOrEqual(6);
+    expect(r.steps.length).toBeLessThan(12);
+  });
+
   it("模型通道抛错 → chat_failed（不向上抛异常）", async () => {
     const r = await runModelToolLoop({
       system: "sys",

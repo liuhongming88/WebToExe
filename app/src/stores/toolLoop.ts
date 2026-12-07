@@ -152,6 +152,14 @@ function stopRequested(opts: {
  */
 const NO_PROGRESS_REPEAT_LIMIT = 3;
 const READ_ONLY_IDLE_LIMIT = 5;
+/**
+ * 静默工具马拉松熔断（P0 补丁）：模型连续 N 轮只调工具、不输出「结论文本」（<60 字），
+ * 是「无界探索」的第三种形态——调用签名每轮都变（读不同文件）会绕过 noProgressStreak，
+ * 只读空转又可能被某次小写盘重置 readOnlyTurns。这里按「连续 N 轮无有效正文」硬收口，
+ * 落实分析员提示里「最迟第 8 轮必须给出结论」的强制语义，避免「平台分析项目循环致死」。
+ */
+const SILENT_TOOL_TURNS_LIMIT = 8;
+const SILENT_TEXT_CHARS = 60;
 /** 控制类工具不参与「无进展」计数：finish / ask_user / load_tool 的重复是流程推进，不是打转 */
 const CONTROL_TOOLS = new Set(["finish", "ask_user", "load_tool"]);
 /** 只读工具：不写盘、不编译、不改变工程状态 */
@@ -976,6 +984,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let lastTurnSig = "";
   let noProgressStreak = 0;
   let readOnlyTurns = 0;
+  /** P0 静默马拉松：连续 N 轮「调工具但无结论文本」计数（见 SILENT_TOOL_TURNS_LIMIT） */
+  let silentToolTurns = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -1266,6 +1276,36 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         ok: !!content,
         stopReason: content ? "final" : "chat_failed",
         content: content || r.note || "模型未返回内容或工具调用",
+        model,
+        steps,
+        messages,
+      });
+    }
+
+    // P0 静默工具马拉松熔断：模型连续多轮只调工具、不输出结论文本（<60 字），
+    // 是「无界探索」的硬收口——签名每轮都变会绕过 noProgressStreak，只读空转又可能被
+    // 某次小写盘重置 readOnlyTurns。落到「分析项目/只读探索」这类模型不停手的长跑。
+    if ((r.content ?? "").trim().length >= SILENT_TEXT_CHARS) {
+      silentToolTurns = 0;
+    } else {
+      silentToolTurns++;
+    }
+    if (silentToolTurns >= SILENT_TOOL_TURNS_LIMIT) {
+      try {
+        useLogStore().push(
+          "ORCHESTRATOR",
+          `🧯 连续 ${silentToolTurns} 轮只调工具、未输出结论文本，已判定无界探索并熔断`,
+          "warn",
+        );
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+      return done({
+        ok: false,
+        stopReason: "no_progress",
+        content:
+          `模型连续 ${silentToolTurns} 轮调用工具但始终未给出结论文本（每轮正文不足 ${SILENT_TEXT_CHARS} 字），` +
+          "判定为无界探索，已自动熔断。请缩小范围、直接给出结论，或先落盘源码再继续。",
         model,
         steps,
         messages,

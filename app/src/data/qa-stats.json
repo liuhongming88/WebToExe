@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-07 17:13",
+  "generatedAt": "2026-12-07 17:29",
   "rustTests": 1298,
   "rustIgnored": 34,
-  "frontendTests": 2925,
+  "frontendTests": 2926,
   "specFiles": 267,
   "ipcCommands": 404,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233506,
-  "frontendLines": 115829,
+  "codeLines": 233544,
+  "frontendLines": 115867,
   "rustLines": 117677,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1050,
-  "commitsLast7d": 131,
-  "commitsToday": 21,
+  "gitCommits": 1051,
+  "commitsLast7d": 132,
+  "commitsToday": 22,
   "recentCommits": [
+    {
+      "hash": "18afbb5",
+      "date": "2026-12-07",
+      "subject": "feat(assistant): 3D 小人换成七态圆表情，三模式统一"
+    },
     {
       "hash": "afefc8a",
       "date": "2026-12-07",
@@ -66,11 +71,6 @@
       "hash": "782dbf4",
       "date": "2026-12-07",
       "subject": "docs(stats): 同步质量台账 / dashboard / FEATURE_SUMMARY 到本轮口径"
-    },
-    {
-      "hash": "456cae0",
-      "date": "2026-12-07",
-      "subject": "refactor(commands): 移除 2 个无调用方的死 IPC（project_revision / save_adapter_override）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 21
+      "n": 22
     }
   ],
   "tags": [
