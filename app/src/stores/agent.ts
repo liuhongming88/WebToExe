@@ -5312,6 +5312,7 @@ export const useAgentStore = defineStore("agent", {
       this.garbledRounds = 0; // 探针通过，乱码计数清零
 
       // 探针 2.0：程序能跑还不够，再让它算对
+      this.status = `第 ${this.round} 轮：运行探针通过，正在跑逻辑测试…`;
       const logic = await this.runLogicTests(out);
       if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;
 
@@ -5341,6 +5342,10 @@ export const useAgentStore = defineStore("agent", {
               /* 读不到源码就退回桌面 UIA 路径 */
             }
           }
+        }
+        // 仅 GUI / HTML 产物才做 UI 验收，控制台程序不显示这行，避免误导
+        if (language === "html" || useBuildStore().done?.gui === true) {
+          this.status = `第 ${this.round} 轮：逻辑测试通过，正在做 UI 验收…`;
         }
         const ui = await runUiAcceptance({
           out,
