@@ -1944,8 +1944,9 @@ onBeforeUnmount(() => {
               </Transition>
             </div>
 
-            <!-- P0 内嵌系统终端：真实 OS shell，与上方 AI 开发者终端分离 -->
-            <TerminalPanel v-if="layout.showTerminal && !kid.enabled" />
+            <!-- P0 内嵌系统终端：真实 OS shell，与上方 AI 开发者终端分离。
+                 开发者模式下由 DevTerminal 挪到对话框上方渲染；这里只服务专业/聊天模式（底部）。 -->
+            <TerminalPanel v-if="layout.showTerminal && !kid.enabled && !dev.enabled" />
 
             <!-- 编程 = 开发者终端：专业工具栏并进终端底部，平时收成半透明气泡，悬停渐显全量
                  （话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不再单开一条专业坞 -->

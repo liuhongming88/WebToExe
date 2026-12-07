@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 20:20",
+  "generatedAt": "2026-12-07 21:55",
   "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2927,
@@ -8,8 +8,8 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233894,
-  "frontendLines": 116083,
+  "codeLines": 233896,
+  "frontendLines": 116085,
   "rustLines": 117811,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1059,
-  "commitsLast7d": 140,
-  "commitsToday": 30,
+  "gitCommits": 1061,
+  "commitsLast7d": 142,
+  "commitsToday": 32,
   "recentCommits": [
+    {
+      "hash": "e3218e6",
+      "date": "2026-12-07",
+      "subject": "fix(ui): 左下角去掉2根功能分区横线 + 底部工具栏气泡化（不再是一块色块）"
+    },
+    {
+      "hash": "2760b93",
+      "date": "2026-12-07",
+      "subject": "docs(qa): 同步 qa-stats 底账——对话框重构 + 粘贴图片后 1058 提交 / 1300 rust 测试"
+    },
     {
       "hash": "26ad94f",
       "date": "2026-12-07",
@@ -61,22 +71,12 @@
       "hash": "fafe616",
       "date": "2026-12-07",
       "subject": "fix(agent): 补「静默工具马拉松」熔断——分析项目不再循环致死"
-    },
-    {
-      "hash": "18afbb5",
-      "date": "2026-12-07",
-      "subject": "feat(assistant): 3D 小人换成七态圆表情，三模式统一"
-    },
-    {
-      "hash": "afefc8a",
-      "date": "2026-12-07",
-      "subject": "docs(stats): 同步质量台账（悬浮球回归 + 布局修复后口径，git 1049 / 代码 234573）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 11
+      "n": 8
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 30
+      "n": 32
     }
   ],
   "tags": [

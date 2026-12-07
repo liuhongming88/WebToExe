@@ -36,6 +36,7 @@ import { useLayoutStore } from "../../stores/layout";
 import { useWebchatStore } from "../../stores/webchat";
 import DevTimeline from "./DevTimeline.vue";
 import FloatingDock from "../workbench/FloatingDock.vue";
+import TerminalPanel from "../code/TerminalPanel.vue";
 
 /**
  * 🧪 测试不限流：只跳过本机内置网关的「平台每日赠送额度」闸，便于联调；
@@ -1354,6 +1355,10 @@ function onBrainConfigUpdated() {
       </DevTimeline>
     </div>
 
+    <!-- 项目系统终端（默认隐藏，左栏「系统终端」或 Ctrl+` 打开）：
+         挪到对话框上方——真实 OS shell 与 AI 对话面板分离，但不再把对话框顶离底边 -->
+    <TerminalPanel v-if="layout.showTerminal" />
+
     <!-- 底部指令框：深色圆角 Composer（＋ / 项目 / 技能 / 全部允许 / ⋯ → 三模式切换 → 圆形发送） -->
     <div class="composer-wrap">
       <!-- 续跑气泡：悬浮在输入框上方，不占布局高度；左侧 ↻ 继续/重做，右侧 ✕ 关掉气泡内关闭
@@ -1980,6 +1985,8 @@ function onBrainConfigUpdated() {
 }
 .composer-wrap {
   flex-shrink: 0; padding: 0 20px 20px;
+  /* 左右各缩 10px：底部色带（surface-0 底）不再顶到中栏两缘，用户要求「2 头分别缩小 10px」 */
+  margin: 0 10px;
   background: var(--surface-0);
   /* 开机视频层是 z-index:3000；对话框必须浮在视频之上，否则会被整块盖住 */
   position: relative; z-index: 3001;
@@ -1988,7 +1995,7 @@ function onBrainConfigUpdated() {
   /* min-width:0 必须留着：flex 子项默认 min-width:auto，工具条的最小内容宽度
      会把 wrap（连同输入框）撑得比中栏还宽，右侧越过中栏边界压到右栏。
      max-width:100% 再兜一层，保证对话框永远收在中栏内。 */
-  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  width: calc(100% - 20px); max-width: calc(100% - 20px); min-width: 0; box-sizing: border-box;
 }
 /* 生成中提示：只在 Enter 发送后的忙碌状态出现，位于输入框上方 */
 .gen-hint {

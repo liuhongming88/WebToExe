@@ -21,6 +21,30 @@ const status = ref<"idle" | "opening" | "running" | "exited" | "error">("idle");
 const errorText = ref("");
 const cwd = ref("");
 
+/** 常用命令：用户记不住命令，点一下直接写入 shell 标准输入并回车执行。 */
+const commandsOpen = ref(false);
+const COMMON_CMDS: Array<{ label: string; cmd: string; hint: string }> = [
+  { label: "dir", cmd: "dir", hint: "列出当前目录文件" },
+  { label: "cls", cmd: "cls", hint: "清空终端显示" },
+  { label: "node -v", cmd: "node -v", hint: "Node 版本" },
+  { label: "npm -v", cmd: "npm -v", hint: "npm 版本" },
+  { label: "git status", cmd: "git status", hint: "仓库改动状态" },
+  { label: "git log --oneline -5", cmd: "git log --oneline -5", hint: "最近 5 条提交" },
+  { label: "cargo --version", cmd: "cargo --version", hint: "Rust 版本" },
+  { label: "where node", cmd: "where node", hint: "Node 安装路径" },
+];
+function runCommand(cmd: string) {
+  commandsOpen.value = false;
+  if (sessionId && status.value === "running") {
+    void api.terminalWrite(sessionId, cmd + "\r").catch((e) => {
+      errorText.value = errMsg(e);
+    });
+  } else {
+    terminal?.writeln("\r\n[终端未运行，请先点「重开」启动]");
+  }
+  terminal?.focus();
+}
+
 /**
  * 终端高度：可拖拽（上边缘拖动条）+ 记住用户拖动结果（layout.terminalHeight 持久化）。
  * 旧版把 240px 写死在样式里，1080p 屏上只剩十来行，读一次编译日志要滚半天。
@@ -304,6 +328,27 @@ onBeforeUnmount(() => {
       <span class="terminal-root" :title="cwd || project.root || ''">{{ rootName || "未选择项目" }}</span>
       <span v-if="errorText" class="terminal-error" :title="errorText">{{ errorText }}</span>
       <div class="terminal-actions">
+        <div class="cmd-anchor">
+          <button
+            :class="{ on: commandsOpen }"
+            title="常用命令：记不住就点这里，一下执行"
+            aria-label="常用命令"
+            @click.stop="commandsOpen = !commandsOpen"
+          >⚡ 命令</button>
+          <div v-if="commandsOpen" class="cmd-pop" @click.stop>
+            <div class="cmd-head">常用命令（点一下执行）</div>
+            <button
+              v-for="c in COMMON_CMDS"
+              :key="c.cmd"
+              class="cmd-item"
+              :title="c.hint"
+              @click.stop="runCommand(c.cmd)"
+            >
+              <span class="cmd-label">{{ c.label }}</span>
+              <span class="cmd-hint">{{ c.hint }}</span>
+            </button>
+          </div>
+        </div>
         <button
           :title="maximized ? '还原终端高度' : '终端铺满中栏'"
           :aria-label="maximized ? '还原终端高度' : '终端铺满中栏'"
@@ -385,6 +430,36 @@ onBeforeUnmount(() => {
 }
 .terminal-actions button:hover { color: var(--t1); background: var(--ink-1); }
 .terminal-actions button:disabled { opacity: 0.45; cursor: default; }
+/* 常用命令下拉：锚在「⚡ 命令」按钮上，向上展开成命令清单 */
+.cmd-anchor { position: relative; }
+.cmd-anchor button.on { color: var(--t1); background: var(--ink-1); }
+.cmd-pop {
+  position: absolute; left: 0; bottom: calc(100% + 6px);
+  min-width: 220px; max-width: 300px;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel);
+  z-index: 10;
+}
+.cmd-head {
+  padding: 4px 8px 5px;
+  font-size: 10px; letter-spacing: 0.04em; color: var(--t3);
+}
+.cmd-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--t1);
+  font-family: var(--font-mono); font-size: 11.5px; text-align: left;
+  cursor: pointer;
+}
+.cmd-item:hover { background: var(--ink-1); }
+.cmd-label { font-weight: 600; white-space: nowrap; }
+.cmd-hint {
+  margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10px; color: var(--t3);
+}
 .terminal-host { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 4px 0 4px 6px; }
 .terminal-host :deep(.xterm) { height: 100%; }
 :global(:root[data-theme="light"] .terminal-panel) { background: #fff; }
