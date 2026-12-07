@@ -2169,11 +2169,10 @@ onBeforeUnmount(() => {
 /* 分隔线：素材 / 视图开关 / 能力 / 底部工具组 */
 .rail-sep { height: 1px; margin: 6px 2px; background: var(--line); }
 
-/* 第三段贴底：前两段靠上，工具组自动推到底部 */
+/* 第三段贴底：前两段靠上，工具组自动推到底部（去掉顶部横线，避免「功能分区」割裂感） */
 .rail-bottom {
   margin-top: auto; padding-top: 8px;
   display: flex; flex-direction: column; gap: 2px;
-  border-top: 1px solid var(--line);
 }
 /* 左栏顶部：品牌区（主标 + 副标）。等宽字体 + 字距承担「终端铭牌」气质 */
 .rail-brand {
@@ -2204,16 +2203,15 @@ onBeforeUnmount(() => {
 }
 .rail-build i { width: 4px; height: 4px; background: var(--t3); flex: 0 0 auto; }
 /* 全局设置：贴底 44px 高，与中栏控制坞、右侧日志折叠条同高同底色，
-   上方用一条常规分隔线，底边与另两条底栏横向平齐。
+   底边与另两条底栏横向平齐；去掉上方分隔横线（用户要求左下角不再有割裂的横线）。
    宽度补齐左右各 6px 的内边距（calc(100% + 12px)），避免左侧短一截。 */
 .rail-btn.bottom {
   width: calc(100% + 12px); height: 44px; box-sizing: border-box;
   margin: 0 -6px -6px; padding: 0 15px;
   border: none;
-  border-top: 1px solid var(--line);
   border-radius: 0;
 }
-.rail-btn.bottom:hover { background: var(--surface-1); border-top: 1px solid var(--line); }
+.rail-btn.bottom:hover { background: var(--surface-1); }
 .rail-btn.bottom.active { background: var(--surface-1); }
 .rail-btn.bottom.active::before { top: 10px; bottom: 10px; }
 

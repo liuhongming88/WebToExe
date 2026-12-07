@@ -1614,10 +1614,11 @@ function onBrainConfigUpdated() {
           </button>
           <div v-if="!skillFiltered.length" class="skill-empty">没有匹配的技能，换个词试试</div>
         </div>
-      </div>
-      <!-- 底部工具栏：原气泡坞收进「⋯」，点开向右展开，5 秒无操作自动淡出收起（全局 mousemove 续命） -->
-      <div v-if="dockOpen" class="dock-pop" @click.stop>
-        <FloatingDock />
+        <!-- 底部工具栏：原气泡坞收进「⋯」，点开从 ⋯ 向右展开成一枚气泡，
+             5 秒无操作自动淡出收起（全局 mousemove 续命），再点 ⋯ 或点窗口其它处收进气泡 -->
+        <div v-if="dockOpen" class="dock-pop" @click.stop>
+          <FloatingDock />
+        </div>
       </div>
     </div>
   </div>
@@ -2186,27 +2187,30 @@ function onBrainConfigUpdated() {
 .pill:hover { border-color: #3a465c; color: var(--t1); }
 .pill svg { flex-shrink: 0; opacity: 0.85; }
 .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* ⋯ 展开的底部工具栏：浮在输入框上方、从 ⋯ 向右展开（左对齐 + 内容宽），圆角卡片毛玻璃 */
+/* ⋯ 展开的底部工具栏：从 ⋯ 按钮向右展开成一枚悬浮气泡（胶囊 + 毛玻璃），
+   只占内容宽不横贯通栏，浮在输入框上方——避免当成一块「色块」盖住内容 */
 .dock-pop {
-  position: absolute; bottom: calc(100% + 6px); left: 0;
+  position: absolute; bottom: calc(100% + 10px); left: 16px;
   z-index: 95;
   display: flex; justify-content: flex-start;
-  width: fit-content; max-width: 100%;
-  padding: 6px;
-  border: 1px solid var(--line); border-radius: var(--r-lg);
-  background: var(--surface-1);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  width: fit-content; max-width: calc(100% - 32px);
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-1) 88%, transparent);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
   animation: dock-pop-in 0.16s ease-out;
 }
 @keyframes dock-pop-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-/* 植入的 FloatingDock：压成胶囊气泡，宽度跟内容走，不再横贯通栏 */
+/* 植入的 FloatingDock：压成胶囊气泡，宽度跟内容走，不再横贯通栏、不再自带底色 */
 .dock-pop :deep(.dock-root.dock-root) {
   width: auto; max-width: 100%;
-  height: 40px;
-  padding: 0 8px;
+  height: 38px;
+  padding: 0 4px;
   border: none; border-radius: 999px;
   background: transparent;
   opacity: 1;

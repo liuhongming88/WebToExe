@@ -33,7 +33,8 @@ describe("📐 真机审查第 2 轮 · 对话框贴底", () => {
     // 坞收进 DevTerminal 的「⋯」弹出面板（dock-pop 内含 FloatingDock，5 秒自动收起）
     expect(term).toContain('class="dock-pop"');
     expect(term).toContain("<FloatingDock");
-    expect(term).toMatch(/\.dock-pop \{[\s\S]*?bottom: calc\(100% \+ 6px\)/);
+    // 气泡锚在 ⋯ 左侧、浮在输入框上方（从 ⋯ 向右展开）
+    expect(term).toMatch(/\.dock-pop \{[\s\S]*?bottom: calc\(100% \+ 10px\)[\s\S]*?left: 16px/);
   });
 });
 
