@@ -129,6 +129,7 @@ const cfg = reactive<BrainConfig>({
   apiKind: "openai",
   freePoolShuffle: false,
   embeddingModel: "",
+  disableReasoning: false,
 });
 
 /** 一个 API 通道（可多个，与预置平台并列） */
@@ -428,6 +429,25 @@ async function saveEmbedding() {
       : "✅ 已关闭向量召回（退回关键词 + 语义重排）";
   } catch (e) {
     msg.value = `嵌入配置保存失败：${errMsg(e)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** 关闭模型思考链开关：只落盘 disableReasoning，不触发模式切换 / 不覆盖其他字段 */
+async function saveReasoningToggle() {
+  saving.value = true;
+  try {
+    const saved = await api.saveBrainConfig({
+      ...cfg,
+      disableReasoning: cfg.disableReasoning ?? false,
+    });
+    Object.assign(cfg, saved);
+    msg.value = cfg.disableReasoning
+      ? "✅ 已关闭模型思考链：推理模型将只输出正文（网关不支持时自动忽略，另有 240s 兜底）"
+      : "✅ 已恢复模型思考链";
+  } catch (e) {
+    msg.value = `思考链开关保存失败：${errMsg(e)}`;
   } finally {
     saving.value = false;
   }
@@ -875,6 +895,28 @@ defineExpose({ toggleMode, goWelfare });
         保存后立即生效；大厂预置只填 Key，自定义通道可填任意兼容地址。关掉开关回到本地网关。
       </p>
     </template>
+
+    <!-- 模型思考链 · 推理模型「只思考不出正文」开关：与语义召回同级，跨模式生效 -->
+    <div class="mg-embed">
+      <div class="mg-card">
+        <div class="mg-card-head">
+          <span class="mg-card-title">模型思考链</span>
+          <label
+            class="mg-shuffle"
+            :class="{ on: cfg.disableReasoning }"
+            title="推理模型（商汤 sensenova-6.8 等）只回思考、正文迟迟不来时勾选。后端对 OpenAI 通道带 reasoning_effort:none 尝试禁用；网关不支持则忽略（另有 240s 纯思考兜底，绝不无限等正文）"
+          >
+            <input v-model="cfg.disableReasoning" type="checkbox" @change="saveReasoningToggle()" />
+            <b>关闭模型思考</b>
+          </label>
+        </div>
+        <p class="mg-tip">
+          勾选后请求体带 <code>reasoning_effort:none</code>，让推理模型不再先长篇思考、正文迟迟不来
+          （真机曾 540s 只有「模型正在思考」）。网关不支持该字段时会自动忽略，不会报错——仍有
+          240s 纯思考无正文兜底，绝不无限等待。只影响生成与工具循环请求，不改变已保存的其他设置。
+        </p>
+      </div>
+    </div>
 
     <!-- 语义召回 · 向量嵌入：复用当前 API 通道的地址与 Key，只填嵌入模型名 -->
     <div class="mg-embed">

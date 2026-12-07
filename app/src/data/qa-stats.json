@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-07 17:52",
-  "rustTests": 1298,
+  "generatedAt": "2026-12-07 18:42",
+  "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2927,
   "specFiles": 267,
@@ -8,9 +8,9 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233597,
+  "codeLines": 233673,
   "frontendLines": 115920,
-  "rustLines": 117677,
+  "rustLines": 117753,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1053,
-  "commitsLast7d": 134,
-  "commitsToday": 24,
+  "gitCommits": 1055,
+  "commitsLast7d": 136,
+  "commitsToday": 26,
   "recentCommits": [
+    {
+      "hash": "05e19a6",
+      "date": "2026-12-07",
+      "subject": "fix(brain): 推理模型「只思考不出正文」不再无限挂起——加正文/工具调用硬上限"
+    },
+    {
+      "hash": "fa058b2",
+      "date": "2026-12-07",
+      "subject": "fix(build): Win32 GUI 中文乱码——orchestrator 编译 GUI 工程改用 GBK 执行字符集"
+    },
     {
       "hash": "81758e6",
       "date": "2026-12-07",
@@ -61,22 +71,12 @@
       "hash": "7e39a95",
       "date": "2026-12-07",
       "subject": "feat(route): 意图路由回归集——锁住「网页↔桌面不串 / PPT 不落 C++ / 改现有代码锚定」"
-    },
-    {
-      "hash": "249df86",
-      "date": "2026-12-07",
-      "subject": "feat(diag): 一键诊断包——把日志 / Trace / 环境 / 最近项目打包成文本给开发者定位"
-    },
-    {
-      "hash": "984a6b8",
-      "date": "2026-12-07",
-      "subject": "feat(window): 窗口几何记忆 + 小屏自动最大化——启动回到上次位置/尺寸，小屏不再溢出"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 23
+      "n": 18
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 24
+      "n": 26
     }
   ],
   "tags": [

@@ -243,6 +243,11 @@ pub struct BrainConfig {
     /// 留空 = 未启用向量召回，记忆门禁降级回 BM25 + 语义重排 + 兜底。
     #[serde(default)]
     pub embedding_model: String,
+    /// 关闭模型思考链（reasoning）：推理模型（商汤 sensenova-6.8 等）只回思考、
+    /// 正文迟迟不来时勾选。OpenAI 请求体带 reasoning_effort:none 尝试禁用（部分网关
+    /// 支持）；不支持的网关忽略该字段——由 content stall 看门狗兜底，绝不无限等正文。
+    #[serde(default)]
+    pub disable_reasoning: bool,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -271,6 +276,7 @@ impl Default for BrainConfig {
             api_kind: default_api_kind(),
             free_pool_shuffle: false,
             embedding_model: String::new(),
+            disable_reasoning: false,
         }
     }
 }
@@ -2407,6 +2413,13 @@ async fn chat_stream_once(
     if !anthropic {
         body["stream_options"] = serde_json::json!({ "include_usage": true });
     }
+    // 关闭模型思考链：用户勾选后对 OpenAI 兼容通道带 reasoning_effort:none，
+    // 让推理模型（商汤 sensenova-6.8 等）不再只回思考、正文迟迟不来。网关不支持
+    // 该字段会忽略（不报错），由 content stall 看门狗兜底，绝不无限等待正文。
+    if cfg.disable_reasoning && !anthropic {
+        body["reasoning_effort"] = serde_json::json!("none");
+        diag("[brain] 已按用户设置关闭模型思考链（reasoning_effort=none）");
+    }
     if let Some(s) = stage.filter(|s| matches!(*s, "architect" | "module" | "race" | "repair")) {
         body["stage"] = serde_json::json!(s);
         diag(&format!("[brain] 请求携带分阶段路由标记 stage={s}"));
@@ -3243,6 +3256,7 @@ pub async fn generate_code(
         manual_api_mode: false,
         free_pool_shuffle: false,
         embedding_model: String::new(),
+        disable_reasoning: false,
     };
     let text = match chat(&api_cfg, system, req, 8000).await {
         Ok(t) => t,
@@ -3363,6 +3377,7 @@ pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
         manual_api_mode: false,
         free_pool_shuffle: false,
         embedding_model: String::new(),
+        disable_reasoning: false,
     };
     let user = format!(
         "以下是网页抓取的碎片代码（可能截断/未闭合/含多余 markdown 标记）：\n\n{}",
@@ -5652,6 +5667,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
                 manual_api_mode: false,
                 free_pool_shuffle: false,
                 embedding_model: String::new(),
+                disable_reasoning: false,
             },
         ));
     }
@@ -8405,6 +8421,12 @@ where
         body["tools"] = serde_json::json!(tools);
         body["tool_choice"] = serde_json::json!("auto");
     }
+    // 关闭模型思考链（与 chat_stream 同策略）：推理模型只回思考、正文/工具调用
+    // 迟迟不来时，用户勾选后对 OpenAI 通道带 reasoning_effort:none 尝试禁用。
+    if cfg.disable_reasoning && !anthropic {
+        body["reasoning_effort"] = serde_json::json!("none");
+        diag("[brain] 工具循环已按用户设置关闭模型思考链（reasoning_effort=none）");
+    }
     let body_text = if anthropic {
         crate::anthropic::to_anthropic_body(&body, max_tokens.max(4096)).to_string()
     } else {
@@ -10517,6 +10539,7 @@ int add(int a, int b){ return a + b; }
             manual_api_mode: false,
             free_pool_shuffle: false,
             embedding_model: String::new(),
+            disable_reasoning: false,
         };
         let text = match chat(
             &cfg,
