@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 14:02",
+  "generatedAt": "2026-12-07 16:35",
   "rustTests": 1298,
   "rustIgnored": 34,
   "frontendTests": 2933,
@@ -8,8 +8,8 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 234522,
-  "frontendLines": 116845,
+  "codeLines": 234573,
+  "frontendLines": 116896,
   "rustLines": 117677,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1047,
-  "commitsLast7d": 128,
-  "commitsToday": 18,
+  "gitCommits": 1049,
+  "commitsLast7d": 130,
+  "commitsToday": 20,
   "recentCommits": [
+    {
+      "hash": "edc2ff3",
+      "date": "2026-12-07",
+      "subject": "feat(assistant): 悬浮球回归右下角常驻 + 去掉儿童模式「点我说话」文字"
+    },
+    {
+      "hash": "a2a8137",
+      "date": "2026-12-07",
+      "subject": "fix(layout): 真机反馈回归——项目文件按钮提到代码预览上方，面板不再只剩半截"
+    },
     {
       "hash": "57be2b0",
       "date": "2026-12-07",
@@ -61,22 +71,12 @@
       "hash": "763ba6e",
       "date": "2026-12-07",
       "subject": "feat(agent): 验证过程状态条显性化——补「逻辑测试 / UI 验收」两段状态"
-    },
-    {
-      "hash": "4e17fbf",
-      "date": "2026-12-07",
-      "subject": "docs(skill): 新增《技能编写规范》，沉淀 superpowers 的「Use when…」触发式 description 写法"
-    },
-    {
-      "hash": "8806914",
-      "date": "2026-12-07",
-      "subject": "feat(agent): 交付前语义审核补「证据先于结论」纪律（verification-before-completion）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-24",
-      "n": 34
+      "n": 25
     },
     {
       "date": "11-25",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-07",
-      "n": 18
+      "n": 20
     }
   ],
   "tags": [
