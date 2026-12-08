@@ -131,15 +131,17 @@ pub fn detect_build_chain(root: &Path) -> Vec<BuildChain> {
             timeout_secs: 300,
         });
     }
-    // Tauri / 前端工程里的 Rust 侧
-    if exists(root, "src-tauri/Cargo.toml") {
+    // Tauri / 前端工程里的 Rust 侧（兼容 `src-tauri/` 与 `app/src-tauri/` 两种布局，
+    // 后者是 Tauri v2 常见 monorepo 结构，WebToExe 即属此类）。
+    if exists(root, "src-tauri/Cargo.toml") || exists(root, "app/src-tauri/Cargo.toml") {
+        let dir = if exists(root, "src-tauri/Cargo.toml") { "src-tauri" } else { "app/src-tauri" };
         out.push(BuildChain {
             kind: ChainKind::CargoTauri,
             name: "cargo check (src-tauri)".into(),
             command: "cargo".into(),
             check_args: vec!["check".into(), "--message-format".into(), "short".into(), "--quiet".into()],
             build_args: vec!["build".into(), "--message-format".into(), "short".into()],
-            dir: "src-tauri".into(),
+            dir: dir.into(),
             exts: vec![".rs".into()],
             timeout_secs: 300,
         });
@@ -569,6 +571,17 @@ mod tests {
         let root = tmp_root(&[("src-tauri/Cargo.toml", "")]);
         let chains = detect_build_chain(&root);
         assert!(chains.iter().any(|c| c.kind == ChainKind::CargoTauri));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_app_src_tauri_layout() {
+        // Tauri v2 monorepo：Rust 侧在 app/src-tauri（WebToExe 即属此类）
+        let root = tmp_root(&[("app/src-tauri/Cargo.toml", "")]);
+        let chains = detect_build_chain(&root);
+        let tauri = chains.iter().find(|c| c.kind == ChainKind::CargoTauri);
+        assert!(tauri.is_some(), "应识别 app/src-tauri/Cargo.toml 为 cargo-tauri 链");
+        assert_eq!(tauri.unwrap().dir, "app/src-tauri");
         let _ = std::fs::remove_dir_all(&root);
     }
 

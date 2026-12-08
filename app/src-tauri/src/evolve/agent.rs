@@ -753,7 +753,9 @@ async fn run_check(
     session_dir: &Path,
 ) -> Result<crate::evolve::compile::CompileOutcome, AppError> {
     let repo = crate::evolve::sandbox::repo_dir(session_dir);
-    let is_wte = repo.join("src-tauri/Cargo.toml").is_file() && repo.join("app/package.json").is_file();
+    // WebToExe 布局：Rust 侧在 `app/src-tauri/Cargo.toml`（非根 `src-tauri/`），必须精确识别，
+    // 否则会误走通用构建链（不设 Tauri dist/launcher 构建产物 → generate_context 必失败）。
+    let is_wte = repo.join("app/src-tauri/Cargo.toml").is_file() && repo.join("app/package.json").is_file();
     if is_wte {
         match app {
             Some(a) => crate::evolve::compile::evolve_compile_check(a.clone()).await,
