@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   BootstrapSourceFile,
+  EvolveAutoReport,
   EvolveCompileOutcome,
   EvolveResult,
   EvolveSession,
@@ -13,6 +14,12 @@ export const evolveApi = {
   evolveStatus: () => invoke<EvolveSession | null>("evolve_status"),
   /** 开启一次自进化：git clone 活仓库到影子沙箱，进入 mutating 状态 */
   evolveStart: (brief: string) => invoke<EvolveSession>("evolve_start", { brief }),
+  /**
+   * 全自动进化回路：感知→动作→观察→自纠错。
+   * 没有可用会话时按 brief 新开沙箱；autoFinish=true 时编译通过后自动跑测试 + 出补丁包。
+   */
+  evolveAutoRun: (brief: string | null, maxSteps = 16, autoFinish = true) =>
+    invoke<EvolveAutoReport>("evolve_auto_run", { brief, maxSteps, autoFinish }),
   /** 沙箱内外科手术补丁（SEARCH/REPLACE 文本），路径相对 git 仓库根 */
   evolveApplyPatch: (path: string, patchText: string) =>
     invoke<RustApplyPatchResult>("evolve_apply_patch", { path, patchText }),

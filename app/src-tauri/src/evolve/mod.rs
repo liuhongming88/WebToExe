@@ -9,6 +9,7 @@
 //! - 所有进化写入只允许落在影子沙箱内（`escape_sandbox` 是不可饶恕红线）；
 //! - 应用补丁写活 exe 前必须过 `security::gate` 人类一次性 Token（`self_evolve_apply`）。
 
+pub mod agent;
 pub mod apply;
 pub mod compile;
 pub mod manifest;
@@ -96,6 +97,14 @@ pub(crate) fn update_session(mut s: EvolveSession) -> Result<EvolveSession, AppE
         *g = Some(s.clone());
     }
     Ok(s)
+}
+
+/// 自动回路每成功落一次补丁就 +1（持久化到 session.json，看门狗跨命令生效）。
+pub(crate) fn bump_mutate_round() -> Result<u32, AppError> {
+    let mut s = current_session()?;
+    s.mutate_rounds = s.mutate_rounds.saturating_add(1);
+    update_session(s.clone())?;
+    Ok(s.mutate_rounds)
 }
 
 /// 按编译阶段推进会话状态（check→compiling / test→testing / build→packaging）。

@@ -387,6 +387,7 @@ pub fn run() {
             remote_ipc::remote_task_progress,
             evolve::evolve_status,
             evolve::evolve_start,
+            evolve::agent::evolve_auto_run,
             evolve::evolve_apply_patch,
             evolve::evolve_read_file,
             evolve::compile::evolve_compile_check,

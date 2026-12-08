@@ -14,7 +14,9 @@ use tauri::Emitter;
 
 /// 沙箱内 SEARCH/REPLACE 轮数上限（防主脑死循环改坏自己）。
 pub const MAX_MUTATE_ROUNDS: u32 = 20;
-const CHECK_TIMEOUT_SECS: u64 = 180;
+/// `cargo check --release` 看门狗：沙箱是全新 target，首次全量编译可能超过 3 分钟，
+/// 自动回路会在每次 edit 后跑 check，故放宽到 10 分钟（只提上限，不收紧手动路径）。
+const CHECK_TIMEOUT_SECS: u64 = 600;
 const TEST_TIMEOUT_SECS: u64 = 900;
 const BUILD_TIMEOUT_SECS: u64 = 1800;
 
@@ -130,8 +132,9 @@ fn kill_tree(pid: u32) {
 }
 
 /// 阻塞执行命令并流式回传日志，超时强杀。返回结构化结果（不 panic）。
+/// `app=None` 时只捕获输出不 emit（供测试/无 UI 环境跑真实门禁）。
 fn run_streaming(
-    app: &tauri::AppHandle,
+    app: Option<&tauri::AppHandle>,
     mut cmd: Command,
     stage: &str,
     timeout_secs: u64,
@@ -148,6 +151,7 @@ fn run_streaming(
             }
         }
     };
+    let app = app.cloned();
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut handles = Vec::new();
     let pipes: Vec<(String, Box<dyn std::io::Read + Send>)> = {
@@ -172,10 +176,12 @@ fn run_streaming(
                     Ok(l) => l,
                     Err(_) => break,
                 };
-                let _ = app.emit(
-                    "evolve://log",
-                    serde_json::json!({ "stage": stage, "stream": stream_name, "line": line }),
-                );
+                if let Some(a) = &app {
+                    let _ = a.emit(
+                        "evolve://log",
+                        serde_json::json!({ "stage": stage, "stream": stream_name, "line": line }),
+                    );
+                }
                 if let Ok(mut v) = lines.lock() {
                     v.push(line);
                     if v.len() > 80 {
@@ -249,7 +255,26 @@ pub async fn evolve_compile_check(app: tauri::AppHandle) -> Result<CompileOutcom
         cmd.env(k, v);
     }
     let stage = "check".to_string();
-    let out = tokio::task::spawn_blocking(move || run_streaming(&app, cmd, &stage, CHECK_TIMEOUT_SECS))
+    let out = tokio::task::spawn_blocking(move || run_streaming(Some(&app), cmd, &stage, CHECK_TIMEOUT_SECS))
+        .await
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let _ = crate::evolve::note_state(out.stage.clone());
+    Ok(out)
+}
+
+/// 与 `evolve_compile_check` 相同，但不 emit 日志（供无 UI 环境的测试/冒烟跑真实门禁）。
+pub(crate) async fn evolve_compile_check_nostream(
+    session_dir: std::path::PathBuf,
+) -> Result<CompileOutcome, AppError> {
+    let session = std::path::PathBuf::from(session_dir);
+    let mut cmd = Command::new(cargo_bin());
+    cmd.args(["check", "--release", "--offline"])
+        .current_dir(repo_src_tauri(&session));
+    for (k, v) in sandbox_env(&session) {
+        cmd.env(k, v);
+    }
+    let stage = "check".to_string();
+    let out = tokio::task::spawn_blocking(move || run_streaming(None, cmd, &stage, CHECK_TIMEOUT_SECS))
         .await
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let _ = crate::evolve::note_state(out.stage.clone());
@@ -268,7 +293,7 @@ pub async fn evolve_compile_test(app: tauri::AppHandle) -> Result<CompileOutcome
         cmd.env(k, v);
     }
     let stage = "test".to_string();
-    let out = tokio::task::spawn_blocking(move || run_streaming(&app, cmd, &stage, TEST_TIMEOUT_SECS))
+    let out = tokio::task::spawn_blocking(move || run_streaming(Some(&app), cmd, &stage, TEST_TIMEOUT_SECS))
         .await
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let _ = crate::evolve::note_state(out.stage.clone());
@@ -287,7 +312,7 @@ pub async fn evolve_frontend_build(app: tauri::AppHandle) -> Result<CompileOutco
         cmd.env(k, v);
     }
     let stage = "frontend-build".to_string();
-    let out = tokio::task::spawn_blocking(move || run_streaming(&app, cmd, &stage, BUILD_TIMEOUT_SECS))
+    let out = tokio::task::spawn_blocking(move || run_streaming(Some(&app), cmd, &stage, BUILD_TIMEOUT_SECS))
         .await
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let _ = crate::evolve::note_state(out.stage.clone());
@@ -341,7 +366,7 @@ pub async fn evolve_build_patch(app: tauri::AppHandle) -> Result<crate::evolve::
             cmd.env(k, v);
         }
         let stage = "frontend-build".to_string();
-        tokio::task::spawn_blocking(move || run_streaming(&app, cmd, &stage, BUILD_TIMEOUT_SECS))
+        tokio::task::spawn_blocking(move || run_streaming(Some(&app), cmd, &stage, BUILD_TIMEOUT_SECS))
             .await
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?
     };
@@ -360,7 +385,7 @@ pub async fn evolve_build_patch(app: tauri::AppHandle) -> Result<crate::evolve::
             cmd.env(k, v);
         }
         let stage = "build".to_string();
-        tokio::task::spawn_blocking(move || run_streaming(&app, cmd, &stage, BUILD_TIMEOUT_SECS))
+        tokio::task::spawn_blocking(move || run_streaming(Some(&app), cmd, &stage, BUILD_TIMEOUT_SECS))
             .await
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?
     };

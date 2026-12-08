@@ -104,6 +104,33 @@ export const useEvolveStore = defineStore("evolve", {
       }
     },
 
+    /** 全自动进化回路：AI 在沙箱里自己 list/read/edit/check，编译通过后可自动出包 */
+    async autoRun(brief: string, autoFinish = true) {
+      const toast = useToastStore();
+      if (this.busy) return;
+      this.busy = true;
+      this.runningStage = "auto";
+      this.log = [];
+      this.result = null;
+      try {
+        const r = await api.evolveAutoRun(brief.trim() || null, 16, autoFinish);
+        await this.refreshStatus();
+        await this.loadResult();
+        if (r.ok && r.patchZip) {
+          toast.push(`🤖 自动进化完成：改 ${r.edits} 处，补丁包已生成，等待授权应用`, 9000);
+        } else if (r.ok) {
+          toast.push(`🤖 沙箱编译已通过（${r.edits} 处改动），可继续跑测试/出包`, 8000);
+        } else {
+          toast.push(`自动进化未完成：${r.lastError || r.summary || "未知原因"}`, 9000);
+        }
+      } catch (e) {
+        toast.push(`自动进化失败：${errMsg(e)}`, 8000);
+      } finally {
+        this.busy = false;
+        this.runningStage = "";
+      }
+    },
+
     /** 通用跑一段变异编译门禁，并把流式日志接到 log */
     async _run(stage: string, fn: () => Promise<unknown>): Promise<boolean> {
       const toast = useToastStore();

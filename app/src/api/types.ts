@@ -1067,6 +1067,19 @@ export interface EvolveResult {
   ts?: number;
 }
 
+/** 自动进化回路（evolve_auto_run）收尾报告 */
+export interface EvolveAutoReport {
+  sessionId: string;
+  ok: boolean;
+  steps: number;
+  edits: number;
+  lastCheckOk: boolean;
+  summary: string;
+  lastError: string | null;
+  patchZip: string | null;
+  state: string;
+}
+
 /** 模块二 · Rust 补丁失败明细 */
 export interface RustPatchFailure {
   index: number;

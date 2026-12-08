@@ -207,7 +207,8 @@ const BOOTSTRAP_SYSTEM: &str = "你是 WebToExeLhm 平台（Tauri 2 + Vue 3 + Ru
 可直接替换原文件；4) 不要输出无关文件，不要省略代码。";
 
 /// 挑选可用的副大脑配置：优先 API 兜底，其次主网关，最后内置免费池（免配置）。
-fn pick_brain_config() -> crate::brain::BrainConfig {
+/// `pub(crate)`：自进化自动回路（`evolve::agent`）复用同一套选模逻辑。
+pub(crate) fn pick_brain_config() -> crate::brain::BrainConfig {
     use crate::brain::{BrainConfig, FREE_POOL_MARKER};
     let saved = crate::brain::load_config();
     let fb = &saved.api_fallback;

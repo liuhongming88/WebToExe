@@ -30,6 +30,8 @@ const stateLabel = computed(() => {
 const ACTIVE_STATES = ["mutating", "compiling", "testing", "packaging"];
 const TERMINAL_STATES = ["applied", "failed_rolled_back", "rejected", "failed"];
 const canStart = computed(() => !evolve.busy && (!evolve.session || TERMINAL_STATES.includes(evolve.session.state)));
+/** 全自动回路：活跃会话可续跑，终态/无会话则按目标新开；待授权时先处理上一轮 */
+const canAuto = computed(() => !evolve.busy && !evolve.awaitingApproval);
 const canMutate = computed(
   () => !!evolve.session && !evolve.busy && ["mutating", "compiling", "testing"].includes(evolve.session.state),
 );
@@ -44,6 +46,24 @@ function logText() {
 async function start() {
   await evolve.start(brief.value);
   if (evolve.session && evolve.session.state !== "failed") brief.value = "";
+}
+
+/** 全自动进化：AI 在影子沙箱里自查自改自纠错，编译通过后自动跑测试并出补丁包 */
+async function autoRunAll() {
+  const b = brief.value.trim();
+  if (!b && !evolve.session) {
+    toast.push("请先填写进化目标（一句话说明要改什么）。");
+    return;
+  }
+  if (
+    !window.confirm(
+      "全自动进化会让 AI 在影子沙箱里自动改码并反复跑 cargo check，可能耗时 10 分钟以上，期间请勿关闭应用。继续？",
+    )
+  ) {
+    return;
+  }
+  await evolve.autoRun(b, true);
+  if (evolve.session) brief.value = "";
 }
 
 /** 放弃本次进化（清理影子沙箱）；用于卡在 mutating / 错过审批事件的会话。 */
@@ -68,7 +88,9 @@ onMounted(async () => {
     <p class="note">
       把「主脑改自己代码」收敛为不可绕过的安全链路：只能改影子沙箱副本 → 沙箱内
       <code>cargo check/test</code> 全绿 → 生成 <code>patch.zip</code> → 人类授权重启 →
-      崩溃自动回滚 <code>.bak</code>。绝不动运行中的主程序。
+      崩溃自动回滚 <code>.bak</code>。绝不动运行中的主程序。<br />
+      点「🤖 全自动进化」：AI 在沙箱里自己定位 → 读码 → 打补丁 → 跑 check，编译不过就读报错继续改；
+      通过后自动跑测试并出补丁包，<b>仍必须人类授权才会应用</b>。
     </p>
 
     <div class="pub-form">
@@ -81,6 +103,9 @@ onMounted(async () => {
             type="text"
             placeholder="例：为支持新视觉模型，升级 brain.rs 的视觉路由"
           />
+          <button class="btn" :disabled="!canAuto" @click="autoRunAll">
+            {{ evolve.runningStage === "auto" ? "自动进化中…" : "🤖 全自动进化" }}
+          </button>
           <button class="btn primary" :disabled="!canStart" @click="start">
             {{ evolve.busy && evolve.runningStage === "cloning" ? "克隆中…" : "开始进化" }}
           </button>
