@@ -1,12 +1,12 @@
 ---
 name: eng_router
-description: 工程流程总路由器：先识别任务类型（写新功能 / 修 Bug / 评审 / 安全 / 架构 / 术语 / 验收 / 方案压力测试 / C++ 规范 / 大文件拆分），再只加载最匹配的 1–3 个工程流程技能（共 11 个：tdd / debugger / code-review / security-review / codebase-design / domain-modeling / improve-codebase-architecture / verification-loop / grilling / cpp-coding-standards / qt-cpp-split-tu）。
+description: 工程流程总路由器：先识别任务类型（写新功能 / 修 Bug / 评审 / 安全 / 架构 / 术语 / 验收 / 方案压力测试 / C++ 规范 / 大文件拆分 / 代码库级 Issue 端到端解决），再只加载最匹配的 1–3 个工程流程技能（共 12 个：tdd / debugger / code-review / security-review / codebase-design / codebase-issue-solver / domain-modeling / improve-codebase-architecture / verification-loop / grilling / cpp-coding-standards / qt-cpp-split-tu）。
 displayName: 工程流程技能路由
 ---
 
 # 工程流程技能路由（Engineering-Process Router）
 
-本技能包把 11 个工程流程纪律技能（源自 fusion-core Agent 内核，已转为平台原生技能包）收敛到一个入口。
+本技能包把 12 个工程流程纪律技能（源自 fusion-core Agent 内核，已转为平台原生技能包）收敛到一个入口。
 它的价值不是"多一套流程"，而是把"怎么干活"从"模型凭心情即兴"变成"按任务类型锁定纪律、按需加载"。
 
 ## 铁律（违反任意一条都算失败）
@@ -33,6 +33,7 @@ displayName: 工程流程技能路由
 | 「拷问我的方案 / 这计划经得起推敲吗 / 压力测试想法」 | `grilling` | — |
 | 「写 / 评审 / 重构 C++ 代码」+ 要现代规范 | `cpp-coding-standards` | `code-review` |
 | 「这个 .cpp 上千行太乱 / 按主题拆成多个编译单元」 | `qt-cpp-split-tu` | `cpp-coding-standards` |
+| 「端到端把这个工程 Issue 修好 / 重构这个模块 / 看懂这个十万行库 / 定位该改哪」 | `codebase-issue-solver` | `debugger`（要采集运行时证据时）/ `verification-loop`（收尾验收） |
 | 「做个游戏 / 修玩法 / 调物理 / 游戏引擎」 | —（不走本路由） | 转交 `gamedev_router` |
 
 ## 技能索引（11 个，id 原样）
@@ -44,6 +45,7 @@ displayName: 工程流程技能路由
 | `code-review` | 通用代码评审：正确性 / 可维护性 / 性能 / 测试 / 结构 | 评审 MR / PR / commit / diff |
 | `security-review` | 安全评审：只报可证明可利用的风险，右侧行号 + 范围形式 | 安全 / 漏洞 / 攻击面 |
 | `codebase-design` | 深模块设计：小接口藏大行为，落干净接缝，可测 | 定接口 / 拆模块 / 重构结构 |
+| `codebase-issue-solver` | 代码库级工程 Issue 解决器：自主索引十万行 + 深度重构 + 端到端 Issue 闭环（复现→定位→最小修复→多关验证→提交→产物） | 端到端修工程 Issue / 看懂大库 / 深度重构 |
 | `domain-modeling` | 领域建模：梳理业务术语、写 GLOSSARY.md、定领域边界 | 术语 / 概念对齐 |
 | `improve-codebase-architecture` | 架构摩擦扫描，提案"加深模块"的重构机会 | 架构改进清单 / 优化 |
 | `verification-loop` | 六阶段验收：build / type-check / lint / 测试覆盖率 / 安全 grep / diff 复核 → PASS-FAIL 报告 | 发布前 / 质量门禁 |

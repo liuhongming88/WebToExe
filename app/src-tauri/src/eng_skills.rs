@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 /// 技能包版本：换新版技能包（上游 fusion-core 技能更新）时 +1，启动会把旧包整包覆盖。
-pub const PACK_VERSION: u32 = 1;
+pub const PACK_VERSION: u32 = 2;
 
 /// 路由技能 id（内置散装技能，正文在 resources/eng/_router.md）。
 pub const ROUTER_ID: &str = "eng_router";
@@ -28,10 +28,12 @@ pub fn pack_dir() -> PathBuf {
 }
 
 /// 全部技能：(id, SKILL.md 全文)。编译期 include_str，安装包即自带，不依赖额外磁盘资源。
-pub fn skills() -> [(&'static str, &'static str); 11] {
+pub fn skills() -> [(&'static str, &'static str); 12] {
     [
         ("code-review", include_str!("../resources/eng/code-review/SKILL.md")),
         ("codebase-design", include_str!("../resources/eng/codebase-design/SKILL.md")),
+        // 代码库级工程 Issue 解决器：自主索引十万行 + 深度重构 + 端到端 Issue 闭环（平台自研，本地化技能）
+        ("codebase-issue-solver", include_str!("../resources/eng/codebase-issue-solver/SKILL.md")),
         ("cpp-coding-standards", include_str!("../resources/eng/cpp-coding-standards/SKILL.md")),
         ("debugger", include_str!("../resources/eng/debugger/SKILL.md")),
         ("domain-modeling", include_str!("../resources/eng/domain-modeling/SKILL.md")),
@@ -96,13 +98,14 @@ mod tests {
     #[test]
     fn pack_has_all_disciplines() {
         let all = skills();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 12);
         for id in [
             "tdd",
             "debugger",
             "code-review",
             "security-review",
             "codebase-design",
+            "codebase-issue-solver",
             "domain-modeling",
             "improve-codebase-architecture",
             "verification-loop",
@@ -153,7 +156,7 @@ mod tests {
     /// 这两份过去靠手工复制，`cpp-coding-standards` 就漂移过（资源 5.1KB / 上游 15.6KB）。
     /// 除刻意本地化的技能外，其余必须逐字节一致；不一致时构建期测试直接失败，
     /// 逼开发者先跑 `app/scripts/sync-eng-skills.mjs`，避免安装包里悄悄带着旧纪律。
-    const LOCALIZED_SKILLS: &[&str] = &["cpp-coding-standards"];
+    const LOCALIZED_SKILLS: &[&str] = &["cpp-coding-standards", "codebase-issue-solver"];
 
     fn upstream_dir() -> PathBuf {
         // CARGO_MANIFEST_DIR = app/src-tauri；上游在仓库根的 agents/fusion-core/skills
