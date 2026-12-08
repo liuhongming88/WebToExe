@@ -71,6 +71,18 @@ pub async fn lsp_completion(root: String, uri: String, line: i32, character: i32
     manager().completion(&root, &uri, line, character).await
 }
 
+/// 文档内符号大纲：`textDocument/documentSymbol`。
+#[tauri::command]
+pub async fn lsp_document_symbol(root: String, uri: String) -> Result<Value, AppError> {
+    manager().document_symbol(&root, &uri).await
+}
+
+/// 跨文件符号检索：`workspace/symbol`（按 query 找全局符号）。
+#[tauri::command]
+pub async fn lsp_workspace_symbols(root: String, query: String) -> Result<Value, AppError> {
+    manager().workspace_symbols(&root, &query).await
+}
+
 /// 诊断快照：`publishDiagnostics` 通知写入后读取。
 #[tauri::command]
 pub async fn lsp_diagnostics(root: String, uri: String) -> Result<Value, AppError> {

@@ -636,6 +636,8 @@ pub fn run() {
             commands::lsp::lsp_hover,
             commands::lsp::lsp_completion,
             commands::lsp::lsp_diagnostics,
+            commands::lsp::lsp_document_symbol,
+            commands::lsp::lsp_workspace_symbols,
             // 逐 hunk Diff 审阅：只读分块 + 按决定原子写回
             commands::patch::compute_diff_hunks,
             commands::patch::apply_diff_hunks,

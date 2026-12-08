@@ -35,6 +35,8 @@ pub enum LspLanguage {
     TypeScript,
     Python,
     Vue,
+    Go,
+    Cpp,
 }
 
 impl LspLanguage {
@@ -44,6 +46,8 @@ impl LspLanguage {
             "typescript" | "ts" | "javascript" | "js" | "tsx" | "jsx" => Some(Self::TypeScript),
             "python" | "py" => Some(Self::Python),
             "vue" | "vue-ts" | "vue-tsserver" => Some(Self::Vue),
+            "go" | "golang" => Some(Self::Go),
+            "c" | "cpp" | "cc" | "cxx" | "h" | "hpp" | "clangd" => Some(Self::Cpp),
             _ => None,
         }
     }
@@ -54,6 +58,8 @@ impl LspLanguage {
             Self::TypeScript => "typescript",
             Self::Python => "python",
             Self::Vue => "vue",
+            Self::Go => "go",
+            Self::Cpp => "cpp",
         }
     }
 
@@ -63,6 +69,8 @@ impl LspLanguage {
             Self::TypeScript => Some("tsserver"),
             Self::Python => Some("pyright"),
             Self::Vue => Some("vue-tsserver"),
+            Self::Go => Some("gopls"),
+            Self::Cpp => Some("clangd"),
         }
     }
 
@@ -72,6 +80,8 @@ impl LspLanguage {
             Self::TypeScript => vec!["--stdio"],
             Self::Python => vec![],
             Self::Vue => vec![],
+            Self::Go => vec![],
+            Self::Cpp => vec!["--background-index=false"],
         }
     }
 
@@ -258,6 +268,26 @@ impl LspSession {
         .await
     }
 
+    /// 文档内符号大纲：`textDocument/documentSymbol`（跨文件重构前先看本文件结构）。
+    async fn document_symbol(&self, uri: &str) -> Result<Value, AppError> {
+        if !self.initialized.load(Ordering::SeqCst) {
+            return Err(AppError::new("LSP_NOT_INITIALIZED", "LSP 会话未完成 initialize"));
+        }
+        self.request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await
+    }
+
+    /// 跨文件符号检索：`workspace/symbol`（按 query 找全局符号，跨文件重构刚需）。
+    async fn workspace_symbols(&self, query: &str) -> Result<Value, AppError> {
+        if !self.initialized.load(Ordering::SeqCst) {
+            return Err(AppError::new("LSP_NOT_INITIALIZED", "LSP 会话未完成 initialize"));
+        }
+        self.request("workspace/symbol", json!({ "query": query })).await
+    }
+
     async fn diagnostics(&self, uri: &str) -> Result<Value, AppError> {
         if !self.initialized.load(Ordering::SeqCst) {
             return Err(AppError::new("LSP_NOT_INITIALIZED", "LSP 会话未完成 initialize"));
@@ -424,6 +454,18 @@ impl LspSessionManager {
         s.completion(uri, line, character).await
     }
 
+    pub async fn document_symbol(&self, root: &str, uri: &str) -> Result<Value, AppError> {
+        let handle = self.acquire(root).await?;
+        let s: &LspSession = &*handle;
+        s.document_symbol(uri).await
+    }
+
+    pub async fn workspace_symbols(&self, root: &str, query: &str) -> Result<Value, AppError> {
+        let handle = self.acquire(root).await?;
+        let s: &LspSession = &*handle;
+        s.workspace_symbols(query).await
+    }
+
     pub async fn diagnostics(&self, root: &str, uri: &str) -> Result<Value, AppError> {
         let handle = self.acquire(root).await?;
         let s: &LspSession = &*handle;
@@ -445,5 +487,15 @@ mod tests {
     #[test]
     fn probe_unsupported_language_is_rejected() {
         assert!(LspLanguage::from_id("unknown-lang-xyz").is_none());
+    }
+
+    #[test]
+    fn parses_go_and_cpp_languages() {
+        assert_eq!(LspLanguage::from_id("go"), Some(LspLanguage::Go));
+        assert_eq!(LspLanguage::from_id("golang"), Some(LspLanguage::Go));
+        assert_eq!(LspLanguage::from_id("cpp"), Some(LspLanguage::Cpp));
+        assert_eq!(LspLanguage::from_id("clangd"), Some(LspLanguage::Cpp));
+        assert_eq!(LspLanguage::Go.server_binary(), Some("gopls"));
+        assert_eq!(LspLanguage::Cpp.server_binary(), Some("clangd"));
     }
 }

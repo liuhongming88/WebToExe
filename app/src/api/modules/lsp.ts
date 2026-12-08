@@ -20,13 +20,15 @@ export interface LspProbeOutcome {
   binary: string;
 }
 
-/** 语言 → LSP languageId（优先级口径：TS/JS → Rust → Vue → Python → Python 生态）。 */
+/** 语言 → LSP languageId（优先级口径：TS/JS → Rust → Vue → Python → Go → C/Cpp）。 */
 export function toLspLanguageId(language: string): string {
   const t = (language || "").trim().toLowerCase();
   if (["rust", "rs"].includes(t)) return "rust";
   if (["ts", "tsx", "js", "jsx", "typescript", "javascript"].includes(t)) return "typescript";
   if (["vue", "vuescript"].includes(t)) return "vue";
   if (["py", "python"].includes(t)) return "python";
+  if (["go", "golang"].includes(t)) return "go";
+  if (["c", "cpp", "cc", "cxx", "h", "hpp", "clangd"].includes(t)) return "cpp";
   // 默认走 Rust 内建 Server，保证「可定位」而非直接报错。
   return "rust";
 }
@@ -53,5 +55,9 @@ export const lspApi = {
     invoke<unknown>("lsp_hover", { root, uri, line, character }),
   completion: (root: string, uri: string, line: number, character: number) =>
     invoke<unknown>("lsp_completion", { root, uri, line, character }),
+  documentSymbol: (root: string, uri: string) =>
+    invoke<unknown>("lsp_document_symbol", { root, uri }),
+  workspaceSymbols: (root: string, query: string) =>
+    invoke<unknown>("lsp_workspace_symbols", { root, query }),
   diagnostics: (root: string, uri: string) => invoke<unknown>("lsp_diagnostics", { root, uri }),
 };
