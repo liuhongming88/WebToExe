@@ -101,6 +101,20 @@ pub enum ExhaustedDim {
     Cost,
 }
 
+impl ExhaustedDim {
+    /// 友好中文标签（用于判停消息/任务状态展示，区分「额度」与「预算」口径）。
+    /// 平台任务预算维度：Token 预算 / 墙钟 / 轮次 / 金额。上游「免费额度用尽」
+    /// 是另一概念（gateway usage），由前端 usage.exhausted 独立展示。
+    pub fn label_cn(self) -> &'static str {
+        match self {
+            ExhaustedDim::Tokens => "Token 预算",
+            ExhaustedDim::WallClock => "墙钟时间",
+            ExhaustedDim::Rounds => "轮次",
+            ExhaustedDim::Cost => "金额",
+        }
+    }
+}
+
 /// 预算判定结果
 #[derive(Debug, Clone, PartialEq)]
 pub enum BudgetVerdict {
@@ -272,6 +286,14 @@ fn ratio_of(used: u64, limit: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exhausted_dim_label_is_friendly_chinese() {
+        assert_eq!(ExhaustedDim::Tokens.label_cn(), "Token 预算");
+        assert_eq!(ExhaustedDim::WallClock.label_cn(), "墙钟时间");
+        assert_eq!(ExhaustedDim::Rounds.label_cn(), "轮次");
+        assert_eq!(ExhaustedDim::Cost.label_cn(), "金额");
+    }
 
     fn limits(rounds: u32, tokens: u64) -> BudgetLimits {
         BudgetLimits {

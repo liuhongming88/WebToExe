@@ -56,8 +56,9 @@ fn exhausted_signal(dim: ExhaustedDim, snap: &BudgetSnapshot) -> StopSignal {
     StopSignal {
         reason: StopReason::BudgetExhausted,
         message: format!(
-            "任务预算耗尽（{dim:?}）：已用 {} 轮 / {} 秒，最高维度占用 {:.0}%。已停止，\
+            "任务预算耗尽（{}）：已用 {} 轮 / {} 秒，最高维度占用 {:.0}%。已停止，\
              调大 %APPDATA%/WebToExeLhm/budget.json 的 limits 后可重试。",
+            dim.label_cn(),
             snap.spent.rounds,
             snap.spent.wall_ms / 1000,
             snap.ratio * 100.0
