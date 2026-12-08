@@ -93,6 +93,26 @@ pub async fn evolve_auto_run(
     max_steps: Option<u32>,
     auto_finish: Option<bool>,
 ) -> Result<AutoReport, AppError> {
+    run_core(Some(&app), brief, max_steps, auto_finish).await
+}
+
+/// CLI/headless 入口：无 AppHandle 跑一轮自动进化（不 emit UI 日志，auto_finish 走无流测试）。
+/// 供 `wte-evolve-cli` bin 与自动化测试复用；出包（签名私钥）仍只属 GUI 路径。
+pub async fn cli_run(
+    brief: Option<String>,
+    max_steps: Option<u32>,
+    auto_finish: Option<bool>,
+) -> Result<AutoReport, AppError> {
+    run_core(None, brief, max_steps, auto_finish).await
+}
+
+/// 公共核心：`Some(app)` = GUI（emit + test + 出包）；`None` = CLI/测试（nosstream test）。
+async fn run_core(
+    app: Option<&tauri::AppHandle>,
+    brief: Option<String>,
+    max_steps: Option<u32>,
+    auto_finish: Option<bool>,
+) -> Result<AutoReport, AppError> {
     if AUTO_RUNNING.swap(true, Ordering::SeqCst) {
         return Err(AppError::new(
             "EVOLVE_BUSY",
@@ -109,34 +129,56 @@ pub async fn evolve_auto_run(
 
     let session = ensure_session(brief).await?;
     let steps = max_steps.unwrap_or(DEFAULT_MAX_STEPS).clamp(1, 40);
-    let mut rep = run_auto_loop(Some(&app), &session, steps).await;
+    let mut rep = run_auto_loop(app, &session, steps).await;
 
     if rep.ok && auto_finish.unwrap_or(false) {
-        emit_agent_log(Some(&app), "🧪 编译通过，自动跑 cargo test --lib（全绿门禁）…".to_string());
-        match crate::evolve::compile::evolve_compile_test(app.clone()).await {
-            Ok(t) if t.ok => {
-                emit_agent_log(Some(&app), "📦 测试通过，开始前端构建 + release 构建 + 签名出包…".to_string());
-                match crate::evolve::compile::evolve_build_patch(app.clone()).await {
-                    Ok(s) => {
-                        rep.patch_zip = s.patch_zip.clone();
-                        rep.state = s.state.clone();
-                        if rep.summary.is_empty() {
-                            rep.summary = "自动进化完成，补丁包已生成，等待人类授权".into();
+        match app {
+            Some(a) => {
+                emit_agent_log(Some(a), "🧪 编译通过，自动跑 cargo test --lib（全绿门禁）…".to_string());
+                match crate::evolve::compile::evolve_compile_test(a.clone()).await {
+                    Ok(t) if t.ok => {
+                        emit_agent_log(Some(a), "📦 测试通过，开始前端构建 + release 构建 + 签名出包…".to_string());
+                        match crate::evolve::compile::evolve_build_patch(a.clone()).await {
+                            Ok(s) => {
+                                rep.patch_zip = s.patch_zip.clone();
+                                rep.state = s.state.clone();
+                                if rep.summary.is_empty() {
+                                    rep.summary = "自动进化完成，补丁包已生成，等待人类授权".into();
+                                }
+                            }
+                            Err(e) => {
+                                rep.ok = false;
+                                rep.last_error = Some(format!("自动出包失败：{} {}", e.code, e.message));
+                            }
                         }
+                    }
+                    Ok(t) => {
+                        rep.ok = false;
+                        rep.last_error = Some(format!("cargo test 未通过：{}", truncate_chars(&t.tail, 3000)));
                     }
                     Err(e) => {
                         rep.ok = false;
-                        rep.last_error = Some(format!("自动出包失败：{} {}", e.code, e.message));
+                        rep.last_error = Some(format!("cargo test 启动失败：{}", e.message));
                     }
                 }
             }
-            Ok(t) => {
-                rep.ok = false;
-                rep.last_error = Some(format!("cargo test 未通过：{}", truncate_chars(&t.tail, 3000)));
-            }
-            Err(e) => {
-                rep.ok = false;
-                rep.last_error = Some(format!("cargo test 启动失败：{}", e.message));
+            None => {
+                let session_dir = PathBuf::from(&session.session_dir);
+                match crate::evolve::compile::evolve_compile_test_nostream(session_dir).await {
+                    Ok(t) if t.ok => {
+                        if rep.summary.is_empty() {
+                            rep.summary = "自动进化完成，编译与测试全绿".into();
+                        }
+                    }
+                    Ok(t) => {
+                        rep.ok = false;
+                        rep.last_error = Some(format!("cargo test 未通过：{}", truncate_chars(&t.tail, 3000)));
+                    }
+                    Err(e) => {
+                        rep.ok = false;
+                        rep.last_error = Some(format!("cargo test 启动失败：{}", e.message));
+                    }
+                }
             }
         }
     }
@@ -631,6 +673,9 @@ fn emit_agent_log(app: Option<&tauri::AppHandle>, line: String) {
             "evolve://log",
             json!({ "stage": "agent", "stream": "info", "line": line }),
         );
+    } else {
+        // CLI/测试：无 UI 可 emit，落到 stderr 便于诊断进度（不阻塞，测试默认捕获）。
+        eprintln!("[evolve-agent] {line}");
     }
 }
 

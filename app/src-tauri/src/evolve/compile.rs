@@ -243,11 +243,139 @@ fn repo_app(session: &Path) -> PathBuf {
     crate::evolve::sandbox::repo_dir(session).join("app")
 }
 
+/// 确保沙箱前端产物 `app/dist` 存在（Tauri `generate_context!` 编译期要求 frontendDist 存在）。
+/// 确保沙箱构建产物齐备（Tauri `generate_context!`/build script 在编译期要求：
+/// ① `frontendDist`（`app/dist`）存在；② `externalBin` launcher 在
+/// `src-tauri/target/release/wte-evolve-launcher.exe-<triple>.exe` 存在）。
+/// 沙箱是 git clone，不含 gitignore 的构建产物 → 基线 `cargo check` 必失败，模型再改也过不了。
+/// 幂等：已存在则跳过；launcher 从活仓库复制（发行版无源码时无 launcher 可复制，报错提示）。
+fn ensure_build_artifacts(session: &Path) -> Result<(), AppError> {
+    let app = repo_app(session);
+
+    // ① 前端产物 dist
+    let dist = app.join("dist");
+    if !dist.join("index.html").exists() {
+        crate::evolve::sandbox::ensure_node_modules(session)?;
+        let mut cmd = Command::new(resolve_npm());
+        cmd.args(["run", "build"]).current_dir(&app);
+        for (k, v) in sandbox_env(session) {
+            cmd.env(k, v);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| AppError::internal().with_detail(format!("无法启动 npm run build：{e}")))?;
+        if !out.status.success() {
+            let tail: String = String::from_utf8_lossy(&out.stderr).chars().take(1200).collect();
+            return Err(AppError::new("EVOLVE_NO_DIST", format!("沙箱前端构建失败：{tail}")));
+        }
+    }
+
+    // ② externalBin launcher：Tauri build script 按 target triple 在 src-tauri/target/release 查找
+    let launcher_dir = app.join("src-tauri").join("target").join("release");
+    let launcher_needed = launcher_dir
+        .read_dir()
+        .map(|mut d| d.any(|e| {
+            e.map(|x| {
+                let n = x.file_name().to_string_lossy().to_string();
+                n.starts_with("wte-evolve-launcher.exe-") && n.ends_with(".exe")
+            })
+            .unwrap_or(false)
+        }))
+        .unwrap_or(false);
+    if !launcher_needed {
+        let Some(live) = crate::evolve::sandbox::live_repo_root() else {
+            return Err(AppError::new(
+                "EVOLVE_NO_LAUNCHER",
+                "沙箱缺 externalBin 启动器且无活仓库可复制（发行版需先绑定源码目录并构建过 launcher）",
+            ));
+        };
+        let live_launcher_dir = live.join("app").join("src-tauri").join("target").join("release");
+        let copied = live_launcher_dir
+            .read_dir()
+            .map_err(|e| AppError::internal().with_detail(format!("读活仓库 launcher 目录失败：{e}")))?
+            .filter_map(|e| e.ok())
+            .find_map(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with("wte-evolve-launcher.exe-") && n.ends_with(".exe") {
+                    Some((e.path(), n))
+                } else {
+                    None
+                }
+            })
+            .map(|(src, n)| {
+                std::fs::create_dir_all(&launcher_dir).ok();
+                std::fs::copy(src, launcher_dir.join(&n))
+                    .map_err(|x| AppError::internal().with_detail(format!("复制 launcher 失败：{x}")))
+            })
+            .transpose()?
+            .is_some();
+        if !copied {
+            return Err(AppError::new(
+                "EVOLVE_NO_LAUNCHER",
+                "活仓库未找到已构建的 wte-evolve-launcher.exe-<triple>.exe（请先 `cargo build --release` 构建 launcher）",
+            ));
+        }
+    }
+
+    // ③ resources 下被 .gitignore 忽略的构建产物（web-to-exe.sig、bin/*.dll、apk-signing-key.pem 等）。
+    // Tauri build/updater 在编译期要求这些文件存在；一次性从活仓库复制，避免逐个补漏。
+    if let Some(live) = crate::evolve::sandbox::live_repo_root() {
+        copy_ignored_resources(&live, session)?;
+    }
+
+    Ok(())
+}
+
+/// 复制活仓库 `resources/` 下被 .gitignore 忽略的构建产物到沙箱（幂等：已存在跳过）。
+/// 用 `git ls-files --others --ignored --exclude-standard` 精确列出，不碰 target/node_modules。
+fn copy_ignored_resources(live: &Path, session: &Path) -> Result<(), AppError> {
+    let git = crate::evolve::sandbox::git_bin();
+    let out = Command::new(&git)
+        .current_dir(live)
+        .args([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            "app/src-tauri/resources",
+        ])
+        .output()
+        .map_err(|e| AppError::internal().with_detail(format!("git ls-files --ignored 失败：{e}")))?;
+    if !out.status.success() {
+        return Ok(()); // 非 git 环境或异常：跳过（dist/launcher 已尽力）
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let rel = line.trim();
+        if rel.is_empty() {
+            continue;
+        }
+        let src = live.join(rel);
+        let dst = repo_app(session).join(rel);
+        if !src.is_file() || dst.exists() {
+            continue;
+        }
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p).ok();
+        }
+        std::fs::copy(&src, &dst)
+            .map_err(|e| AppError::internal().with_detail(format!("复制 {rel} 失败：{e}")))?;
+    }
+    Ok(())
+}
+
 /// 沙箱内 `cargo check --release --offline`。
 #[tauri::command]
 pub async fn evolve_compile_check(app: tauri::AppHandle) -> Result<CompileOutcome, AppError> {
     let s = crate::evolve::current_session()?;
     let session = PathBuf::from(&s.session_dir);
+    // 基线前置：Tauri generate_context/build script 需构建产物齐备（dist + externalBin launcher）。
+    tokio::task::spawn_blocking({
+        let session = session.clone();
+        move || ensure_build_artifacts(&session)
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(e.to_string()))??;
     let mut cmd = Command::new(cargo_bin());
     cmd.args(["check", "--release", "--offline"])
         .current_dir(repo_src_tauri(&session));
@@ -267,6 +395,12 @@ pub(crate) async fn evolve_compile_check_nostream(
     session_dir: std::path::PathBuf,
 ) -> Result<CompileOutcome, AppError> {
     let session = std::path::PathBuf::from(session_dir);
+    tokio::task::spawn_blocking({
+        let session = session.clone();
+        move || ensure_build_artifacts(&session)
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(e.to_string()))??;
     let mut cmd = Command::new(cargo_bin());
     cmd.args(["check", "--release", "--offline"])
         .current_dir(repo_src_tauri(&session));
@@ -286,6 +420,12 @@ pub(crate) async fn evolve_compile_check_nostream(
 pub async fn evolve_compile_test(app: tauri::AppHandle) -> Result<CompileOutcome, AppError> {
     let s = crate::evolve::current_session()?;
     let session = PathBuf::from(&s.session_dir);
+    tokio::task::spawn_blocking({
+        let session = session.clone();
+        move || ensure_build_artifacts(&session)
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(e.to_string()))??;
     let mut cmd = Command::new(cargo_bin());
     cmd.args(["test", "--lib", "--release", "--offline"])
         .current_dir(repo_src_tauri(&session));
@@ -294,6 +434,31 @@ pub async fn evolve_compile_test(app: tauri::AppHandle) -> Result<CompileOutcome
     }
     let stage = "test".to_string();
     let out = tokio::task::spawn_blocking(move || run_streaming(Some(&app), cmd, &stage, TEST_TIMEOUT_SECS))
+        .await
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let _ = crate::evolve::note_state(out.stage.clone());
+    Ok(out)
+}
+
+/// 与 `evolve_compile_test` 相同，但不 emit 日志（供 CLI/测试跑真实 test 门禁）。
+pub(crate) async fn evolve_compile_test_nostream(
+    session_dir: std::path::PathBuf,
+) -> Result<CompileOutcome, AppError> {
+    let session = std::path::PathBuf::from(session_dir);
+    tokio::task::spawn_blocking({
+        let session = session.clone();
+        move || ensure_build_artifacts(&session)
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(e.to_string()))??;
+    let mut cmd = Command::new(cargo_bin());
+    cmd.args(["test", "--lib", "--release", "--offline"])
+        .current_dir(repo_src_tauri(&session));
+    for (k, v) in sandbox_env(&session) {
+        cmd.env(k, v);
+    }
+    let stage = "test".to_string();
+    let out = tokio::task::spawn_blocking(move || run_streaming(None, cmd, &stage, TEST_TIMEOUT_SECS))
         .await
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let _ = crate::evolve::note_state(out.stage.clone());
