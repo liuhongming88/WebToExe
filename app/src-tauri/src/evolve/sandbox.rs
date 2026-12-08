@@ -40,14 +40,31 @@ pub fn target_dir(session: &Path) -> PathBuf {
 }
 
 /// 定位活仓库根：从 `source_root()`（`app/` 目录）向上找 `.git`。
+/// 发行版安装目录无源码可上溯时，兜底到用户在设置页「开发者自举模式」绑定的源码目录。
 pub fn live_repo_root() -> Option<PathBuf> {
-    let app_root = crate::commands::app::source_root()?;
-    let mut cur = Some(app_root.as_path());
+    if let Some(app_root) = crate::commands::app::source_root() {
+        if let Some(repo) = find_git_ancestor(&app_root) {
+            return Some(repo);
+        }
+    }
+    let bound = crate::bootstrap::load_config().source_root;
+    let bound = bound.trim();
+    if !bound.is_empty() {
+        if let Some(repo) = find_git_ancestor(Path::new(bound)) {
+            return Some(repo);
+        }
+    }
+    None
+}
+
+/// 从 `start` 逐级向上找含 `.git` 的目录（纯函数、可测）。
+fn find_git_ancestor(start: &Path) -> Option<PathBuf> {
+    let mut cur = Some(start.to_path_buf());
     while let Some(p) = cur {
         if p.join(".git").is_dir() {
-            return Some(p.to_path_buf());
+            return Some(p);
         }
-        cur = p.parent();
+        cur = p.parent().map(|x| x.to_path_buf());
     }
     None
 }
@@ -136,7 +153,7 @@ pub fn git_clone(session: &Path) -> Result<PathBuf, AppError> {
     let repo = live_repo_root().ok_or_else(|| {
         AppError::new(
             "EVOLVE_NO_REPO",
-            "未找到平台源码 git 仓库（发行版无源码，无法自进化）",
+            "未找到平台源码 git 仓库：开发机请从源码目录运行；发行版请在设置页「开发者自举模式」绑定平台源码目录后再自进化",
         )
     })?;
     let dest = repo_dir(session);
@@ -342,5 +359,24 @@ mod tests {
     fn parse_status_z_handles_empty_and_truncated() {
         assert!(parse_status_z(b"").is_empty());
         assert!(parse_status_z(b" M").is_empty());
+    }
+
+    #[test]
+    fn find_git_ancestor_walks_up_and_stops_at_git() {
+        let base = std::env::temp_dir().join(format!("wte-evolve-gitroot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("repo/app/src-tauri")).unwrap();
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+
+        // 从深层子目录往上能找到 repo（含 .git）
+        let start = base.join("repo/app/src-tauri");
+        let found = find_git_ancestor(&start).unwrap();
+        assert!(found.ends_with("repo"), "{found:?}");
+
+        // 无 .git 的目录往上找不到
+        std::fs::create_dir_all(base.join("norepo/a/b")).unwrap();
+        assert!(find_git_ancestor(&base.join("norepo/a/b")).is_none());
+
+        std::fs::remove_dir_all(&base).ok();
     }
 }
