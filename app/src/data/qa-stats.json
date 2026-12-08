@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07 22:20",
+  "generatedAt": "2026-12-08 02:21",
   "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2932,
@@ -8,9 +8,9 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 233979,
+  "codeLines": 234107,
   "frontendLines": 116168,
-  "rustLines": 117811,
+  "rustLines": 117939,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1062,
-  "commitsLast7d": 143,
-  "commitsToday": 33,
+  "gitCommits": 1063,
+  "commitsLast7d": 95,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "5eac69f",
+      "date": "2026-12-07",
+      "subject": "docs(qa): 同步 qa-stats 底账——终端重定位 + 预置命令 + 色带缩10px（1084 提交 / 1300 rust 测试）"
+    },
     {
       "hash": "208e07a",
       "date": "2026-12-07",
@@ -66,21 +71,12 @@
       "hash": "fa058b2",
       "date": "2026-12-07",
       "subject": "fix(build): Win32 GUI 中文乱码——orchestrator 编译 GUI 工程改用 GBK 执行字符集"
-    },
-    {
-      "hash": "81758e6",
-      "date": "2026-12-07",
-      "subject": "fix(agent): 补「无收敛」熔断——只读分析通道里「话痨打转」不再循环致死"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-24",
-      "n": 7
-    },
-    {
       "date": "11-25",
-      "n": 37
+      "n": 30
     },
     {
       "date": "11-26",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-07",
-      "n": 33
+      "n": 34
+    },
+    {
+      "date": "12-08",
+      "n": 0
     }
   ],
   "tags": [

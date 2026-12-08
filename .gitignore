@@ -175,3 +175,13 @@ agents/fusion-core/.data/
 agents/fusion-core/test/.tmp/
 # wanwan-brain: external multi-agent brain (not part of main build yet)
 agents/wanwan-brain/
+
+# ===== 根目录临时调试产物（2026-12-07）：一次性 grep/回显文件，绝不入仓库 =====
+/tmp_*
+/report.md
+/stats.json
+/build-release-*.log
+/vitest*.log
+
+# 死资产：kid-icon.png 3.0MB，全项目零引用（图标走 kid.ico / kid-32.png）
+/app/src-tauri/icons/kid-icon.png
