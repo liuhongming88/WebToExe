@@ -36,6 +36,7 @@ import { isModernWebTarget, judgeModernWeb } from "../utils/modernWeb";
 import { auditSummary, designGate } from "../utils/designAudit";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
+import { toolOutputKind, truncateToolOutput } from "../utils/outputHygiene";
 // A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
 import { hasChanges, takeChangeSummary } from "./writeGuard";
 // L7：同目标多路径择优 + 路径历史成败（compile/build、三种抓取通道）
@@ -593,14 +594,19 @@ function simpleLineDiff(prev: string, curr: string): string {
   return parts.join("\n\n");
 }
 
-function resultPayload(result: ToolResult, maxChars: number): string {
+function resultPayload(result: ToolResult, maxChars: number, toolName = ""): string {
   const payload = result.ok
     ? { ok: true, data: result.data }
     : { ok: false, error: result.error };
   const text = JSON.stringify(payload);
-  return text.length > maxChars
-    ? `${text.slice(0, maxChars)}\n…（结果已截断，共 ${text.length} 字符）`
-    : text;
+  // 输出卫生：capture 全 / filter 晚 / 可检索。文件类源数据在磁盘，截断不丢，附找回提示。
+  const { display, truncated, note } = truncateToolOutput(
+    text,
+    maxChars,
+    toolOutputKind(toolName),
+    toolName,
+  );
+  return truncated ? `${display}${note}` : display;
 }
 
 /**
@@ -1723,7 +1729,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         role: "tool",
         tool_call_id: c.id,
         name: c.name,
-        content: resultPayload(result, maxToolChars),
+        content: resultPayload(result, maxToolChars, c.name),
       });
 
       // 结束语义：需要构建时，只有真实 BuildDone(ok:true) 才允许 finish。
