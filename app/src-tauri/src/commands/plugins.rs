@@ -4209,9 +4209,11 @@ mod tests {
     }
 
     /// node 子进程在并行测试里同时拉起多个时，本机会偶发「exit≠0 且 stderr 为空」的静默失败
-    /// （实测：gui_index_mjs_is_valid_js 单独跑必绿，全量并行跑偶红）。用一把进程内锁把
-    /// node 检查串成串，顺带把 stdout 与退出码印进断言，避免再次误判成语法错误。
-    static NODE_CHECK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// （实测：gui_index_mjs_is_valid_js 单独跑必绿，全量并行跑偶红）。
+    /// 统一用 crate 级 node 锁（与 abort 用例的 node.exe 强杀互斥），串成串。
+    fn node_guard() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_guard::node()
+    }
 
     /// 写一个假 plugin.json 到 dir。
     fn write_plugin_json(
@@ -5191,7 +5193,7 @@ Usage: tool [options]
         let idx = std::fs::read_to_string(&idx_path).unwrap();
 
         // 用 node --check 验证 JS 语法（node 不在 PATH 时跳过，不阻断 CI）
-        let _node_guard = NODE_CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _node_guard = node_guard();
         let node_check = std::process::Command::new("node")
             .args(["--check", idx_path.to_str().unwrap()])
             .output();
@@ -5451,7 +5453,7 @@ Usage: tool [options]
                 "npx -y @modelcontextprotocol/server-filesystem ./data",
             ),
         ] {
-            let _node_guard = NODE_CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _node_guard = node_guard();
             let base = tmp_dir(&format!("api-syntax-{kind}"));
             let info = api_to_plugin_in(&base, ep, kind, None, None, None).expect("应生成插件");
             let mjs = base.join(&info.id).join("index.mjs");
@@ -5544,7 +5546,8 @@ Usage: tool [options]
         use std::io::Read;
         use std::net::TcpListener;
 
-        // node 不可用则跳过（不因测试机无 node 失败）
+        // node 不可用则跳过（不因测试机无 node 失败）。拿 node 锁避开 abort 用例的 node.exe 强杀。
+        let _node_guard = node_guard();
         if !std::process::Command::new("node")
             .arg("--version")
             .output()
@@ -5663,6 +5666,7 @@ Usage: tool [options]
     /// 真实端到端（MCP）：生成 mcp 插件 → spawn 适配器 → callApi 捕获子进程 stdout。
     #[test]
     fn api_end_to_end_mcp_real_jsonrpc() {
+        let _node_guard = node_guard();
         if !std::process::Command::new("node")
             .arg("--version")
             .output()

@@ -1162,6 +1162,21 @@ fn plugin_pool_has(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 测试用：池中全部插件 id（供失败断言输出池内容，定位跨测试污染）。
+#[cfg(test)]
+fn plugin_pool_ids() -> Vec<String> {
+    PLUGIN_PROCESS_POOL
+        .get()
+        .map(|p| {
+            p.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|q| q.plugin_id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 测试用：池中某插件的进程数（供"同插件复用不重 spawn"断言）。
 #[cfg(test)]
 fn plugin_pool_entries(id: &str) -> usize {
@@ -1934,6 +1949,36 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// 测试级串行锁：进程池是全局静态，并行测试会互相污染池内容。
+///
+/// 放在模块级（而非 `mod tests` 内）是为了让**其他模块**的真实 spawn 测试
+/// （如 `orchestrator::tests::toolchain_plugin_rpc_real_compile` 走
+/// `query_toolchain_compile_args_in` → `call_plugin_method_impl` → `put_pooled`）
+/// 也能共用同一把锁——否则它们会在 LRU 断言前塞入额外条目，把被淘汰对象挤错位。
+#[cfg(test)]
+static POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// 测试用：进程池串行锁（跨模块共用，见 `POOL_TEST_LOCK`）。
+///
+/// 同时持有 node 锁：池里全是 node 子进程，`commands::abort` 的用例会按白名单
+/// 强杀 `node.exe`，不互斥就会把池内进程打死。加锁顺序固定 `node → pool`。
+#[cfg(test)]
+pub(crate) struct PoolTestGuard {
+    _node: std::sync::MutexGuard<'static, ()>,
+    _pool: std::sync::MutexGuard<'static, ()>,
+}
+
+/// 测试用：取进程池串行锁（含 node 互斥，见 `PoolTestGuard`）。
+#[cfg(test)]
+pub(crate) fn pool_test_guard() -> PoolTestGuard {
+    let node = crate::test_guard::node();
+    let pool = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    PoolTestGuard {
+        _node: node,
+        _pool: pool,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 单元测试：纯函数
 // ---------------------------------------------------------------------------
@@ -1942,11 +1987,6 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-
-    /// 测试级串行锁：进程池是全局静态，并行测试会互相污染池内容。
-    /// 所有会 spawn 插件进程的测试经 `call()` 获取本锁；池专项测试整段持锁后
-    /// 直接用 `call_impl`（不再重入锁），保证池状态在测试期间可确定性断言。
-    static POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     /// 字符级截断：短文本原样返回；超长取 max-1 字符 + "…"，且绝不切断 UTF-8 多字节字符。
     #[test]
@@ -2416,7 +2456,7 @@ rl.on('line', (line) => {{
 
     /// 测试入口：串行化所有触碰进程池的调用（见 `POOL_TEST_LOCK`）。
     fn call(params: CallPluginParams, dir: &Path) -> Result<CallPluginResult, AppError> {
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         call_impl(params, dir)
     }
 
@@ -2447,7 +2487,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         clear_plugin_pool_for_test();
         let dir = write_fake_plugin("reuse");
         let p = CallPluginParams {
@@ -2472,7 +2512,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         clear_plugin_pool_for_test();
         let mut dirs = Vec::new();
         // 依次调用 4 个不同插件：池上限 3 → 第 4 个应淘汰最久未用的 poolA。
@@ -2493,14 +2533,15 @@ rl.on('line', (line) => {{
             call_impl(p, &dir).expect("调用应成功");
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
-        assert_eq!(plugin_pool_len(), 3, "池应保持上限 3（防炸内存）");
+        let ids = plugin_pool_ids();
+        assert_eq!(plugin_pool_len(), 3, "池应保持上限 3（防炸内存），实际池内容 {ids:?}");
         assert!(
             !plugin_pool_has("fake-poolA"),
-            "最久未用的 poolA 应被 LRU 淘汰"
+            "最久未用的 poolA 应被 LRU 淘汰，实际池内容 {ids:?}"
         );
-        assert!(plugin_pool_has("fake-poolB"));
-        assert!(plugin_pool_has("fake-poolC"));
-        assert!(plugin_pool_has("fake-poolD"));
+        assert!(plugin_pool_has("fake-poolB"), "poolB 应留存，实际池内容 {ids:?}");
+        assert!(plugin_pool_has("fake-poolC"), "poolC 应留存，实际池内容 {ids:?}");
+        assert!(plugin_pool_has("fake-poolD"), "poolD 应留存，实际池内容 {ids:?}");
         for d in dirs {
             std::fs::remove_dir_all(&d).ok();
         }
@@ -2515,7 +2556,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         clear_plugin_pool_for_test();
         let dir = write_fake_skill_plugin(
             "skillprobe",
@@ -2536,7 +2577,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         clear_plugin_pool_for_test();
         // 把真实内置 toolknit 插件复制到临时目录（隔离 %APPDATA%，结构同生产）
         let parent = std::env::temp_dir().join(format!("wte-toolknit-{}", uuid::Uuid::new_v4()));
@@ -2568,7 +2609,7 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         clear_plugin_pool_for_test();
         let dir = write_fake_skill_plugin("skillmissing", "某手册");
         // 不存在的插件 id → 回退 None，绝不停摆主脑
@@ -2716,7 +2757,7 @@ rl.on('line', (line) => {{
         }
         // 进程池是全局静态：本测试直调 call_plugin_method_impl（不经会加锁的 `call()`），
         // 若不持锁就会与 LRU 淘汰等测试并行互踩——多塞一个条目进池，池上限淘汰对象就错位。
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         let dir = write_fake_plugin("wdhang");
         let p = CallPluginParams {
             plugin_id: "fake-wdhang".into(),
@@ -2760,7 +2801,7 @@ rl.on('line', (line) => {{
             return;
         }
         // 同上：直调 impl 会污染全局进程池，须持 POOL_TEST_LOCK 串行化。
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         // 内联插件：handshake + hang（先发 delta，再永久挂起）
         let dir = std::env::temp_dir().join(format!(
             "wte-rpc-wdnodone-{}",
@@ -2897,7 +2938,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         }
         // 进程池是全局静态：直调 impl 须持锁，否则会污染 LRU 淘汰等并行测试的池状态。
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         let dir = write_fake_plugin("smoke");
         let sink = CaptureSink::new();
         let p = CallPluginParams {
@@ -2975,7 +3016,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         }
         // 同上：本测试成功调用的插件进程会入池，必须持锁串行化。
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         let dir = write_fake_plugin("smoke2");
         let sink = CaptureSink::new();
         let p = CallPluginParams {
@@ -3037,7 +3078,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         }
         // 进程池是全局静态：与其他 spawn 插件的测试串行化，避免并行竞争污染池状态。
-        let _g = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = pool_test_guard();
         clear_plugin_pool_for_test();
 
         // 1) 坏代码：窗口代码却缺 CreateRoundRectRgn → 应报 error

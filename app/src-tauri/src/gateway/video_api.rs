@@ -360,9 +360,31 @@ pub async fn start() -> Result<VideoApiInfo, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// 视频接口测试全串行：它们共用同一份落盘 token/info 与同一批回环端口，
+    /// 并行跑会互相踩（全量测试时偶发，单跑必过）。
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 等服务真正可连接：`start()` 只负责 spawn 监听任务，端口 bind 与 accept 之间仍有调度间隙，
+    /// 高负载下测试可能先建立连接失败。这里重试到就绪，而不是把调度延迟当成缺陷。
+    fn wait_ready(port: u16) {
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("视频接口 {port} 在 2s 内未就绪");
+    }
 
     #[test]
     fn token_persists_and_info_round_trips() {
+        let _guard = test_guard();
         if token_path().is_none() {
             return;
         }
@@ -400,12 +422,14 @@ mod tests {
 
     #[tokio::test]
     async fn serves_health_and_status_over_http() {
+        let _guard = test_guard();
         let info = match start().await {
             Ok(i) => i,
             // 测试机端口全占：跳过，不把环境问题当代码 bug
             Err(_) => return,
         };
         let port = info.port;
+        wait_ready(port);
         let token = info.token.clone();
         let (health, status, denied) = tokio::task::spawn_blocking(move || {
             (
@@ -439,10 +463,12 @@ mod tests {
     /// 按钮链路的核心：外部客户端推分镜 → 落交接单 → 平台前端取走。
     #[tokio::test]
     async fn open_accepts_existing_scene_plan_and_rejects_missing() {
+        let _guard = test_guard();
         let info = match start().await {
             Ok(i) => i,
             Err(_) => return,
         };
+        wait_ready(info.port);
         // 造一个真的 scene_plan 文件，证明校验的是文件存在而不是字符串长度
         let plan = std::env::temp_dir().join("wte_video_open_test.json");
         std::fs::write(&plan, r#"{"scenes":[{"kind":"video","motion":true,"say":"旁白"}]}"#)

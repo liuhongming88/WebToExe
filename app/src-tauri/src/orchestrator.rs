@@ -2192,6 +2192,11 @@ mod tests {
     fn toolchain_plugin_rpc_real_compile() {
         // 真 node + 真 g++：与强杀用例/其它真编译用例串行，避免被误杀。
         let _guard = crate::test_guard::toolchain();
+        // 该用例会真实 spawn toolchain 插件并放回**全局插件进程池**（经
+        // `query_toolchain_compile_args_in` → `call_plugin_method_impl` → `put_pooled`）：
+        // 必须与 plugin_runtime 的池测试共用同一把锁，否则会在 LRU 断言前塞入额外条目，
+        // 让「最久未用」的淘汰对象错位（曾导致 process_pool_lru_evicts_oldest_at_cap 红）。
+        let _pool = crate::plugin_runtime::pool_test_guard();
         // 探测依赖：无 node 或无 g++ 则跳过（不误报失败）。
         // skip 输出 [SKIP] 前缀标记，CI 收集日志可 grep 统计跳过数（cargo test 里 return 也计 passed）。
         if std::process::Command::new("node").arg("--version").output().is_err() {

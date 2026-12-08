@@ -131,6 +131,9 @@ mod tests {
         // 默认并行 cargo test 下它会把其它用例正在跑的真实 g++ 打死（表现为
         // 「g++ 失败但 stderr 为空、退出码 -1」），所以必须与真工具链用例串行。
         let _guard = crate::test_guard::toolchain();
+        // 白名单里含 `node.exe`：并行跑时会把 connectors / plugin_runtime 正在用的
+        // node 子进程一并强杀（表现为「适配器提前退出，stderr 为空」）。先拿 node 锁。
+        let _node = crate::test_guard::node();
         let r = abort_descendants_blocking(std::process::id());
         let allowed = [
             "g++",

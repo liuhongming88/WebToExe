@@ -991,26 +991,43 @@ mod tests {
             .unwrap_or(false)
     }
 
+    /// node 端到端测试串行化：全量并行时多个 node 子进程 + git 抢 CPU，
+    /// 偶发读到半截帧（id 对不上 / EOF）。单跑必过、合跑必挂，就是这里的争用。
+    /// 用 crate 级锁是因为 `commands::abort` 的用例会按白名单真实强杀 `node.exe`，
+    /// 那把锁必须与它共用，否则 node 会在 commit 中途被杀（stderr 为空）。
+    fn node_guard() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_guard::node()
+    }
+
     struct Rpc {
         child: Child,
         stdin: ChildStdin,
         out: BufReader<ChildStdout>,
+        /// node 的 stderr 落到临时文件：子进程提前退出时要能说清原因，而不是只报「id 不匹配」。
+        err_path: PathBuf,
     }
 
     impl Rpc {
         fn spawn(dir: &Path, secret: &str) -> Self {
+            let err_path = dir.join("node-stderr.log");
+            let err = std::fs::File::create(&err_path).expect("创建 node stderr 日志");
             let mut child = Command::new("node")
                 .arg(dir.join("index.mjs"))
                 .current_dir(dir)
                 .env("WTE_PLUGIN_SECRET", secret)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::from(err))
                 .spawn()
                 .expect("spawn node adapter");
             let stdin = child.stdin.take().unwrap();
             let out = BufReader::new(child.stdout.take().unwrap());
-            Rpc { child, stdin, out }
+            Rpc {
+                child,
+                stdin,
+                out,
+                err_path,
+            }
         }
 
         fn call(&mut self, id: u64, params: Value) -> Value {
@@ -1021,11 +1038,22 @@ mod tests {
             });
             writeln!(self.stdin, "{}", req).unwrap();
             self.stdin.flush().unwrap();
-            let mut line = String::new();
-            self.out.read_line(&mut line).unwrap();
-            let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
-            assert_eq!(v["id"], id, "响应 id 应匹配：{v}");
-            v["result"].clone()
+            // 只认 id 匹配的 JSON 帧：node 冷启动偶尔会先吐一行告警，跳过它而不是让整条链路失败。
+            loop {
+                let mut line = String::new();
+                let n = self.out.read_line(&mut line).expect("读 node stdout 失败");
+                if n == 0 {
+                    let diag = std::fs::read_to_string(&self.err_path).unwrap_or_default();
+                    panic!("node 适配器提前退出（请求 id={id}），stderr：{diag}");
+                }
+                let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                    continue;
+                };
+                if v["id"].as_u64() != Some(id) {
+                    continue;
+                }
+                return v["result"].clone();
+            }
         }
     }
 
@@ -1155,6 +1183,7 @@ mod tests {
             eprintln!("node 不在 PATH，跳过连接器适配器语法检查");
             return;
         }
+        let _node = node_guard();
         for id in ["github", "s3"] {
             let base = temp_base(&format!("syntax-{id}"));
             let mut cfg = Map::new();
@@ -1197,6 +1226,7 @@ mod tests {
         }
         let base = temp_base("no-secret");
         let info = write_plugin(&base, &CONNECTORS[0], true).unwrap();
+        let _node = node_guard();
         let mut rpc = Rpc::spawn(&base.join(&info.id), "");
         let r = rpc.call(1, serde_json::json!({"action": "status", "cwd": "."}));
         assert_eq!(r["ok"], false, "无凭据必须拒绝：{r}");
@@ -1219,6 +1249,7 @@ mod tests {
         std::fs::create_dir_all(&repo_dir).unwrap();
         let info = write_plugin(&base, &CONNECTORS[0], true).unwrap();
         let secret = serde_json::json!({ "token": TOKEN }).to_string();
+        let _node = node_guard();
         let mut rpc = Rpc::spawn(&base.join(&info.id), &secret);
 
         let r = rpc.call(1, serde_json::json!({"action": "init", "cwd": repo_dir}));
@@ -1310,6 +1341,7 @@ mod tests {
             "secretAccessKey": SK
         })
         .to_string();
+        let _node = node_guard();
         let mut rpc = Rpc::spawn(&base.join(&info.id), &secret);
 
         let r = rpc.call(

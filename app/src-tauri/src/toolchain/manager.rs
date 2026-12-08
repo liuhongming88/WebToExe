@@ -1310,6 +1310,8 @@ mod runtime_tests {
             eprintln!("跳过：未找到 node 绿色包 {}", zip.display());
             return;
         }
+        // 会真实运行 node.exe：与 abort 用例的白名单强杀互斥。
+        let _node = crate::test_guard::node();
         let dest = std::env::temp_dir().join("wte-zip-test-node");
         let _ = fs::remove_dir_all(&dest);
         fs::create_dir_all(&dest).unwrap();

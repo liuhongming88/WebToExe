@@ -18,7 +18,8 @@
 ## 2. 验证先行，能自动跑的别靠推理
 - **环境依赖型 flaky（本地端口 / 网络 / 时序）**：第一反应是「单跑验证」，不是读日志推理。一句话定论的事别串行等。
 - **判断要不要采纳的大块改动**（如并行会话留下的几千行）：**并行挂上所有能自动验证的检查**（`npx vue-tsc --noEmit`、`npm run test`、`cargo test --all-targets`），同时派子代理做人工分析。谁先到都行，但别串行等。
-- 提交前最少三关：`vue-tsc` 0 错误、vitest 全绿、`cargo test` 全绿（唯一已知 flaky：`gateway::video_api::tests::serves_health_and_status_over_http` 本地端口 bind 抢占，单跑通过）。
+- 提交前最少三关：`vue-tsc` 0 错误、vitest 全绿、`cargo test` 全绿。原先四个环境依赖型 flaky 已全部修复（2026-12-07/08：串行化 + 端口就绪等待 + 上游不可用跳过）：`gateway::video_api` 本地端口抢占、`commands::connectors` node 子进程并发争用、`tests::gateway_smoke` 外部免费模型 502/429、`plugin_runtime` 进程池 LRU 被跨模块真实 spawn 测试污染。
+- **并行测试的两个根因锁**：`test_guard::toolchain()`（真实 g++/rustc）与 `test_guard::node()`（真实 node 子进程，含 `plugin_runtime::pool_test_guard()` 内联持锁）。凡新增「真起编译器 / 真起 node / 真强杀进程」的用例，必须拿对应锁；加锁顺序固定 `toolchain → node → pool`，否则 abort 用例的白名单强杀（含 `node.exe`）会在并行时打死后者的子进程（表现为「提前退出、stderr 为空」）。
 
 ## 3. 改了 A 就主动 grep 引用 A 的 B（文档漂移）
 - 凡改动了统计口径（测试数 / 工具数 / IPC 数 / 版本号），主动核对 `docs/dashboard.html`、`docs/FEATURE_SUMMARY.md`、`app/src/data/qa-stats.json`。**dashboard.html 曾陈旧三周没人发现**，就是这么漂的。
@@ -34,7 +35,7 @@
 - 判断「有用/无用」时用**完整性 / 死引用 / 调用点闭合**三把尺子；确认无用的整块删，别留空壳。
 
 ## 6. 本仓库的已知结构
-- 前端 `app/src`（104 store / 96 组件 / 23 api 模块）；Rust `app/src-tauri/src`（156 `.rs`）。
+- 前端 `app/src`（106 store / 96 组件 / 23 api 模块）；Rust `app/src-tauri/src`（157 `.rs`）。
 - 工具注册表 `app/src/stores/toolRegistry.ts`（一个 `register()` 一个工具，风险分级 LOW/HIGH 决定是否弹黄卡）。
 - 技能路由 `app/src/data/skillRoute.json`；意图判定 `stores/requirement.ts`；确定性交付锁 `stores/agent.ts`（`docDeliveryLocked`）。
 - 内置技能正文硬编码在 `src-tauri/src/skills.rs`（`BUILTIN_SKILLS` 数组 + `*_MD` 常量），改动注意数组长度与 `BUILTIN_SKILL_VERSION`。
