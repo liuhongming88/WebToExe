@@ -601,6 +601,26 @@ fn seed_candidates(repo: &Path, brief: &str, cap: usize) -> Vec<String> {
             }
         }
     }
+
+    // BM25 语义索引补充（平台自研 code_index.rs，非外部印记）：活仓库路径固定 → 索引缓存可复用；
+    // 命中文件的相对路径在沙箱（同一 HEAD clone）同样存在。只收平台源码，避免 dist/构建产物误命中。
+    // git grep 精确种子优先，BM25 语义召回补充未命中者，直至 cap。
+    if out.len() < cap {
+        if let Some(live) = crate::evolve::sandbox::live_repo_root() {
+            if let Ok(search) = crate::commands::code_index::search_index(&live, brief, cap) {
+                for hit in search.hits {
+                    if out.len() >= cap {
+                        break;
+                    }
+                    let p = hit.path.clone();
+                    let is_src = p.starts_with("app/src/") || p.starts_with("app/src-tauri/src/");
+                    if is_src && seen.insert(p.clone()) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+    }
     out
 }
 
