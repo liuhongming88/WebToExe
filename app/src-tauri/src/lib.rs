@@ -19,6 +19,8 @@ mod eng_skills;
 mod evolve;
 /// CLI/headless 入口：无 AppHandle 跑一轮自动进化（供 `wte-evolve-cli` bin 与自动化测试）。
 pub use evolve::agent::cli_run;
+/// CLI `--tier` 档位解析（只读/工作区/全权）——供 `wte-evolve-cli` 使用。
+pub use evolve::sandbox::parse_tier;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
 mod gamedev_skills;
 mod gitee_tokens;

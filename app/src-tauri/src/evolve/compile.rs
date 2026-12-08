@@ -415,6 +415,50 @@ pub(crate) async fn evolve_compile_check_nostream(
     Ok(out)
 }
 
+/// 通用构建链检查（自研 build_chain）：对**任意项目**自动探测 cargo/dotnet/go/npm/tsc/cmake/make/py，
+/// 跑最接近真实编译的那条的「检查档」，把结构化错误回灌成可读文本。
+///
+/// 供非 WebToExe 仓库的自进化/编码 agent 使用；WebToExe 自进化（cargo 专用路径，
+/// `--release --offline` + 独立 target）仍走 `evolve_compile_check*`，不受影响。
+pub(crate) async fn run_generic_build_check(
+    session_dir: std::path::PathBuf,
+) -> Result<CompileOutcome, AppError> {
+    let repo = crate::evolve::sandbox::repo_dir(&session_dir);
+    let chains = crate::evolve::build_chain::detect_build_chain(&repo);
+    if chains.is_empty() {
+        return Ok(CompileOutcome {
+            ok: false,
+            stage: "detect".into(),
+            exit_code: None,
+            tail: "未检测到可编译项目（Cargo.toml / *.csproj / go.mod / package.json build 脚本 / \
+                   tsconfig.json / CMakeLists.txt / Makefile / pyproject.toml 都没有）"
+                .into(),
+        });
+    }
+    let chain = chains[0].clone();
+    let repo2 = repo.clone();
+    let chain2 = chain.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::evolve::build_chain::run_build_chain(&repo2, &chain2, false)
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+
+    let verdict = crate::evolve::build_chain::build_verdict(&res);
+    let err_text = crate::evolve::build_chain::format_build_errors(&res.all_errors, 30);
+    let mut tail = format!("【{}】{}\n{}", chain.name, verdict, err_text);
+    if !res.ok && err_text.is_empty() && !res.detail.is_empty() {
+        tail.push_str("\n");
+        tail.push_str(&res.detail.chars().rev().take(3000).collect::<String>().chars().rev().collect::<String>());
+    }
+    Ok(CompileOutcome {
+        ok: res.ok,
+        stage: "generic-check".into(),
+        exit_code: if res.ok { Some(0) } else { Some(1) },
+        tail,
+    })
+}
+
 /// 沙箱内 `cargo test --lib --release --offline`（自动化测试全绿门禁）。
 #[tauri::command]
 pub async fn evolve_compile_test(app: tauri::AppHandle) -> Result<CompileOutcome, AppError> {

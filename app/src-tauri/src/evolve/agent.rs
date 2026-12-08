@@ -24,6 +24,8 @@ use tauri::Emitter;
 /// 单次自动回路默认步数（一次模型调用算一步；edit 后的自动 check 不额外计步）。
 /// 十万行库需要 10~20 步定位，再 2~6 步改码；预算紧 → 模型会探索完步数耗尽。
 pub const DEFAULT_MAX_STEPS: u32 = 24;
+/// 连续编译失败上限：超过即强制停止自动修复，要求模型如实汇报（防烧配额死循环）。
+const MAX_CONSECUTIVE_CHECK_FAILS: u32 = 3;
 /// 回灌给模型的上下文字符上限（仓库树 + 历史 + 观察各自再截断）。
 const MAX_CONTEXT_CHARS: usize = 14_000;
 /// 单文件读取上限（超出部分截断，避免撑爆上下文）。
@@ -93,17 +95,19 @@ pub async fn evolve_auto_run(
     max_steps: Option<u32>,
     auto_finish: Option<bool>,
 ) -> Result<AutoReport, AppError> {
-    run_core(Some(&app), brief, max_steps, auto_finish).await
+    run_core(Some(&app), brief, max_steps, auto_finish, crate::evolve::sandbox::SandboxTier::Workspace).await
 }
 
 /// CLI/headless 入口：无 AppHandle 跑一轮自动进化（不 emit UI 日志，auto_finish 走无流测试）。
 /// 供 `wte-evolve-cli` bin 与自动化测试复用；出包（签名私钥）仍只属 GUI 路径。
+/// `tier` 控制沙箱权限档位（默认工作区），CLI `--tier` 解析见 [`crate::evolve::sandbox::parse_tier`]。
 pub async fn cli_run(
     brief: Option<String>,
     max_steps: Option<u32>,
     auto_finish: Option<bool>,
+    tier: crate::evolve::sandbox::SandboxTier,
 ) -> Result<AutoReport, AppError> {
-    run_core(None, brief, max_steps, auto_finish).await
+    run_core(None, brief, max_steps, auto_finish, tier).await
 }
 
 /// 公共核心：`Some(app)` = GUI（emit + test + 出包）；`None` = CLI/测试（nosstream test）。
@@ -112,6 +116,7 @@ async fn run_core(
     brief: Option<String>,
     max_steps: Option<u32>,
     auto_finish: Option<bool>,
+    tier: crate::evolve::sandbox::SandboxTier,
 ) -> Result<AutoReport, AppError> {
     if AUTO_RUNNING.swap(true, Ordering::SeqCst) {
         return Err(AppError::new(
@@ -129,7 +134,7 @@ async fn run_core(
 
     let session = ensure_session(brief).await?;
     let steps = max_steps.unwrap_or(DEFAULT_MAX_STEPS).clamp(1, 40);
-    let mut rep = run_auto_loop(app, &session, steps).await;
+    let mut rep = run_auto_loop(app, &session, steps, tier).await;
 
     if rep.ok && auto_finish.unwrap_or(false) {
         match app {
@@ -216,6 +221,7 @@ pub async fn run_auto_loop(
     app: Option<&tauri::AppHandle>,
     session: &crate::evolve::EvolveSession,
     max_steps: u32,
+    tier: crate::evolve::sandbox::SandboxTier,
 ) -> AutoReport {
     let repo = PathBuf::from(&session.repo_dir);
     if !repo.is_dir() {
@@ -264,7 +270,13 @@ pub async fn run_auto_loop(
     let mut last_check_ok = false;
     let mut edits = 0u32;
     let mut parse_failures = 0u32;
+    let mut build_fail_streak = 0u32;
     let mut summary = String::new();
+
+    emit_agent_log(
+        app,
+        format!("🛡️ 沙箱档位：{}（写操作{}）", tier.label(), if tier.allows_write() { "允许" } else { "禁止" }),
+    );
 
     for step in 1..=max_steps {
         let rounds = crate::evolve::current_session()
@@ -358,6 +370,16 @@ pub async fn run_auto_loop(
                 search,
                 replace,
             } => {
+                // ④ 档位闸门：只读档禁止一切写动作。
+                if !tier.allows_write() {
+                    last_obs = format!(
+                        "当前为{}档（禁止写操作），不能 edit。请改用 list/read 观察，或换到工作区/全权档再改码。",
+                        tier.label()
+                    );
+                    history.push(format!("step {step}: edit {path} 被档位拦截（{}）", tier.label()));
+                    emit_agent_log(app, format!("⛔ 第 {step} 步：{}档禁写，edit 被拦截", tier.label()));
+                    continue;
+                }
                 let rounds = crate::evolve::current_session()
                     .map(|s| s.mutate_rounds)
                     .unwrap_or(session.mutate_rounds);
@@ -385,15 +407,30 @@ pub async fn run_auto_loop(
                         match run_check(app, &session_dir).await {
                             Ok(o) => {
                                 last_check_ok = o.ok;
-                                last_obs = format!(
-                                    "cargo check {}：\n{}",
-                                    if o.ok { "通过" } else { "失败" },
-                                    truncate_chars(&o.tail, MAX_CONTEXT_CHARS / 2)
-                                );
+                                build_fail_streak = if o.ok { 0 } else { build_fail_streak.saturating_add(1) };
+                                let chain_name = check_chain_label(&session_dir);
+                                if build_fail_streak >= MAX_CONSECUTIVE_CHECK_FAILS {
+                                    last_obs = format!(
+                                        "{} 连续失败 {} 次，停止自动修复，把剩余错误如实汇报：\n{}",
+                                        chain_name,
+                                        build_fail_streak,
+                                        truncate_chars(&o.tail, MAX_CONTEXT_CHARS / 2)
+                                    );
+                                } else {
+                                    last_obs = format!(
+                                        "{} {}（第 {}/{} 次）：\n{}",
+                                        chain_name,
+                                        if o.ok { "通过" } else { "失败" },
+                                        build_fail_streak,
+                                        MAX_CONSECUTIVE_CHECK_FAILS,
+                                        truncate_chars(&o.tail, MAX_CONTEXT_CHARS / 2)
+                                    );
+                                }
                             }
                             Err(e) => {
                                 last_check_ok = false;
-                                last_obs = format!("cargo check 启动失败：{}", e.message);
+                                build_fail_streak = build_fail_streak.saturating_add(1);
+                                last_obs = format!("构建检查启动失败：{}", e.message);
                             }
                         }
                         history.push(format!(
@@ -428,15 +465,21 @@ pub async fn run_auto_loop(
                 match run_check(app, &session_dir).await {
                     Ok(o) => {
                         last_check_ok = o.ok;
+                        build_fail_streak = if o.ok { 0 } else { build_fail_streak.saturating_add(1) };
+                        let chain_name = check_chain_label(&session_dir);
                         last_obs = format!(
-                            "cargo check {}：\n{}",
+                            "{} {}（第 {}/{} 次）：\n{}",
+                            chain_name,
                             if o.ok { "通过" } else { "失败" },
+                            build_fail_streak,
+                            MAX_CONSECUTIVE_CHECK_FAILS,
                             truncate_chars(&o.tail, MAX_CONTEXT_CHARS / 2)
                         );
                     }
                     Err(e) => {
                         last_check_ok = false;
-                        last_obs = format!("cargo check 启动失败：{}", e.message);
+                        build_fail_streak = build_fail_streak.saturating_add(1);
+                        last_obs = format!("构建检查启动失败：{}", e.message);
                     }
                 }
                 history.push(format!(
@@ -445,7 +488,11 @@ pub async fn run_auto_loop(
                 ));
                 emit_agent_log(
                     app,
-                    format!("🔍 第 {step} 步：cargo check {}", if last_check_ok { "通过" } else { "失败" }),
+                    format!(
+                        "🔍 第 {step} 步：{} {}",
+                        check_chain_label(&session_dir),
+                        if last_check_ok { "通过" } else { "失败" }
+                    ),
                 );
                 restore_mutating_state();
             }
@@ -699,15 +746,32 @@ fn emit_agent_log(app: Option<&tauri::AppHandle>, line: String) {
     }
 }
 
-/// 跑沙箱 `cargo check`：有 UI 时流式 emit 日志，无 UI（测试/冒烟）时静默捕获。
+/// 跑沙箱构建检查：WebToExe 自进化走既有 cargo 专用路径（`--release --offline` + 独立 target），
+/// 其他仓库走通用构建链自动探测（①功能：cargo/dotnet/go/npm/tsc/cmake/make/py 结构化错误回灌）。
 async fn run_check(
     app: Option<&tauri::AppHandle>,
     session_dir: &Path,
 ) -> Result<crate::evolve::compile::CompileOutcome, AppError> {
-    match app {
-        Some(a) => crate::evolve::compile::evolve_compile_check(a.clone()).await,
-        None => crate::evolve::compile::evolve_compile_check_nostream(session_dir.to_path_buf()).await,
+    let repo = crate::evolve::sandbox::repo_dir(session_dir);
+    let is_wte = repo.join("src-tauri/Cargo.toml").is_file() && repo.join("app/package.json").is_file();
+    if is_wte {
+        match app {
+            Some(a) => crate::evolve::compile::evolve_compile_check(a.clone()).await,
+            None => crate::evolve::compile::evolve_compile_check_nostream(session_dir.to_path_buf()).await,
+        }
+    } else {
+        crate::evolve::compile::run_generic_build_check(session_dir.to_path_buf()).await
     }
+}
+
+/// 当前沙箱应显示的构建链名（用于状态/日志，避免硬编码 "cargo check"）。
+fn check_chain_label(session_dir: &Path) -> String {
+    let repo = crate::evolve::sandbox::repo_dir(session_dir);
+    let chains = crate::evolve::build_chain::detect_build_chain(&repo);
+    if chains.is_empty() {
+        return "构建检查".to_string();
+    }
+    chains[0].name.clone()
 }
 
 // ---------- 动作解析 ----------
@@ -1233,7 +1297,7 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(24);
-        let report = run_auto_loop(None, &session, steps).await;
+        let report = run_auto_loop(None, &session, steps, crate::evolve::sandbox::SandboxTier::Workspace).await;
         eprintln!(
             "[SMOKE] 报告 ok={} steps={} edits={} last_check_ok={} err={:?} state={}",
             report.ok, report.steps, report.edits, report.last_check_ok, report.last_error, report.state

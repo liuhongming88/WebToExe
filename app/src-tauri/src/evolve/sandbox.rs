@@ -19,6 +19,50 @@ pub const EVOLVE_SANDBOX_DIR: &str = "evolve_sandbox";
 /// 会话目录前缀：`session-<unix_ms>`。
 pub const SESSION_PREFIX: &str = "session-";
 
+/// 沙箱权限档位（功能级借鉴「只读/工作区/全权」三档，平台自研语义）。
+/// 安全边界不破：**任何档位都禁写系统目录 / 活仓库 / 活安装目录**，
+/// 写入永远只落在影子沙箱 repo 内；档位只决定「哪些动作被允许」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SandboxTier {
+    /// 只读：禁止一切写动作（list/read/check/finish 可用）。
+    ReadOnly,
+    /// 工作区（默认）：影子沙箱 repo 内可写，与既有自进化行为一致。
+    Workspace,
+    /// 全权：工作区 + 允许读活仓库/系统目录（可读不可写系统目录）。
+    Full,
+}
+
+impl SandboxTier {
+    /// 中文档位名（状态展示 / CLI --tier 解析）。
+    pub fn label(self) -> &'static str {
+        match self {
+            SandboxTier::ReadOnly => "只读",
+            SandboxTier::Workspace => "工作区",
+            SandboxTier::Full => "全权",
+        }
+    }
+
+    /// 是否允许写动作（edit / write）。ReadOnly 一律禁写。
+    pub fn allows_write(self) -> bool {
+        self != SandboxTier::ReadOnly
+    }
+
+    /// 是否允许读取沙箱外（活仓库 / 系统目录）。仅 Full 允许，且只读不写。
+    pub fn allows_external_read(self) -> bool {
+        self == SandboxTier::Full
+    }
+}
+
+/// 从 CLI `--tier` 字符串解析档位（大小写不敏感；未知值回退工作区）。
+pub fn parse_tier(s: &str) -> SandboxTier {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "readonly" | "read-only" | "read_only" | "ro" => SandboxTier::ReadOnly,
+        "full" => SandboxTier::Full,
+        _ => SandboxTier::Workspace,
+    }
+}
+
 /// 影子沙箱根：`%APPDATA%/WebToExeLhm/evolve_sandbox/`。
 pub fn evolve_root() -> PathBuf {
     crate::toolchain::manager::app_data_root().join(EVOLVE_SANDBOX_DIR)

@@ -11,6 +11,7 @@
 
 pub mod agent;
 pub mod apply;
+pub mod build_chain;
 pub mod compile;
 pub mod manifest;
 pub mod sandbox;

@@ -17,6 +17,7 @@ async fn main() {
     let mut brief: Option<String> = None;
     let mut steps: Option<u32> = None;
     let mut auto_finish = false;
+    let mut tier = web_to_exe_lib::parse_tier("workspace");
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -24,13 +25,22 @@ async fn main() {
             "--brief" | "-b" => brief = args.next(),
             "--steps" | "-s" => steps = args.next().and_then(|v| v.parse().ok()),
             "--auto-finish" => auto_finish = true,
+            "--tier" | "-t" => {
+                if let Some(v) = args.next() {
+                    tier = web_to_exe_lib::parse_tier(&v);
+                }
+            }
             "--help" | "-h" => {
-                eprintln!("用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish]");
+                eprintln!(
+                    "用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish] [--tier read-only|workspace|full]"
+                );
                 return;
             }
             other => {
                 eprintln!("未知参数：{other}");
-                eprintln!("用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish]");
+                eprintln!(
+                    "用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish] [--tier read-only|workspace|full]"
+                );
                 std::process::exit(2);
             }
         }
@@ -44,7 +54,7 @@ async fn main() {
         }
     };
 
-    match cli_run(Some(brief), steps, Some(auto_finish)).await {
+    match cli_run(Some(brief), steps, Some(auto_finish), tier).await {
         Ok(r) => {
             println!(
                 "[evolve-cli] ok={} steps={} edits={} last_check_ok={} state={}",
