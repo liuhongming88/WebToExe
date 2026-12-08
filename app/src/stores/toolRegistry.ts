@@ -13,6 +13,8 @@ import { useDevmodeStore } from "./devmode";
 import { useProjectStore } from "./project";
 import { useSkillsStore } from "./skills";
 import { checkSkillRead } from "../utils/skillReadGuard";
+// 单一 owner 能力裁决（自研）：内建工具同名去重 + 关注点 owner 报告；异源（插件/MCP）合并时用同名去重防覆盖。
+import { adjudicateCatalog, tagTool, type Adjudication } from "../utils/capabilityConcern";
 import {
   consumeDesktopGrant,
   grantDesktopTask,
@@ -3078,6 +3080,23 @@ export function listTools(): ToolSpec[] {
   return [...registry.values()].map((t) => t.spec);
 }
 
+/** 最近一次工具目录裁决报告（同名去重 + 关注点 owner；供诊断/devmode 展示）。 */
+let lastCatalogReport: Adjudication | null = null;
+
+/**
+ * 工具目录裁决：对当前注册表（内建来源）跑「同名去重 + 关注点 owner」。
+ * 内建工具名唯一、关注点各自独立，故不丢任何合法工具；报告主要供诊断
+ * （后续插件/MCP 工具并入时，用同一裁决函数按优先级防覆盖、记冲突）。
+ */
+export function toolCatalogReport(): Adjudication | null {
+  if (!lastCatalogReport) {
+    lastCatalogReport = adjudicateCatalog(
+      listTools().map((t) => tagTool({ name: t.name, source: "builtin" })),
+    );
+  }
+  return lastCatalogReport;
+}
+
 export function getTool(name: string): ToolSpec | null {
   return registry.get(name)?.spec ?? null;
 }
@@ -3152,8 +3171,11 @@ export function toolSchemasForModel(opts?: {
   const disclosed = opts?.disclosed;
   const allowedTools = opts?.allowedTools;
   const roleWhitelist = opts?.role ? new Set(toolsForRole(opts.role)) : null;
+  // 同名去重：内建工具名唯一 → 今日恒为全集；异源工具并入时由同一裁决按优先级防覆盖。
+  const catalogKept = toolCatalogReport()?.kept;
   return listTools()
     .filter((t) => isToolAvailable(t))
+    .filter((t) => !catalogKept || catalogKept.has(t.name))
     .filter((t) => !disclosed || t.tier !== "on-demand" || disclosed.has(t.name))
     .filter((t) => !roleWhitelist || roleWhitelist.has(t.name) || ROLE_ALWAYS_TOOLS.has(t.name))
     .filter((t) => !allowedTools || allowedTools.has(t.name))
