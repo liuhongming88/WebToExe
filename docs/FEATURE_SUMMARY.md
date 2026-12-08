@@ -146,7 +146,7 @@
 
 - **记忆**：环境经验 / 用户偏好 / 错误修复三类；编译失败按错误码 3 分、符号 2 分、文件 1 分加权召回历史修复。
 - **自愈**：网页适配器选择器自愈（adapters_override.json）、WebView2 数据目录失败自动轮换、孤儿 WebView2 进程清理、网关上游失败转移。
-- **自进化**：Healer 自举补丁（备份 + 重编译 + 失败回滚）、EvoMetrics 量化修复成功率、联邦报告 P1 采集 / P2 上行 / P3 下行全链路（默认不发，配置齐全才上行）；**全自动进化回路**（Browser-Use 式感知→动作→观察：受限动作 list/read/edit/check/finish + 种子预筛 + 冷编译预热 + 步数/轮数双封顶；`wte-evolve-cli` 无 UI 入口）。**沙箱基线编译须补全 gitignore 构建产物**（`app/dist`、externalBin launcher、`resources/*.sig` 与 `bin/*.dll/exe`），否则 `cargo check` 必失败；发行版需先绑定源码目录且活仓库已有构建产物。
+- **自进化**：Healer 自举补丁（备份 + 重编译 + 失败回滚）、EvoMetrics 量化修复成功率、联邦报告 P1 采集 / P2 上行 / P3 下行全链路（默认不发，配置齐全才上行）；**全自动进化回路**（感知→动作→观察：受限动作 list/read/edit/check/finish + 种子预筛 + BM25 语义索引补充 + 冷编译预热 + 步数/轮数双封顶；`wte-evolve-cli` 无 UI 入口）；**通用构建链识别**（自动探测 cargo/dotnet/go/npm/tsc/cmake/make/py，结构化错误回灌，连续 3 次失败停手）；**三档沙箱**（只读 / 工作区 / 全权，任何档位禁写系统目录与活仓库）。**沙箱基线编译须补全 gitignore 构建产物**（`app/dist`、externalBin launcher、`resources/*.sig` 与 `bin/*.dll/exe`），否则 `cargo check` 必失败；发行版需先绑定源码目录且活仓库已有构建产物。
 
 ## 十四、设置页（全局设置）
 
@@ -177,3 +177,4 @@
 | 9 | 全链路预览与打开 | **已实现**：聊天流路径胶囊（图片内联展开 + Lightbox / 文本只读面板 / 其它系统默认程序）、输入胶囊缩略图、产物悬停缩略图与 📂 定位 | 图片 >12MB、二进制文件按引导改用系统程序打开 |
 | 10 | 自进化全自动链路 | **已实现**：受限动作 + 种子预筛 + 冷编译预热 + 沙箱构建产物补全（dist/launcher/.sig/bin），`wte-evolve-cli` 无 UI 入口 | ① 只能改「已提交基线」（沙箱 = git clone HEAD，未提交/未跟踪文件不入沙箱）；② 收敛依赖模型强度与额度（`sensenova-6.8-flash-lite` 每日免费 200k token 会耗尽）；③ 完整 `edit→check→finish` 闭环需真实额度下跑通；④ 发行版需先绑定源码目录 |
 | 11 | 交互插话语义（steer vs 排队） | **当前为「排队 + 人工确认」**（确定性交付锁优先）：`agent.ts` 追加需求到队尾、`taskQueue` 中断后排队不自动执行、`orchestrator` 中断→人工确认不自动重放 | 借鉴 Codex `followUpQueueMode=steer`（插话插进当前回合改方向）作**决策锚点**：若改 steer 需重构确定性交付锁/需求账本/任务图；当前**只记功能、不接外部**，未改代码 |
+| 12 | 编码内核四项优点融合（对照 Codebuff 中文版） | **①通用构建链识别 + 结构化错误回灌 + 连续失败停手：已融合**（`build_chain.rs` + `run_generic_build_check` + 连续 3 次停手）；**②单一 owner 能力裁决：已融合**（`capabilityConcern.ts`，同名按优先级去重 + 关注点单 owner 只记录不接管）；**③写后实时快照撤销：已覆盖**（`rollback_snapshot` 轮次内容还原 / `rollback_self_patch` 自改快照一键还原 / `bootstrap_rollback`，Codebuff diff.mjs 的行级预览/部分应用未补）；**④三档沙箱：已融合**（只读 / 工作区 / 全权，全权 = 工作区 + 系统只读） | 全部自研、无外部印记；①④ Rust 侧与③均为「安全边界不破」语义；②为异源工具（插件/MCP）同名防覆盖的机制，内建工具名唯一故不丢合法工具 |
