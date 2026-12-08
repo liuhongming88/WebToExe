@@ -90,7 +90,9 @@ describe("游戏开发技能包接入", () => {
     // 路由器是唯一常驻入口
     expect(sk).toContain('"gamedev_router"');
     expect(sk).toContain('("gamedev_router.md", GAMEDEV_ROUTER_MD)');
-    expect(sk).toContain('include_str!("../resources/gamedev/_router.md")');
+    // 正文常量已拆到 skills/builtin_docs.rs（skills.rs 只留清单与逻辑），include_str 在子模块
+    const docs = read("src-tauri/src/skills/builtin_docs.rs");
+    expect(docs).toContain('include_str!("../../resources/gamedev/_router.md")');
     // 全文读取回退到包体命名空间
     expect(sk).toContain('dir.join("gamedev").join(&name).join("SKILL.md")');
 

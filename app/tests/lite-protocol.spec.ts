@@ -1,4 +1,4 @@
-﻿// 首轮瘦身协议回归（V8.4.7）
+// 首轮瘦身协议回归（V8.4.7）
 //
 // 真机 22:15 实测：21 个字的需求被包装成 3000+ 字发出去，走「长文本已转为附件发送」通道，
 // 网页 AI 要先下附件读附件才肯动笔；刚发出的那段话还会被渲染成气泡回显，反过来被当成"输出结束"。
@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
 
 describe("首轮瘦身协议", () => {
-  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts") + src("src/utils/agentPromptBuild.ts");
 
   it("liteProtocol 存在且按语言给不同身份卡", () => {
     expect(agent).toContain("function liteProtocol(");
@@ -61,7 +61,7 @@ describe("首轮瘦身协议", () => {
 // 专业 / 儿童模式（网页直连）产品约定：网页 AI 本身就能理解意图，平台只负责「收码 → 编译 → 报错回传」。
 // 需求理解 / 设计规范 / 记忆 / 角色协议只服务开发者模式，绝不发给网页 AI。
 describe("专业 / 儿童模式极简协议", () => {
-  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts") + src("src/utils/agentPromptBuild.ts");
 
   it("网页直连模式判定：只要没开开发者，就只发需求", () => {
     expect(agent).toContain("function isPlainWebMode()");
@@ -121,7 +121,7 @@ describe("专业 / 儿童模式极简协议", () => {
 
 // 边界方案：平台不替网页 AI 拆解需求要素，改为声明平台会按什么标准校验产物。
 describe("编译约束注入", () => {
-  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts") + src("src/utils/agentPromptBuild.ts");
   const requirement = src("src/stores/requirement.ts");
 
   it("专业 / 儿童首轮注入编译约束块", () => {

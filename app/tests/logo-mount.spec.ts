@@ -88,7 +88,7 @@ describe("Logo 设计 · 读盘出口与派单链接入", () => {
     expect(dev).toContain("loadLogoMount(req)");
     // 必须真的拼进 prompt，不能只记日志
     expect(dev).toMatch(/logoMount\.block \? `\$\{logoMount\.block\}\\n\\n` : ""/);
-    const agent = read("../src/stores/agent.ts");
+    const agent = read("../src/stores/agent.ts") + read("../src/utils/agentPromptBuild.ts");
     expect(agent).toContain("loadLogoMount(requirement)");
     expect(agent).toContain("const withLogo = logoMount.block");
     // MWG 一段要接在 withLogo 之后，否则 Logo 铁律会被后面的替换丢掉

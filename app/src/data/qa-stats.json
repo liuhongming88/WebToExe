@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-08 02:21",
+  "generatedAt": "2026-12-08 09:59",
   "rustTests": 1300,
   "rustIgnored": 34,
   "frontendTests": 2932,
@@ -8,9 +8,9 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 234107,
-  "frontendLines": 116168,
-  "rustLines": 117939,
+  "codeLines": 234212,
+  "frontendLines": 116213,
+  "rustLines": 117999,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1063,
-  "commitsLast7d": 95,
-  "commitsToday": 0,
+  "gitCommits": 1065,
+  "commitsLast7d": 97,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "ee0078b",
+      "date": "2026-12-08",
+      "subject": "docs(qa): 统计口径三处对齐 + 清理被跟踪的根目录临时产物"
+    },
+    {
+      "hash": "89f511d",
+      "date": "2026-12-08",
+      "subject": "fix(test): 测试锁收敛为 toolchain→node→pool，四个并发 flaky 归零"
+    },
     {
       "hash": "5eac69f",
       "date": "2026-12-07",
@@ -61,22 +71,12 @@
       "hash": "6d6f68a",
       "date": "2026-12-07",
       "subject": "feat(settings): 模型选择弹窗新增「关闭模型思考」开关——推理模型不再只思考不出正文"
-    },
-    {
-      "hash": "05e19a6",
-      "date": "2026-12-07",
-      "subject": "fix(brain): 推理模型「只思考不出正文」不再无限挂起——加正文/工具调用硬上限"
-    },
-    {
-      "hash": "fa058b2",
-      "date": "2026-12-07",
-      "subject": "fix(build): Win32 GUI 中文乱码——orchestrator 编译 GUI 工程改用 GBK 执行字符集"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-25",
-      "n": 30
+      "n": 20
     },
     {
       "date": "11-26",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-08",
-      "n": 0
+      "n": 2
     }
   ],
   "tags": [
@@ -173,12 +173,12 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 157,
+  "rustFiles": 163,
   "stores": 106,
   "components": 96,
   "apiModules": 23,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（157 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（163 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（268 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",

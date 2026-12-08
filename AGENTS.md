@@ -35,7 +35,7 @@
 - 判断「有用/无用」时用**完整性 / 死引用 / 调用点闭合**三把尺子；确认无用的整块删，别留空壳。
 
 ## 6. 本仓库的已知结构
-- 前端 `app/src`（106 store / 96 组件 / 23 api 模块）；Rust `app/src-tauri/src`（157 `.rs`）。
+- 前端 `app/src`（106 store / 96 组件 / 23 api 模块）；Rust `app/src-tauri/src`（163 `.rs`）。
 - 工具注册表 `app/src/stores/toolRegistry.ts`（一个 `register()` 一个工具，风险分级 LOW/HIGH 决定是否弹黄卡）。
 - 技能路由 `app/src/data/skillRoute.json`；意图判定 `stores/requirement.ts`；确定性交付锁 `stores/agent.ts`（`docDeliveryLocked`）。
-- 内置技能正文硬编码在 `src-tauri/src/skills.rs`（`BUILTIN_SKILLS` 数组 + `*_MD` 常量），改动注意数组长度与 `BUILTIN_SKILL_VERSION`。
+- 内置技能清单在 `src-tauri/src/skills.rs`（`BUILTIN_SKILLS` 数组 + 逻辑），正文常量已拆到 `src-tauri/src/skills/builtin_docs.rs`（纯数据）；改正文注意数组长度与 `BUILTIN_SKILL_VERSION` 同步。
