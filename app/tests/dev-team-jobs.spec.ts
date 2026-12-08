@@ -13,7 +13,11 @@ import { DEV_JOBS } from "../src/stores/devmode";
 
 const DEVMODE = resolve(__dirname, "../src/stores/devmode.ts");
 const INVOKE = resolve(__dirname, "../src/api/modules/misc.ts");
-const BRAIN = resolve(__dirname, "../src-tauri/src/brain.rs");
+// brain.rs 已按职责拆成 brain.rs + brain/intent.rs + brain/tools.rs，
+// 源码契约扫描要把三处拼起来看，否则「搬到子模块」会被误判成「功能被删」。
+const BRAIN = ["brain.rs", "brain/intent.rs", "brain/tools.rs"]
+  .map((f) => readFileSync(resolve(__dirname, "../src-tauri/src", f), "utf8"))
+  .join("\n");
 const BRAIN_CMD = resolve(__dirname, "../src-tauri/src/commands/brain.rs");
 
 describe("岗位表", () => {
@@ -56,7 +60,7 @@ describe("前端透传", () => {
 
 describe("Rust 侧", () => {
   it("generate_dev_code 支持岗位模型覆盖与人设注入", () => {
-    const src = readFileSync(BRAIN, "utf8");
+    const src = BRAIN;
     expect(src).toContain("model: Option<&str>");
     expect(src).toContain("persona: Option<&str>");
     // 参数优先、配置兜底：指定模型时清掉免费池标记，否则会被 is_free_pool 拉回去
@@ -73,7 +77,7 @@ describe("Rust 侧", () => {
   });
 
   it("工具循环也能按岗位指定模型", () => {
-    const src = readFileSync(BRAIN, "utf8");
+    const src = BRAIN;
     expect(src).toContain("model_override: Option<&str>");
   });
 });

@@ -29,7 +29,8 @@ describe("角色 → 模型档位（P0）", () => {
   });
 
   it("Rust 侧只对 chat / research 降档，编码与架构绝不被降档", () => {
-    const src = read("src-tauri/src/brain.rs");
+    // 档位逻辑已迁到 brain/tools.rs，与 brain.rs 合并扫描（拆分不改对外契约）
+    const src = read("src-tauri/src/brain.rs") + read("src-tauri/src/brain/tools.rs");
     expect(src).toContain("pub fn tier_for_role");
     expect(src).toContain('"chat" | "research" => Some("fast")');
     // 降档必须同时满足「本机内置网关」这个前提，否则私有网关会收到不认识的模型名
