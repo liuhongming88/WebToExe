@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-08 09:59",
-  "rustTests": 1300,
-  "rustIgnored": 34,
-  "frontendTests": 2932,
-  "specFiles": 268,
-  "ipcCommands": 405,
+  "generatedAt": "2026-12-08 23:22",
+  "rustTests": 1325,
+  "rustIgnored": 37,
+  "frontendTests": 2946,
+  "specFiles": 270,
+  "ipcCommands": 408,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 234212,
-  "frontendLines": 116213,
-  "rustLines": 117999,
+  "codeLines": 237155,
+  "frontendLines": 116623,
+  "rustLines": 120532,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,65 +18,65 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1065,
-  "commitsLast7d": 97,
-  "commitsToday": 2,
+  "gitCommits": 1084,
+  "commitsLast7d": 116,
+  "commitsToday": 21,
   "recentCommits": [
     {
-      "hash": "ee0078b",
+      "hash": "2f05cc7",
       "date": "2026-12-08",
-      "subject": "docs(qa): 统计口径三处对齐 + 清理被跟踪的根目录临时产物"
+      "subject": "refactor(brain): brain.rs 按职责再拆出 intent/tools 子模块（逻辑零变更）"
     },
     {
-      "hash": "89f511d",
+      "hash": "11051f2",
       "date": "2026-12-08",
-      "subject": "fix(test): 测试锁收敛为 toolchain→node→pool，四个并发 flaky 归零"
+      "subject": "docs(evolve): 留档 2026-12-08 三项能力对比结论 + E2E 闭环实证 + 网关限流发现"
     },
     {
-      "hash": "5eac69f",
-      "date": "2026-12-07",
-      "subject": "docs(qa): 同步 qa-stats 底账——终端重定位 + 预置命令 + 色带缩10px（1084 提交 / 1300 rust 测试）"
+      "hash": "fa68d75",
+      "date": "2026-12-08",
+      "subject": "fix(evolve): 自进化链路识别 WebToExe 布局（is_wte 判错致 check 永败）"
     },
     {
-      "hash": "208e07a",
-      "date": "2026-12-07",
-      "subject": "feat(terminal): 系统终端挪到对话框上方 + 预置常用命令 + 底部色带左右各缩10px"
+      "hash": "01879fe",
+      "date": "2026-12-08",
+      "subject": "docs(evolve): 记录 LSP 跨文件符号导航补齐（防文档漂移）"
     },
     {
-      "hash": "e3218e6",
-      "date": "2026-12-07",
-      "subject": "fix(ui): 左下角去掉2根功能分区横线 + 底部工具栏气泡化（不再是一块色块）"
+      "hash": "996bc4c",
+      "date": "2026-12-08",
+      "subject": "feat(lsp): 补跨文件符号导航 + Go/Cpp 语言覆盖（对齐 LSP 能力缺口）"
     },
     {
-      "hash": "2760b93",
-      "date": "2026-12-07",
-      "subject": "docs(qa): 同步 qa-stats 底账——对话框重构 + 粘贴图片后 1058 提交 / 1300 rust 测试"
+      "hash": "703c0d6",
+      "date": "2026-12-08",
+      "subject": "docs(evolve): 记录编码内核四项优点融合状态（防文档漂移）"
     },
     {
-      "hash": "26ad94f",
-      "date": "2026-12-07",
-      "subject": "feat(dev): 对话框重构——底部工具栏收进「⋯」+ 支持粘贴图片/截图"
+      "hash": "ceffedd",
+      "date": "2026-12-08",
+      "subject": "feat(agent-tools): 能力关注点单一 owner 裁决（工具目录不打架）"
     },
     {
-      "hash": "8843513",
-      "date": "2026-12-07",
-      "subject": "fix(layout): 助手悬浮球被输入框底座截断——右栏折叠后不再「不在顶层」"
+      "hash": "088e214",
+      "date": "2026-12-08",
+      "subject": "feat(evolve): 自进化回路通用化——通用构建链识别 + 连续失败停手 + 三档沙箱"
     },
     {
-      "hash": "05923c6",
-      "date": "2026-12-07",
-      "subject": "docs(qa): 同步 qa-stats 底账——含 540s 卡死 + 关闭思考开关后 1056 提交 / 1300 rust 测试"
+      "hash": "9f9108d",
+      "date": "2026-12-08",
+      "subject": "chore(evolve): 清理源码注释外部项目名印记（保留平台自研表述）"
     },
     {
-      "hash": "6d6f68a",
-      "date": "2026-12-07",
-      "subject": "feat(settings): 模型选择弹窗新增「关闭模型思考」开关——推理模型不再只思考不出正文"
+      "hash": "1954974",
+      "date": "2026-12-08",
+      "subject": "feat(evolve): 种子预筛接平台 BM25 语义索引（自主索引深度补齐）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-25",
-      "n": 20
+      "n": 0
     },
     {
       "date": "11-26",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-08",
-      "n": 2
+      "n": 21
     }
   ],
   "tags": [
@@ -173,13 +173,13 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 163,
+  "rustFiles": 168,
   "stores": 106,
   "components": 96,
   "apiModules": 23,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（163 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（268 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（168 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（270 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
