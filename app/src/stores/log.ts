@@ -29,7 +29,8 @@ export type LogTag =
   | "ENV"
   | "SCOUT"
   | "MULTIEND"
-  | "HTMLDECK";
+  | "HTMLDECK"
+  | "SCHEDULE";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {

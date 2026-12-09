@@ -22,6 +22,7 @@ import { useUpgradeCenterStore } from "./stores/upgradeCenter";
 import { useUsageStore } from "./stores/usage";
 import { useOrchestratorStore } from "./stores/orchestrator";
 import { useWorkbenchModeStore } from "./stores/workbenchMode";
+import { useScheduleStore } from "./stores/schedule";
 import { maybeAutoEval } from "./utils/evalPolicy";
 
 const agent = useAgentStore();
@@ -163,7 +164,14 @@ onMounted(async () => {
   }, 7000);
   // 事件监听全局注册一次（各 store 内部有幂等守卫）
   try {
-    await Promise.all([build.bind(), toolchain.bind(), agent.bind(), crashCopilot.bind(), evolve.bind()]);
+    await Promise.all([
+      build.bind(),
+      toolchain.bind(),
+      agent.bind(),
+      crashCopilot.bind(),
+      evolve.bind(),
+      useScheduleStore().initListeners(),
+    ]);
   } catch (e) {
     console.error("[WebToExeLhm] 事件监听注册失败", e);
   }

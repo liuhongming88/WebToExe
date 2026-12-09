@@ -35,6 +35,7 @@ pub mod lsp;
 mod kid_games;
 mod memory;
 mod personality;
+mod agent_schedule;
 mod model_stats;
 mod orchestrator;
 mod plugin_runtime;
@@ -817,6 +818,13 @@ pub fn run() {
             personality::personality_save,
             personality::personality_delete,
             personality::personality_resolve,
+            // V9.2 用户级主动执行：定时任务 + webhook 本地触发 + 主动推送（显式授权门）
+            agent_schedule::schedule_state,
+            agent_schedule::schedule_save_task,
+            agent_schedule::schedule_delete_task,
+            agent_schedule::schedule_set_global,
+            agent_schedule::schedule_trigger,
+            agent_schedule::schedule_note,
             // V9.2 Hindsight 四层记忆：核心链（on_task_end 自动沉淀 / recall_for_prompt 注入）
             // 走内部函数，无需 IPC 入口；原 hs_* 7 个命令因前端无记忆管理界面已移除。
             // Token 福利活动：官方活动缓存 + 真实 HTTP 核实 + 雷达扫描
@@ -963,6 +971,10 @@ pub fn run() {
                 // V9.0 免费算力巡航引擎：后台拉起 6h 全网雷达 + 3min 冷却节点复探
                 gateway::cruise::spawn_cruise();
             }
+            // V9.2 用户级主动执行：定时任务调度循环 + webhook 本地触发入口。
+            // 二者都在后台常驻，但**显式授权门**（enabled_global 默认 false）未开前不触发任何任务。
+            agent_schedule::start_scheduler();
+            agent_schedule::start_webhook();
             // 视频域默认关闭；只有用户显式接入 OpenMotion 后才启动交接服务。
             // 与 WTE_GATEWAY 解耦：关闭模型网关不应误伤已启用的本地视频插件。
             commands::openmotion::spawn_video_api_if_enabled();

@@ -280,6 +280,16 @@ export interface DevWarn {
 export function onDevWarn(cb: (p: DevWarn) => void): Promise<() => void> {
   return listen<DevWarn>("dev-warn", (e) => cb(e.payload));
 }
+/** 用户级主动执行：定时任务/webhook 到点（agent-schedule:fire）——前端调总控派发 + 主动推送 */
+export interface AgentScheduleFire {
+  id: string;
+  name: string;
+  prompt: string;
+  target: string;
+}
+export function onAgentScheduleFire(cb: (p: AgentScheduleFire) => void): Promise<() => void> {
+  return listen<AgentScheduleFire>("agent-schedule:fire", (e) => cb(e.payload));
+}
 /** adb install 实时输出（adb://install-log）：按 \r / \n 分段推送，进度百分比也逐段刷新 */
 export interface AdbInstallLog {
   stream: "stdout" | "stderr";

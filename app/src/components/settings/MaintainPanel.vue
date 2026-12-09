@@ -19,6 +19,7 @@ import {
 } from "../../utils/intentTaskset";
 import L6KernelCard from "../L6KernelCard.vue";
 import PersonalityPanel from "./PersonalityPanel.vue";
+import SchedulePanel from "./SchedulePanel.vue";
 
 const memory = useMemoryStore();
 const federation = useFederationStore();
@@ -683,6 +684,8 @@ watch(() => toolchain.info.state, () => void loadUsage());
     </details>
 
     <PersonalityPanel />
+
+    <SchedulePanel />
 
     <details class="panel">
       <summary class="panel-head">

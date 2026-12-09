@@ -17,6 +17,7 @@ import { gitApi } from "./modules/git";
 import { terminalApi } from "./modules/terminal";
 import { lspApi } from "./modules/lsp";
 import { personalityApi } from "./modules/personality";
+import { scheduleApi } from "./modules/schedule";
 
 export * from "./base";
 export * from "./types";
@@ -42,6 +43,7 @@ export const api = {
   ...terminalApi,
   ...lspApi,
   ...personalityApi,
+  ...scheduleApi,
 };
 
 /**
