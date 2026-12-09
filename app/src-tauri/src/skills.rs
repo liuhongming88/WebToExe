@@ -613,7 +613,7 @@ fn external_skills() -> Vec<SkillMeta> {
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 21;
+const BUILTIN_SKILL_VERSION: u32 = 22;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {

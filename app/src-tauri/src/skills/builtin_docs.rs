@@ -1229,6 +1229,12 @@ description: 直接控制本机 WPS 演示（KWPP）生成、修改 PowerPoint(.
 # 技能：PPT 演示文稿制作（ppt_maker · 方法论 + COM 直控 WPS）
 
 用 PowerShell COM 直接驱动本机 WPS 演示（KWPP.Application），零第三方库、零下载。生成的是真·Office 文档，兼容性最好。
+## 生成方式（V9.2 起 · 纯库优先，推荐）
+**优先调用纯库命令 `office_write_pptx`**（Rust 侧按 OOXML 直写，**不依赖本机 WPS/Office**，装没装 WPS 都能生成）：
+- IPC：`office_write_pptx({ path, slides: [{ title, bullets: ["要点1","要点2"] }, ...] })`，返回写入路径。
+- 适合：标准汇报/大纲/要点页（标题 + 要点），开箱即用、零进程残留、无 WPS 依赖。
+- **仅当需要复杂排版 / 图表 / 精确到像素的版式**时，才回退下面「COM 直控 WPS」方式（需本机装 WPS）。
+
 **但先记住两条立场，它们决定这份 PPT 成不成：**
 
 1. **「能不能讲」比「好不好看」重要。** 大多数 AI PPT 跳过了最关键的一步：判断这份 PPT 是拿来干什么的。
@@ -1357,6 +1363,12 @@ description: 直接控制本机 WPS 文字（KWPS）生成、修改 Word(.docx) 
 
 # 技能：Word 文档制作（word_maker · COM 直控 WPS）
 
+## 生成方式（V9.2 起 · 纯库优先，推荐）
+**优先调用纯库命令 `office_write_docx`**（Rust 侧按 OOXML 直写，**不依赖本机 WPS/Office**，装没装 WPS 都能生成）：
+- IPC：`office_write_docx({ path, title, paragraphs: ["第一段","第二段", ...] })`，返回写入路径。
+- 适合：标题 + 正文段落的常规文档（报告 / 通知 / 合同初稿），开箱即用、零进程残留。
+- **仅当需要复杂表格 / 样式 / 页眉页脚 / 精确排版**时，才回退下面「COM 直控 WPS」方式（需本机装 WPS）。
+
 用 PowerShell COM 直接驱动本机 WPS 文字（KWPS.Application），零第三方库、零下载。
 
 ## 前置检查
@@ -1405,6 +1417,12 @@ description: 直接控制本机 WPS 表格（KET）生成、修改 Excel(.xlsx) 
 ---
 
 # 技能：Excel 表格制作（excel_toolbox · COM 直控 WPS）
+
+## 生成方式（V9.2 起 · 纯库优先，推荐）
+**优先调用纯库命令 `office_write_xlsx`**（Rust 侧按 OOXML 直写，**不依赖本机 WPS/Office**，装没装 WPS 都能生成）：
+- IPC：`office_write_xlsx({ path, sheetName, rows: [["表头1","表头2"], ["a","b"], ...] })`，返回写入路径。
+- 适合：二维表格 / 报表（纯值，**不含公式计算**），开箱即用、零进程残留。
+- **仅当需要公式重算 / 图表 / 多表复杂样式**时，才回退下面「COM 直控 WPS」方式（需本机装 WPS）。
 
 用 PowerShell COM 直接驱动本机 WPS 表格（KET.Application），零第三方库、零下载。公式是单元格内真实公式（可重算）。
 
