@@ -11,7 +11,7 @@
 use serde::Serialize;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// 构建链类别。任一项目探测到哪个，就用它的「检查档」跑整项目校验。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -495,7 +495,6 @@ pub fn run_build_chain(root: &Path, chain: &BuildChain, release: bool) -> BuildR
     let mut cmd = Command::new(&chain.command);
     cmd.args(args);
     cmd.current_dir(&base);
-    let timeout = Duration::from_secs(chain.timeout_secs);
     let output = cmd.output();
     let ms = started.elapsed().as_millis() as u64;
 

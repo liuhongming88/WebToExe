@@ -8,6 +8,6 @@ pub mod capability;
 pub mod task_plan;
 pub mod task_runner;
 
-pub use capability::{Capability, CapabilityContext, CapabilityOutcome, LoopCapability, RoundPhase, LOOP_CAPABILITY_ID};
-pub use task_plan::{build_task_plan, PlanTask, TaskPlan};
+pub use capability::{CapabilityContext, LoopCapability, RoundPhase, LOOP_CAPABILITY_ID};
+pub use task_plan::{build_task_plan, PlanTask};
 pub use task_runner::TaskRunner;

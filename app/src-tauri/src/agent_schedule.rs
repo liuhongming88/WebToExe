@@ -225,18 +225,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// 校验表达式是否合法（供前端保存前提示）。
-pub(crate) fn schedule_valid(schedule: &str) -> bool {
-    let s = schedule.trim();
-    if let Some(rest) = s.strip_prefix("every:") {
-        parse_duration(rest).is_some()
-    } else if let Some(rest) = s.strip_prefix("daily:") {
-        parse_hhmm(rest).is_some()
-    } else {
-        false
-    }
-}
-
 // ---------------------------------------------------------------------------
 // IPC：任务增删改查 + 授权门 + 立即触发 + 执行回执
 // ---------------------------------------------------------------------------
@@ -483,15 +471,5 @@ mod tests {
         // （[-12h, +14h]），任何时区机器都过，绝不环境耦合（P-9）。
         let off = local_utc_offset_secs(now_secs());
         assert!(off >= -12 * 3600 && off <= 14 * 3600, "offset={off}s");
-    }
-
-    #[test]
-    fn schedule_valid_accepts_known_forms() {
-        assert!(schedule_valid("every:30s"));
-        assert!(schedule_valid("every:5m"));
-        assert!(schedule_valid("daily:09:30"));
-        assert!(!schedule_valid("daily:25:00"));
-        assert!(!schedule_valid("every:"));
-        assert!(!schedule_valid(""));
     }
 }

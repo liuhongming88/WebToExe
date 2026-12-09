@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::kernel::budget::{BudgetLimits, BudgetSnapshot, Usage};
 use crate::kernel::reflect::{ErrorClass, Escalation, Reflection, ReflectThresholds};
-use crate::kernel::{StopReason, StopSignal};
+use crate::kernel::StopSignal;
 
 /// Capability Pod 内置 loop capability 的稳定 id。
 pub const LOOP_CAPABILITY_ID: &str = "loop";
@@ -70,8 +70,8 @@ pub trait Capability: Send + Sync {
     fn on_failure(
         &mut self,
         class: ErrorClass,
-        key: &str,
-        feedback: &str,
+        _key: &str,
+        _feedback: &str,
     ) -> Result<(Escalation, Reflection), StopSignal> {
         Ok((
             Escalation::Continue,
@@ -213,7 +213,7 @@ mod tests {
         let out = cap.execute(&ctx(RoundPhase::Begin, None));
         assert!(!out.ok);
         let sig = out.stop.expect("超轮次必须携带 StopSignal");
-        assert_eq!(sig.reason, StopReason::BudgetExhausted);
+        assert_eq!(sig.reason, crate::kernel::StopReason::BudgetExhausted);
         assert_eq!(sig.exhausted, Some(crate::kernel::budget::ExhaustedDim::Rounds));
     }
 

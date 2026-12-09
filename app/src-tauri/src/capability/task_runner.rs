@@ -17,7 +17,7 @@ use crate::kernel::reflect::{ErrorClass, Escalation, Reflection};
 use crate::kernel::{StopReason, StopSignal};
 
 use super::capability::{
-    Capability, CapabilityContext, CapabilityOutcome, LoopCapability, RoundPhase, LOOP_CAPABILITY_ID,
+    Capability, CapabilityContext, CapabilityOutcome, RoundPhase, LOOP_CAPABILITY_ID,
 };
 
 pub struct TaskRunner {
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn task_runner_run_loop_executes_builtin_loop_capability() {
         let runner = TaskRunner::new();
-        runner.register(Box::new(LoopCapability::new(
+        runner.register(Box::new(crate::capability::capability::LoopCapability::new(
             BudgetLimits::default(),
             ReflectThresholds::default(),
             None,
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn task_runner_approve_and_snapshot_delegate_to_capability() {
         let runner = TaskRunner::new();
-        runner.register(Box::new(LoopCapability::new(
+        runner.register(Box::new(crate::capability::capability::LoopCapability::new(
             BudgetLimits::default(),
             ReflectThresholds::default(),
             None,
