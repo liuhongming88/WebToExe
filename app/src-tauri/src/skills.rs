@@ -409,22 +409,17 @@ pub struct SkillFrontmatter {
 /// 只认顶层会把「编程专家 Pro / 1.1.0」丢掉，卡片上只剩目录名。
 pub(crate) fn parse_skill_frontmatter_meta(body: &str) -> SkillFrontmatter {
     let mut fm = SkillFrontmatter::default();
-    let mut in_front = false;
+    let mut lines = body.lines().peekable();
+    // 只认文件开头的 frontmatter
+    if lines.peek().map(|l| l.trim()) != Some("---") {
+        return fm;
+    }
+    lines.next();
     let mut in_meta = false;
-    for line in body.lines() {
+    while let Some(line) = lines.next() {
         let t = line.trim();
         if t == "---" {
-            if in_front {
-                break;
-            }
-            // 只认文件开头的 frontmatter
-            if body.lines().next().map(|l| l.trim()) == Some("---") {
-                in_front = true;
-            }
-            continue;
-        }
-        if !in_front {
-            continue;
+            break;
         }
         // metadata 块：遇到非缩进的键即结束（顶格 name/description 在后）
         if !in_meta {
@@ -439,26 +434,57 @@ pub(crate) fn parse_skill_frontmatter_meta(body: &str) -> SkillFrontmatter {
                 continue;
             }
         }
-        let Some((key, value)) = t.split_once(':') else { continue };
+        let Some((key, raw_value)) = t.split_once(':') else { continue };
         let key = key.trim();
-        let value = value
-            .trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .trim()
-            .to_string();
-        if value.is_empty() {
-            continue;
-        }
+        let value = raw_value.trim();
         let slot = match key {
-            "name" => &mut fm.name,
-            "description" => &mut fm.description,
-            "displayName" | "display_name" => &mut fm.display_name,
-            "version" => &mut fm.version,
-            _ => continue,
+            "name" => Some(&mut fm.name),
+            "description" => Some(&mut fm.description),
+            "displayName" | "display_name" => Some(&mut fm.display_name),
+            "version" => Some(&mut fm.version),
+            _ => None,
         };
-        if slot.is_empty() {
-            *slot = value;
+        let Some(slot) = slot else { continue };
+        // YAML 块标量：`>`（折叠，多行合一行）或 `|`（字面，保留换行），
+        // 可带 `-`/`+` 截尾修饰符（如 `>-` / `|+`）。子技能仓库大量用 `description: >`，
+        // 只认单行会把 gamedev 技能描述解析成字面量 `>`，丢光真实描述（大脑评分靠它）。
+        let is_folded = value == ">" || value == ">-" || value == ">+";
+        let is_literal = value == "|" || value == "|-" || value == "|+";
+        if is_folded || is_literal {
+            let mut collected: Vec<String> = Vec::new();
+            while let Some(&next) = lines.peek() {
+                let nt = next.trim();
+                if nt.is_empty() {
+                    // 块内空行：折叠→空格、字面→换行；收尾由 trim 兜掉
+                    collected.push(String::new());
+                    lines.next();
+                    continue;
+                }
+                // 块内容必须比顶层键缩进（空格/tab 开头）；顶格键即块结束
+                if next.starts_with(' ') || next.starts_with('\t') {
+                    collected.push(next.trim_start().to_string());
+                    lines.next();
+                    continue;
+                }
+                break;
+            }
+            if slot.is_empty() {
+                let joined = if is_literal {
+                    collected.join("\n")
+                } else {
+                    collected.join(" ")
+                };
+                *slot = joined.trim().to_string();
+            }
+        } else {
+            let v = value
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_string();
+            if slot.is_empty() && !v.is_empty() {
+                *slot = v;
+            }
         }
     }
     fm
@@ -2783,6 +2809,28 @@ mod tests {
         assert!(fm.display_name.is_empty());
         let body2 = "---\nname: x\nversion: \"2.0\"\n---\n";
         assert_eq!(parse_skill_frontmatter_meta(body2).version, "2.0");
+    }
+
+    /// YAML 块标量：`description: >`（折叠，多行合一）与 `|`（字面，保换行）必须还原真实文本。
+    /// gamedev 子技能大量用 `>`，只认单行会把描述解析成 `>`，丢光真实描述（技能大脑评分靠它）。
+    #[test]
+    fn frontmatter_reads_block_scalar_description() {
+        let folded = "---\nname: godot-2d-movement\ndescription: >\n  Godot 4.7 CharacterBody2D movement in GDScript: platformer run and jump,\n  top-down 8-direction motion, slopes and one-way platforms.\nlicense: MIT\n---\n正文\n";
+        let fm = parse_skill_frontmatter_meta(folded);
+        assert_eq!(fm.name, "godot-2d-movement");
+        assert!(fm.description.contains("Godot 4.7 CharacterBody2D"));
+        assert!(fm.description.contains("platformer run and jump"));
+        assert!(!fm.description.contains("license"), "块标量必须止于顶格键，不得吞掉 license");
+        // 折叠：多行合并成一行（空格分隔），不带原始换行
+        assert!(!fm.description.contains('\n'));
+
+        let literal = "---\nname: foo\ndescription: |\n  line one\n  line two\n---\n";
+        let fm2 = parse_skill_frontmatter_meta(literal);
+        assert_eq!(fm2.description, "line one\nline two");
+
+        let strip = "---\nname: bar\ndescription: >-\n  folded\n  with strip\n---\n";
+        let fm3 = parse_skill_frontmatter_meta(strip);
+        assert_eq!(fm3.description, "folded with strip");
     }
 
     /// 目录技能包只放 SKILL.md（无 manifest/prompt）：必须被列表识别，子资料可列可读

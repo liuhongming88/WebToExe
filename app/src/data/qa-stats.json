@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-09 19:09",
-  "rustTests": 1364,
+  "generatedAt": "2026-12-09 19:54",
+  "rustTests": 1366,
   "rustIgnored": 41,
-  "frontendTests": 2988,
-  "specFiles": 274,
+  "frontendTests": 2998,
+  "specFiles": 276,
   "ipcCommands": 427,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 241087,
-  "frontendLines": 118069,
-  "rustLines": 123018,
+  "codeLines": 241156,
+  "frontendLines": 118071,
+  "rustLines": 123085,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1105,
-  "commitsLast7d": 126,
-  "commitsToday": 20,
+  "gitCommits": 1106,
+  "commitsLast7d": 127,
+  "commitsToday": 21,
   "recentCommits": [
+    {
+      "hash": "955ab3f",
+      "date": "2026-12-09",
+      "subject": "feat(brain): agent 大脑自动在 3 仓库搜相关技能并尽量自动执行（失败/高危才请示）"
+    },
     {
       "hash": "2441ac8",
       "date": "2026-12-09",
@@ -66,17 +71,12 @@
       "hash": "e0ff5f4",
       "date": "2026-12-09",
       "subject": "feat(skills): 文档技能改为纯库优先（office_write_*），WPS COM 降为复杂场景回退"
-    },
-    {
-      "hash": "6f4e5db",
-      "date": "2026-12-09",
-      "subject": "feat(office): 纯库 Office 文档生成（docx/xlsx/pptx）——摆脱 WPS COM 依赖"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 15
+      "n": 9
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 20
+      "n": 21
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（274 个 spec）",
+    "frontend": "vitest list --json（276 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

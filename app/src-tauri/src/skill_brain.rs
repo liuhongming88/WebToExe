@@ -132,4 +132,22 @@ mod tests {
         assert!(!eng.is_empty(), "eng 子技能仓库为空（先 ensure_eng_skills）");
         assert!(gd.iter().any(|s| s.id.contains("godot")));
     }
+
+    /// 真实数据回归：gamedev 技能大量用 `description: >`（YAML 折叠），
+    /// 旧解析器只认单行会把描述解析成 `>`，丢光真实文本（技能大脑评分靠它）。
+    /// 这里直接扫本机真实仓库，断言 godot 技能拿到的是有意义的描述。
+    #[test]
+    fn real_gamedev_description_is_not_fold_indicator() {
+        let root = skills_dir();
+        let gd = scan_repo_in(&root, "gamedev");
+        let godot = gd.iter().find(|s| s.id == "godot-2d-movement");
+        let Some(godot) = godot else {
+            // 仓库没释放时跳过（环境依赖型，非断言失败）
+            eprintln!("[SKIP] 本机无 godot-2d-movement 子技能，跳过真实描述验证");
+            return;
+        };
+        assert_ne!(godot.description.trim(), ">", "godot 描述不得是折叠指示符 `>`");
+        assert!(godot.description.len() > 40, "godot 描述应有真实内容，实际 {} 字", godot.description.len());
+        assert!(godot.description.contains("Godot"), "godot 描述应含引擎名，实际：{}", godot.description);
+    }
 }

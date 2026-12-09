@@ -8,14 +8,15 @@
 // 本文件只做「分词 + 打分 + 选优」，不含 IPC / 副作用，方便单测。
 // 打分统一放 TS 侧（Rust 只列目录+解析 frontmatter），避免 Rust/TS 双份评分逻辑漂移。
 //
-// 打分公式（归一 0-100）：
-//   - title / description 是「召回域」：coverage = 命中 token 数 / 该域 token 数
-//     （方向是「候选被需求覆盖」而非「需求被候选覆盖」，避免长需求里的噪音 token
-//      稀释分数——「帮我写一个控制台程序用来统计文本字数」不该把 cpp_console 打到 18 分）。
+// 打分公式（归一 0-100，2026-12-09 真实语料校正）：
+//   - 每个域（title/description/name）用**重叠系数** overlap = |需求∩域| / min(|需求|,|域|)：
+//     只要一方包含另一方就算高分，对长描述/长需求都稳健——「代码审查」(3 token 需求)
+//     对 eng/code-review 的长中文描述应得满分，而不是被分母稀释到 2 分。
+//   - title/description 用 noisy-OR 合并（权重 0.7 / 0.6，证据可叠加、单项封顶不互斥）：
+//     combined = 1 - (1 - 0.7×ot) × (1 - 0.6×od)。
 //   - name（技能 id，如 cpp_console / godot-2d-movement）是**加成**不是分母：
-//     id 极少出现在自然语言需求里，若把它当分母会把所有候选都压到 0。
-//   - 权重：title 1.5 / description 1.0，name 命中加成最高 +10（按 name 覆盖率缩放）。
-//   - score = clamp(100 × (1.5×titleCov + 1.0×descCov) / (1.5 + 1.0) + nameBonus, 0, 100)。
+//     id 极少出现在自然语言需求里，若把它当分母会把所有候选都压到 0；命中加成最高 +10。
+//   - score = clamp(100 × combined + nameBonus, 0, 100)。
 
 /** 技能来源：内置技能库 / 内置子技能仓库 / 社区插件市场 */
 export type BrainSource = "builtin" | "sub" | "market";
@@ -40,11 +41,10 @@ export interface BrainFields {
   description: string;
 }
 
-/** 打分权重（见文件头注释） */
-const TITLE_W = 1.5;
-const DESC_W = 1.0;
+/** 打分权重（见文件头注释）：noisy-OR 合并，单项封顶、可叠加 */
+const TITLE_W = 0.7;
+const DESC_W = 0.6;
 const NAME_BONUS_MAX = 10;
-const TITLE_DESC_W = TITLE_W + DESC_W;
 
 /** 选优默认阈值：低于它不自动接管（保守：只在置信时自动执行/注入，否则交给下游请示） */
 export const BRAIN_THRESHOLD = 40;
@@ -95,19 +95,21 @@ export function tokenize(text: string): string[] {
 export function scoreSkill(query: string, fields: BrainFields): number {
   const qTokens = new Set(tokenize(query));
   if (qTokens.size === 0) return 0;
-
-  const cov = (raw: string): number => {
+  // 重叠系数：|需求∩域| / min(|需求|,|域|)——一方包含另一方即高分，对长域/长需求都稳健
+  const overlap = (raw: string): number => {
     const toks = tokenize(raw);
     if (toks.length === 0) return 0;
-    const hit = toks.filter((t) => qTokens.has(t)).length;
-    return hit / toks.length;
+    let shared = 0;
+    for (const t of toks) if (qTokens.has(t)) shared++;
+    const denom = Math.min(qTokens.size, toks.length);
+    return denom > 0 ? shared / denom : 0;
   };
-
-  const titleCov = cov(fields.title);
-  const descCov = cov(fields.description);
-  const base = TITLE_DESC_W > 0 ? (TITLE_W * titleCov + DESC_W * descCov) / TITLE_DESC_W : 0;
-  const nameBonus = NAME_BONUS_MAX * cov(fields.name);
-  const score = Math.round(Math.min(100, Math.max(0, base * 100 + nameBonus)));
+  const ot = overlap(fields.title);
+  const od = overlap(fields.description);
+  const on = overlap(fields.name);
+  // noisy-OR：title/desc 证据可叠加、单项封顶不互斥（避免 desc-only 被 1/2.5 压到 40 以下）
+  const combined = 1 - (1 - TITLE_W * ot) * (1 - DESC_W * od);
+  const score = Math.round(Math.min(100, Math.max(0, combined * 100 + NAME_BONUS_MAX * on)));
   return score;
 }
 
