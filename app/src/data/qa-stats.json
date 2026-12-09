@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-09 20:08",
+  "generatedAt": "2026-12-09 20:39",
   "rustTests": 1366,
   "rustIgnored": 41,
   "frontendTests": 2998,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1107,
-  "commitsLast7d": 128,
-  "commitsToday": 22,
+  "gitCommits": 1108,
+  "commitsLast7d": 129,
+  "commitsToday": 23,
   "recentCommits": [
+    {
+      "hash": "59b9c37",
+      "date": "2026-12-09",
+      "subject": "docs(qa): 刷新质量底账（技能大脑交付后：Rust 1366 / 前端 2998 / IPC 427 / 技能 40+80）\\n\\n怎么验证：npm r"
+    },
     {
       "hash": "3004e77",
       "date": "2026-12-09",
@@ -66,17 +71,12 @@
       "hash": "268f97a",
       "date": "2026-12-09",
       "subject": "feat(office): 纯库原生解析 xlsx/pptx——本地文档读取摆脱 pip markitdown"
-    },
-    {
-      "hash": "e72af5d",
-      "date": "2026-12-09",
-      "subject": "docs(office): 留档纯库生成器落地（摆脱 WPS 运行时依赖）+ 重生成底账"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 8
+      "n": 7
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 22
+      "n": 23
     }
   ],
   "tags": [
