@@ -9,7 +9,9 @@
 //! 扫描范围（本机随包，不联网）：
 //! - `skills/gamedev/<id>/SKILL.md`：80 个游戏引擎/学科知识技能
 //! - `skills/eng/<id>/SKILL.md`：11 个工程纪律知识技能
-//! - `skills/shortdrama/<id>/SKILL.md`：12 个短剧/漫剧功能技能
+//! - `skills/shortdrama/<id>/SKILL.md`：短剧/漫剧功能技能（**预留**：当前无释放包、
+//!   `resources/shortdrama` 不存在、无 `ensure_shortdrama_skills`，扫描为空；`read_skill`
+//!   已有该命名空间回退，未来包落地即被大脑自动纳入，无需改本文件）
 
 use std::path::Path;
 

@@ -95,7 +95,9 @@ describe("技能大脑 store：三仓库自动搜索", () => {
     expect(winner?.pluginName).toBe("pdf-tool");
     expect(brain.marketCandidate?.pluginName).toBe("pdf-tool");
     expect(brain.knowledgeIds).toEqual([]);
-    expect(brain.promptBlock()).toBe("");
+    // repo3 命中 → prompt 注入「精确插件名」提示（让模型 load_tool dsh_market_search 确认，绝不自动装）
+    expect(brain.promptBlock()).toContain("pdf-tool");
+    expect(brain.promptBlock()).toContain("绝不自动安装");
     // 只 surface（toast 提示），绝不自动安装
     expect(toast.items.length).toBeGreaterThan(0);
     expect(toast.items[toast.items.length - 1].text).toContain("pdf-tool");

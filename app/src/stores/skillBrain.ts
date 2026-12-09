@@ -173,15 +173,27 @@ export const useSkillBrainStore = defineStore("skillBrain", {
       );
     },
 
-    /** 拼到 system prompt 的知识补充块（repo2 命中时非空） */
+    /**
+     * 拼到 system prompt 的知识/提示块：
+     *   - repo2 子技能命中 → 预读的知识全文（不改当前技能，仅作参考）；
+     *   - repo3 市场命中 → 精确插件名提示（让模型 load_tool dsh_market_search 确认，绝不自动装）。
+     */
     promptBlock(): string {
-      if (this.knowledgeIds.length === 0) return "";
+      const parts: string[] = [];
       const s = useSkillsStore();
-      const parts = this.knowledgeIds
-        .map((id) => (s.contents[id] ?? "").trim())
-        .filter(Boolean);
+      for (const id of this.knowledgeIds) {
+        const body = (s.contents[id] ?? "").trim();
+        if (body) parts.push(`【技能大脑 · 按需补充的子技能知识（不改变当前技能，仅作参考）】\n${body}`);
+      }
+      const m = this.marketCandidate;
+      if (m?.pluginName) {
+        parts.push(
+          `【技能大脑 · 社区市场发现】用户需求可能可用社区插件「${m.pluginName}」（相关度 ${m.score} 分）。` +
+            `如需使用请先 load_tool 加载 dsh_market_search 确认该插件，安装必须经平台确认（黄卡）——平台绝不自动安装。`,
+        );
+      }
       if (parts.length === 0) return "";
-      return `\n\n【技能大脑 · 按需补充的子技能知识（不改变当前技能，仅作参考）】\n${parts.join("\n\n")}`;
+      return `\n\n${parts.join("\n\n")}`;
     },
 
     reset(): void {
