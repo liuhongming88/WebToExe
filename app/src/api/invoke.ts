@@ -16,6 +16,7 @@ import { multiendApi } from "./modules/multiend";
 import { gitApi } from "./modules/git";
 import { terminalApi } from "./modules/terminal";
 import { lspApi } from "./modules/lsp";
+import { personalityApi } from "./modules/personality";
 
 export * from "./base";
 export * from "./types";
@@ -40,6 +41,7 @@ export const api = {
   ...gitApi,
   ...terminalApi,
   ...lspApi,
+  ...personalityApi,
 };
 
 /**

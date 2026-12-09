@@ -18,6 +18,7 @@ import {
   type IntentTasksetReport,
 } from "../../utils/intentTaskset";
 import L6KernelCard from "../L6KernelCard.vue";
+import PersonalityPanel from "./PersonalityPanel.vue";
 
 const memory = useMemoryStore();
 const federation = useFederationStore();
@@ -680,6 +681,8 @@ watch(() => toolchain.info.state, () => void loadUsage());
         <span v-if="memMsg" class="msg">{{ memMsg }}</span>
       </div>
     </details>
+
+    <PersonalityPanel />
 
     <details class="panel">
       <summary class="panel-head">

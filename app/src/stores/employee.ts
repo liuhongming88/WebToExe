@@ -13,6 +13,7 @@ import { useChatStore } from "./chat";
 import { useLogStore } from "./log";
 import { usePluginStore } from "./pluginStore";
 import { useExpertsStore } from "./experts";
+import { resolvePersona } from "../utils/personaFile";
 import { ROLE_LABELS, ROLE_TAGS } from "../utils/skillMount";
 import type { IntentTaskDraft } from "../utils/intentUnderstanding";
 import type { TaskStepAssignment } from "./taskGraph";
@@ -934,7 +935,7 @@ export const useEmployeeStore = defineStore("employee", {
           //    挂载走标准 skills.select（manual 锁定）→ orchestrator.dispatch → routeAndSend → routeSkill
           //    非 auto 直接尊重，skillBlock 生效；remember=false 不污染用户偏好库。
           const mounted = await this.mountExpertSkill(emp);
-          const persona = this.expertPrompts[emp.id] ?? "";
+          const persona = await resolvePersona(emp.id, this.expertPrompts[emp.id] ?? "");
           const text = persona
             ? `【专家模式 · ${emp.name}】${persona}\n\n【任务】${target}`
             : target;
@@ -1012,7 +1013,7 @@ export const useEmployeeStore = defineStore("employee", {
           this.experts.find((e) => (e.aliases ?? []).some((a) => norm(a) === norm(id)));
         if (!emp || emp.kind !== "expert") return task; // 仅专家注入身份；其他降级原派发
         await this.mountExpertSkill(emp);
-        const persona = this.expertPrompts[emp.id] ?? "";
+        const persona = await resolvePersona(emp.id, this.expertPrompts[emp.id] ?? "");
         return persona ? `【专家模式 · ${emp.name}】${persona}\n\n【任务】${task}` : task;
       } catch {
         return task;

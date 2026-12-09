@@ -4,6 +4,7 @@
 // → 代码落盘 → 本地编译 → 编译失败把报错原样发回网关重写（最多 2 次）→ 仍失败则中止。
 import { defineStore } from "pinia";
 import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/invoke";
+import { resolvePersona } from "../utils/personaFile";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { markDevStreamBeat, resetDevStreamBeat } from "./devStreamBeat";
@@ -1181,7 +1182,7 @@ export const useDevmodeStore = defineStore("devmode", {
           skills.language,
           "chat",
           jobModel(DEV_JOBS.chat, this.dispatchModels),
-          DEV_JOBS.chat.persona,
+          await resolvePersona(DEV_JOBS.chat.id, DEV_JOBS.chat.persona),
         );
         usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
         if (!r.ok) {
@@ -3305,7 +3306,7 @@ export const useDevmodeStore = defineStore("devmode", {
             skills.language,
             stage,
             jobModel(job, this.dispatchModels),
-            job.persona,
+            await resolvePersona(job.id, job.persona),
           );
           // 模型请求是长 await：用户可能在这几分钟里点了停止，回来第一件事就是验令牌
           if (this.runSeq !== myRun) {
@@ -3374,7 +3375,7 @@ export const useDevmodeStore = defineStore("devmode", {
               skills.language,
               stage,
               jobModel(job, this.dispatchModels),
-              job.persona,
+              await resolvePersona(job.id, job.persona),
             );
             usage.recordCall(
               prompt.length + FORCE_CODE_INSTRUCTION.length,

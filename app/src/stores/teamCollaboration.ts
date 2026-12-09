@@ -3,6 +3,7 @@
 // 安全边界：本 store 不注册写盘 / 编译工具，分析并行，最终执行仍由 orchestrator 单写者流水线负责。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+import { resolvePersona } from "../utils/personaFile";
 import { useLogStore } from "./log";
 import {
   REVIEW_TASK_ID,
@@ -179,7 +180,7 @@ export const useTeamCollaborationStore = defineStore("teamCollaboration", {
             ].join("\n\n");
         const r = await api.chatWithTools(
           [
-            { role: "system", content: systemPrompt(task, review) },
+            { role: "system", content: systemPrompt({ ...task, persona: await resolvePersona(task.employeeId, task.persona) }, review) },
             { role: "user", content: userPrompt },
           ],
           [],
