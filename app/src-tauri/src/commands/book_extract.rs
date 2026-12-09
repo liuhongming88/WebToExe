@@ -1,6 +1,6 @@
 //! 书籍 → Agent Skill 的本地文本抽取层（book-to-skill 技能的执行底座）。
 //!
-//! 目标：把一本 PDF / EPUB / DOCX / HTML / TXT / Markdown 拆成「可按需读取」的章节文件，
+//! 目标：把一本 PDF / EPUB / DOCX / XLSX / PPTX / HTML / TXT / Markdown 拆成「可按需读取」的章节文件，
 //! 让模型只读当前要处理的一章，而不是把整本书塞进上下文。
 //!
 //! 输出结构（默认写到书旁的 `.bookskill/<书名>/`）：
@@ -10,7 +10,7 @@
 //! ```
 //!
 //! 设计原则：
-//! - 不新增依赖：EPUB/DOCX 用已有 `zip` 解包，HTML 用正则去标签；
+//! - 不新增依赖：EPUB/DOCX/XLSX/PPTX 用已有 `zip` 解包（XLSX/PPTX 走 `office_kit` 原生解析），HTML 用正则去标签；
 //! - PDF 优先调用外部 `pdftotext`（poppler），缺失时给出可执行的安装提示，不 panic；
 //! - 全部按 UTF-8 字符边界截断，绝不 `String::truncate` 到半个汉字。
 
@@ -64,6 +64,8 @@ fn format_of(ext: &str) -> Option<&'static str> {
         "pdf" => Some("pdf"),
         "epub" => Some("epub"),
         "docx" => Some("docx"),
+        "xlsx" => Some("xlsx"),
+        "pptx" => Some("pptx"),
         "html" | "htm" | "xhtml" => Some("html"),
         "txt" | "md" | "markdown" | "rst" | "adoc" | "org" => Some("text"),
         _ => None,
@@ -175,6 +177,40 @@ fn read_pdf_text(path: &Path) -> Result<String, AppError> {
     }
 }
 
+/// 二维表格 → 纯文本：每行一行，列用 ` | ` 分隔，首行作表头（`# ` 前缀）。
+fn render_xlsx_text(rows: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let cells: Vec<&str> = row.iter().map(|c| c.trim()).collect();
+        if cells.iter().all(|c| c.is_empty()) {
+            continue;
+        }
+        let line = cells.join(" | ");
+        if i == 0 {
+            out.push_str(&format!("# {line}\n"));
+        } else {
+            out.push_str(&format!("{line}\n"));
+        }
+    }
+    out
+}
+
+/// 幻灯片文本 → 纯文本：每页一个二级标题 + 要点行。
+fn render_pptx_text(slides: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for (i, slide) in slides.iter().enumerate() {
+        out.push_str(&format!("## 第 {} 页\n", i + 1));
+        for line in slide {
+            let t = line.trim();
+            if !t.is_empty() {
+                out.push_str(&format!("- {t}\n"));
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn load_text(path: &Path, format: &str) -> Result<(String, Vec<String>), AppError> {
     let mut notes = Vec::new();
     let raw = match format {
@@ -197,6 +233,26 @@ fn load_text(path: &Path, format: &str) -> Result<(String, Vec<String>), AppErro
             if t.trim().is_empty() {
                 notes.push("DOCX 未解析出正文：文档可能只有图片。".to_string());
             }
+            t
+        }
+        "xlsx" => {
+            let t = render_xlsx_text(&crate::office_kit::read_xlsx(
+                path.to_string_lossy().as_ref(),
+            )?);
+            if t.trim().is_empty() {
+                notes.push("XLSX 未解析出数据：工作表可能为空。".to_string());
+            }
+            notes.push("XLSX 由纯库原生读取（zip + XML，不依赖 markitdown）。".to_string());
+            t
+        }
+        "pptx" => {
+            let t = render_pptx_text(&crate::office_kit::read_pptx(
+                path.to_string_lossy().as_ref(),
+            )?);
+            if t.trim().is_empty() {
+                notes.push("PPTX 未解析出文本：幻灯片可能只有图片。".to_string());
+            }
+            notes.push("PPTX 由纯库原生读取（zip + XML，不依赖 markitdown）。".to_string());
             t
         }
         "html" => {
@@ -361,7 +417,7 @@ pub async fn book_extract(
     let format = format_of(&ext).ok_or_else(|| {
         AppError::new(
             "BOOK_UNSUPPORTED",
-            format!("不支持的格式 .{ext}（支持 pdf / epub / docx / html / txt / md / rst / adoc）"),
+            format!("不支持的格式 .{ext}（支持 pdf / epub / docx / xlsx / pptx / html / txt / md / rst / adoc）"),
         )
     })?;
 
@@ -565,5 +621,62 @@ mod tests {
     fn slugify_is_filesystem_safe() {
         assert_eq!(slugify("第一章：开始/结束?", 40), "第一章-开始-结束");
         assert_eq!(slugify("...", 40), "");
+    }
+
+    #[test]
+    fn xlsx_and_pptx_are_supported_formats() {
+        assert_eq!(format_of("xlsx"), Some("xlsx"));
+        assert_eq!(format_of("pptx"), Some("pptx"));
+        // 大小写来自 ext_of 的 to_ascii_lowercase，这里直接验证小写入口
+        assert_eq!(format_of("exe"), None);
+    }
+
+    #[test]
+    fn render_xlsx_text_joins_cells_and_marks_header() {
+        let rows = vec![
+            vec!["姓名".to_string(), "分数".to_string()],
+            vec!["张三".to_string(), "95".to_string()],
+            vec![String::new(), String::new()],
+        ];
+        let text = render_xlsx_text(&rows);
+        assert!(text.starts_with("# 姓名 | 分数"), "首行作表头");
+        assert!(text.contains("张三 | 95"));
+        assert_eq!(text.lines().count(), 2, "空行应丢弃");
+    }
+
+    #[test]
+    fn render_pptx_text_one_heading_per_slide() {
+        let slides = vec![
+            vec!["封页".to_string(), "要点".to_string()],
+            vec![String::new()],
+        ];
+        let text = render_pptx_text(&slides);
+        assert!(text.contains("## 第 1 页"));
+        assert!(text.contains("- 封页"));
+        assert!(text.contains("## 第 2 页"));
+        assert!(!text.contains("- \n"), "空文本不应产生要点行");
+    }
+
+    /// 人工回归：外部样本（WPS 生成）走完整 book_extract 文本装载链路。
+    /// 样本不存在则跳过。
+    #[test]
+    #[ignore]
+    fn load_text_reads_external_office_samples() {
+        let dir = std::env::temp_dir().join("wte-office-external");
+        let xlsx = dir.join("wps.xlsx");
+        if xlsx.exists() {
+            let (text, notes) = load_text(&xlsx, "xlsx").expect("xlsx 装载应成功");
+            assert!(text.contains("城市 | 人口"), "表头应渲染为一行");
+            assert!(text.contains("北京 | 2189"), "数据行应渲染");
+            assert!(notes.iter().any(|n| n.contains("纯库原生读取")));
+        }
+        let pptx = dir.join("wps.pptx");
+        if pptx.exists() {
+            let (text, notes) = load_text(&pptx, "pptx").expect("pptx 装载应成功");
+            assert!(text.contains("## 第 1 页"), "第 1 页标题");
+            assert!(text.contains("WPS 标题页"), "段内 run 应拼接");
+            assert!(text.contains("- 第一点"), "要点行");
+            assert!(notes.iter().any(|n| n.contains("纯库原生读取")));
+        }
     }
 }

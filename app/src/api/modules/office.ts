@@ -43,4 +43,8 @@ export const officeApi = {
   writeXlsx: (req: XlsxRequest) => invoke<string>("office_write_xlsx", { req }),
   /** 生成 .pptx（纯库，无需 WPS/Office），返回最终写入路径。 */
   writePptx: (req: PptxRequest) => invoke<string>("office_write_pptx", { req }),
+  /** 原生读取 .xlsx 第一张工作表 → 二维表格（纯库，无需 markitdown）。 */
+  readXlsx: (path: string) => invoke<string[][]>("office_read_xlsx", { path }),
+  /** 原生读取 .pptx → 每页文本行（纯库，无需 markitdown）。 */
+  readPptx: (path: string) => invoke<string[][]>("office_read_pptx", { path }),
 };

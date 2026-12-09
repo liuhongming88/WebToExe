@@ -16,7 +16,7 @@
 use crate::error::AppError;
 use serde::Deserialize;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 // ---------------------------------------------------------------------------
@@ -536,6 +536,299 @@ pub struct PptxSlide {
 }
 
 // ---------------------------------------------------------------------------
+// 读取（原生解析 xlsx / pptx，不依赖 pip markitdown / 外部工具）
+// ---------------------------------------------------------------------------
+
+/// 反转义 XML 实体（读回时用，含 `&#NN;` / `&#xHH;` 数值实体——openpyxl 等外部工具会用）。
+fn xml_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let Some(end) = tail.find(';') else {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        };
+        let ent = &tail[1..end];
+        let decoded = match ent {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "amp" => Some('&'),
+            _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+            }
+            _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+            _ => None,
+        };
+        match decoded {
+            Some(c) => out.push(c),
+            // 未知实体原样保留（不要把内容吃掉）
+            None => out.push_str(&tail[..=end]),
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 从标签文本里取某属性值（如 `r="A1"` → `A1`）。属性名精确到 `name="`。
+fn attr_value(tag: &str, name: &str) -> Option<String> {
+    let pat = format!("{name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// 从 XML 片段里取第一个 `<tag ...>text</tag>` 的 text（已反转义）。
+fn extract_tag_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let s = xml.find(&open)?;
+    let gt = xml[s..].find('>')? + s + 1;
+    let e = xml[gt..].find(&close)? + gt;
+    Some(xml_unescape(&xml[gt..e]))
+}
+
+/// 单元格引用列字母 → 0 基列号（`A`→0, `Z`→25, `AA`→26）。
+fn cell_col_index(r: &str) -> usize {
+    let mut idx = 0usize;
+    for c in r.chars() {
+        if c.is_ascii_alphabetic() {
+            idx = idx * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1);
+        } else {
+            break;
+        }
+    }
+    idx.saturating_sub(1)
+}
+
+/// 读取 ZIP 中某个 part 的文本。
+fn read_zip_part<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Result<String, AppError> {
+    let mut f = zip
+        .by_name(name)
+        .map_err(|e| AppError::new("OFFICE_READ", format!("缺 part {name}：{e}")))?;
+    let mut s = String::new();
+    f.read_to_string(&mut s)
+        .map_err(|e| AppError::new("OFFICE_READ", format!("读 {name} 失败：{e}")))?;
+    Ok(s)
+}
+
+/// 解析 `xl/sharedStrings.xml`：每个 `<si>` 的所有 `<t>` 拼接为一条共享字符串。
+fn parse_shared_strings(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(s) = rest.find("<si>") {
+        let after = &rest[s + 4..];
+        let Some(e) = after.find("</si>") else {
+            break;
+        };
+        let si = &after[..e];
+        let mut text = String::new();
+        let mut t_rest = si;
+        while let Some(t0) = t_rest.find("<t") {
+            let gt = match t_rest[t0..].find('>') {
+                Some(g) => t0 + g + 1,
+                None => break,
+            };
+            let after_t = &t_rest[gt..];
+            let Some(te) = after_t.find("</t>") else {
+                break;
+            };
+            text.push_str(&xml_unescape(&after_t[..te]));
+            t_rest = &after_t[te + 4..];
+        }
+        out.push(text);
+        rest = &after[e + 5..];
+    }
+    out
+}
+
+/// 解析工作表 XML → 二维表格。按 `r="A1"` 列号定位（空单元格补空串）。
+fn parse_sheet_rows(xml: &str, shared: &[String]) -> Vec<Vec<String>> {
+    let mut rows: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
+    let mut rest = xml;
+    while let Some(r0) = rest.find("<row") {
+        let gt = match rest[r0..].find('>') {
+            Some(g) => r0 + g + 1,
+            None => break,
+        };
+        let after = &rest[gt..];
+        let Some(end) = after.find("</row>") else {
+            break;
+        };
+        let row_xml = &after[..end];
+        let row_idx = attr_value(&rest[r0..gt], "r")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(rows.len() + 1);
+        let mut cells: Vec<(usize, String)> = Vec::new();
+        let mut cr = row_xml;
+        while let Some(c0) = cr.find("<c ") {
+            let cgt = match cr[c0..].find('>') {
+                Some(g) => c0 + g + 1,
+                None => break,
+            };
+            let ctag = &cr[c0..cgt];
+            let self_closing = ctag.trim_end().ends_with("/>");
+            let (content, next): (&str, &str) = if self_closing {
+                ("", &cr[cgt..])
+            } else {
+                let Some(ce) = cr[cgt..].find("</c>") else {
+                    break;
+                };
+                (&cr[cgt..cgt + ce], &cr[cgt + ce + 4..])
+            };
+            let col = attr_value(ctag, "r")
+                .map(|r| cell_col_index(&r))
+                .unwrap_or(cells.len());
+            let t = attr_value(ctag, "t").unwrap_or_default();
+            let val = if t == "s" {
+                extract_tag_text(content, "v")
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .and_then(|i| shared.get(i).cloned())
+                    .unwrap_or_default()
+            } else if t == "inlineStr" {
+                extract_tag_text(content, "t").unwrap_or_default()
+            } else {
+                extract_tag_text(content, "v").unwrap_or_default()
+            };
+            if !val.is_empty() {
+                cells.push((col, val));
+            }
+            cr = next;
+        }
+        rows.push((row_idx, cells));
+        rest = &after[end + 6..];
+    }
+    rows.sort_by_key(|(i, _)| *i);
+    let max_col = rows
+        .iter()
+        .flat_map(|(_, cs)| cs.iter().map(|(c, _)| c + 1))
+        .max()
+        .unwrap_or(0);
+    rows.into_iter()
+        .map(|(_, cs)| {
+            let mut v = vec![String::new(); max_col];
+            for (c, t) in cs {
+                if c < v.len() {
+                    v[c] = t;
+                }
+            }
+            v
+        })
+        .collect()
+}
+
+/// 原生读取 .xlsx（第一张工作表）→ 二维表格。不依赖 pip markitdown。
+pub fn read_xlsx(path: &str) -> Result<Vec<Vec<String>>, AppError> {
+    let file = File::open(path)
+        .map_err(|e| AppError::new("OFFICE_OPEN", format!("打开失败：{e}")))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::new("OFFICE_ZIP", format!("非有效 xlsx：{e}")))?;
+    let shared = match read_zip_part(&mut zip, "xl/sharedStrings.xml") {
+        Ok(xml) => parse_shared_strings(&xml),
+        Err(_) => Vec::new(),
+    };
+    let sheet = read_zip_part(&mut zip, "xl/worksheets/sheet1.xml")?;
+    Ok(parse_sheet_rows(&sheet, &shared))
+}
+
+/// 解析一页 slide XML → 段落文本行（同一段内的多个 `<a:t>` run 会被拼接：
+/// WPS/PowerPoint 常把「WPS 标题页」拆成多个 run，逐 run 取会把词切断）。
+fn parse_slide_texts(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    loop {
+        let found = ["<a:p>", "<a:p "]
+            .iter()
+            .filter_map(|p| rest.find(p).map(|i| (i, *p)))
+            .min_by_key(|(i, _)| *i);
+        let Some((p0, _)) = found else {
+            break;
+        };
+        let gt = match rest[p0..].find('>') {
+            Some(g) => p0 + g + 1,
+            None => break,
+        };
+        let after = &rest[gt..];
+        let Some(pe) = after.find("</a:p>") else {
+            break;
+        };
+        let para = &after[..pe];
+        let mut text = String::new();
+        let mut pr = para;
+        while let Some(t0) = pr.find("<a:t") {
+            let Some(tgt) = pr[t0..].find('>') else {
+                break;
+            };
+            let after_t = &pr[t0 + tgt + 1..];
+            let Some(te) = after_t.find("</a:t>") else {
+                break;
+            };
+            text.push_str(&xml_unescape(&after_t[..te]));
+            pr = &after_t[te + 6..];
+        }
+        if !text.trim().is_empty() {
+            out.push(text);
+        }
+        rest = &after[pe + 6..];
+    }
+    out
+}
+
+/// 原生读取 .pptx → 每页文本行（按 slide 顺序，每段一行，段内 run 已拼接）。
+pub fn read_pptx(path: &str) -> Result<Vec<Vec<String>>, AppError> {
+    let file = File::open(path)
+        .map_err(|e| AppError::new("OFFICE_OPEN", format!("打开失败：{e}")))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::new("OFFICE_ZIP", format!("非有效 pptx：{e}")))?;
+    let mut names: Vec<(usize, String)> = (0..zip.len())
+        .filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|n| {
+            if n.starts_with("ppt/slides/slide")
+                && n.ends_with(".xml")
+                && !n.contains("_rels")
+            {
+                let num = n
+                    .trim_start_matches("ppt/slides/slide")
+                    .trim_end_matches(".xml")
+                    .parse::<usize>()
+                    .ok()?;
+                Some((num, n))
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort_by_key(|(n, _)| *n);
+    let mut slides = Vec::new();
+    for (_, name) in names {
+        let xml = read_zip_part(&mut zip, &name)?;
+        slides.push(parse_slide_texts(&xml));
+    }
+    Ok(slides)
+}
+
+/// IPC：原生读取 .xlsx 返回二维表格。
+#[tauri::command]
+pub fn office_read_xlsx(path: String) -> Result<Vec<Vec<String>>, AppError> {
+    read_xlsx(&path)
+}
+
+/// IPC：原生读取 .pptx 返回每页文本。
+#[tauri::command]
+pub fn office_read_pptx(path: String) -> Result<Vec<Vec<String>>, AppError> {
+    read_pptx(&path)
+}
+
+// ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
 
@@ -567,6 +860,15 @@ mod tests {
     fn xml_escape_covers_specials() {
         assert_eq!(xml_escape("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
         assert_eq!(xml_escape("纯中文"), "纯中文");
+    }
+
+    #[test]
+    fn xml_unescape_handles_named_and_numeric_entities() {
+        assert_eq!(xml_unescape("a&amp;b&lt;c&gt;d&quot;e&apos;f"), "a&b<c>d\"e'f");
+        assert_eq!(xml_unescape("&#21517;&#31216;"), "名称");
+        assert_eq!(xml_unescape("&#x540D;&#x79F0;"), "名称");
+        // 未知实体或裸 & 原样保留，不吃内容
+        assert_eq!(xml_unescape("&foo; & bar"), "&foo; & bar");
     }
 
     #[test]
@@ -745,5 +1047,116 @@ mod tests {
         println!("DOCX={docx}");
         println!("XLSX={xlsx}");
         println!("PPTX={pptx}");
+    }
+
+    #[test]
+    fn read_xlsx_roundtrips_inline_strings() {
+        let path = tmp_path("读回.xlsx");
+        let rows = vec![
+            vec!["姓名".to_string(), "分数".to_string()],
+            vec!["张三".to_string(), "95".to_string()],
+            vec!["a&b".to_string(), "".to_string()],
+        ];
+        let out = write_xlsx(path.to_str().unwrap(), "数据", &rows).expect("写入应成功");
+        let back = read_xlsx(&out).expect("读取应成功");
+        assert_eq!(back.len(), 3, "行数应一致");
+        assert_eq!(back[0], vec!["姓名", "分数"], "表头应读回");
+        assert_eq!(back[1][1], "95", "数值单元格应读回");
+        assert_eq!(back[2][0], "a&b", "特殊字符应反转义");
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&out).parent().unwrap());
+    }
+
+    #[test]
+    fn read_xlsx_handles_shared_strings_and_sparse_cells() {
+        // 外部工具生成的 xlsx 常用 sharedStrings + 稀疏单元格，需能读。
+        let shared = r#"<sst><si><t>甲</t></si><si><t>乙</t><r><t>丙</t></r></si></sst>"#;
+        let strings = parse_shared_strings(shared);
+        assert_eq!(strings, vec!["甲".to_string(), "乙丙".to_string()]);
+        let sheet = r#"<worksheet><sheetData>
+            <row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row>
+            <row r="3"><c r="B3"><v>42</v></c></row>
+        </sheetData></worksheet>"#;
+        let rows = parse_sheet_rows(sheet, &strings);
+        assert_eq!(rows.len(), 2, "两行（稀疏行号不补空行）");
+        assert_eq!(rows[0], vec!["甲", "", "乙丙"], "列号定位 + 空列补空");
+        assert_eq!(rows[1], vec!["", "42", ""], "第二行 B3 落位正确");
+    }
+
+    #[test]
+    fn read_pptx_roundtrips_slide_texts() {
+        let path = tmp_path("读回.pptx");
+        let out = write_pptx(
+            path.to_str().unwrap(),
+            &[
+                PptxSlide {
+                    title: "封页".to_string(),
+                    bullets: vec!["要点一".to_string(), "a&b".to_string()],
+                },
+                PptxSlide {
+                    title: "结论".to_string(),
+                    bullets: vec![],
+                },
+            ],
+        )
+        .expect("写入应成功");
+        let slides = read_pptx(&out).expect("读取应成功");
+        assert_eq!(slides.len(), 2, "页数应一致");
+        assert!(slides[0].iter().any(|t| t == "封页"), "标题应读回");
+        assert!(slides[0].iter().any(|t| t == "a&b"), "特殊字符应反转义");
+        assert!(slides[1].iter().any(|t| t == "结论"), "第 2 页标题应读回");
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&out).parent().unwrap());
+    }
+
+    #[test]
+    fn parse_slide_texts_merges_runs_within_paragraph() {
+        // WPS/PowerPoint 会把一个标题拆成多个 run，必须按段落拼接。
+        let xml = r#"<p:sld><p:cSld><p:spTree>
+            <p:sp><p:txBody>
+                <a:p><a:r><a:t>WPS </a:t></a:r><a:r><a:t>标题页</a:t></a:r></a:p>
+                <a:p><a:r><a:t>要点</a:t></a:r></a:p>
+                <a:p><a:pPr/><a:endParaRPr/></a:p>
+            </p:txBody></p:sp>
+        </p:spTree></p:cSld></p:sld>"#;
+        assert_eq!(parse_slide_texts(xml), vec!["WPS 标题页", "要点"]);
+    }
+
+    #[test]
+    fn read_xlsx_rejects_non_zip() {
+        let path = tmp_path("坏.xlsx");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a zip").unwrap();
+        assert!(read_xlsx(path.to_str().unwrap()).is_err(), "非 zip 应报错");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// 人工回归：读取「外部工具生成」的真实样本（openpyxl / WPS），验证兼容 sharedStrings 与真实版式。
+    /// 样本由 `%TEMP%\wte-office-external` 提供，文件不存在则跳过。
+    #[test]
+    #[ignore]
+    fn read_external_samples_for_verification() {
+        let dir = std::env::temp_dir().join("wte-office-external");
+        let xlsx = dir.join("openpyxl.xlsx");
+        if xlsx.exists() {
+            let rows = read_xlsx(xlsx.to_str().unwrap()).expect("openpyxl xlsx 应可读");
+            println!("openpyxl rows={rows:?}");
+            assert_eq!(rows[0][0], "名称", "sharedStrings 头单元格");
+            assert_eq!(rows[1][0], "苹果");
+            assert_eq!(rows[2][0], "梨 & 桃", "特殊字符反转义");
+        }
+        let wps_xlsx = dir.join("wps.xlsx");
+        if wps_xlsx.exists() {
+            let rows = read_xlsx(wps_xlsx.to_str().unwrap()).expect("WPS xlsx 应可读");
+            println!("wps xlsx rows={rows:?}");
+            assert_eq!(rows[0][0], "城市");
+            assert_eq!(rows[1][1], "2189");
+        }
+        let pptx = dir.join("wps.pptx");
+        if pptx.exists() {
+            let slides = read_pptx(pptx.to_str().unwrap()).expect("WPS pptx 应可读");
+            println!("wps pptx slides={slides:?}");
+            assert_eq!(slides.len(), 2, "两页");
+            assert!(slides[0].iter().any(|t| t.contains("WPS 标题页")));
+            assert!(slides[1].iter().any(|t| t.contains("第二页")));
+        }
     }
 }
