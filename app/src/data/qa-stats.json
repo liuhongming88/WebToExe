@@ -1,27 +1,47 @@
 {
-  "generatedAt": "2026-12-09 15:31",
-  "rustTests": 1358,
+  "generatedAt": "2026-12-09 18:08",
+  "rustTests": 1361,
   "rustIgnored": 41,
-  "frontendTests": 2955,
-  "specFiles": 272,
-  "ipcCommands": 425,
+  "frontendTests": 2971,
+  "specFiles": 273,
+  "ipcCommands": 426,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 240090,
-  "frontendLines": 117432,
-  "rustLines": 122658,
-  "builtinSkills": 39,
+  "codeLines": 240546,
+  "frontendLines": 117665,
+  "rustLines": 122881,
+  "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1100,
-  "commitsLast7d": 121,
-  "commitsToday": 15,
+  "gitCommits": 1104,
+  "commitsLast7d": 125,
+  "commitsToday": 19,
   "recentCommits": [
+    {
+      "hash": "9b9fb3e",
+      "date": "2026-12-09",
+      "subject": "test(builder/python): 无 Python 解释器时跳过离线 bundle 导入验证（环境依赖型）"
+    },
+    {
+      "hash": "5f8fb0b",
+      "date": "2026-12-09",
+      "subject": "feat(devmode): 平面视觉出稿（海报）不再当聊天——意图修正 + poster_design 技能 + A4 单文件排版 + PDF 导出"
+    },
+    {
+      "hash": "43a6ace",
+      "date": "2026-12-09",
+      "subject": "docs(pdf): 留档纯 Rust PDF 抽取落地 + 重生成底账"
+    },
+    {
+      "hash": "81f8dee",
+      "date": "2026-12-09",
+      "subject": "feat(pdf): 纯 Rust PDF 文本抽取（pdf_kit/lopdf）——摆脱 poppler pdftotext"
+    },
     {
       "hash": "adeaedb",
       "date": "2026-12-09",
@@ -51,32 +71,12 @@
       "hash": "4134aed",
       "date": "2026-12-09",
       "subject": "docs(qa): 重生成质量底账（对齐 skills 对照留档提交后 Git 1094）"
-    },
-    {
-      "hash": "d986151",
-      "date": "2026-12-09",
-      "subject": "docs(skills): 留档与 anthropics/skills 对照结论（无能力缺口，仅设计参考）"
-    },
-    {
-      "hash": "9e9c8da",
-      "date": "2026-12-09",
-      "subject": "docs(qa): 重生成质量底账（对齐 unused 清理后 Rust 1335+37 / 前端 2955）"
-    },
-    {
-      "hash": "790854c",
-      "date": "2026-12-09",
-      "subject": "refactor(rust): 清理未使用 import/变量 + 删除自引入死代码（全量分析优化）"
-    },
-    {
-      "hash": "512799f",
-      "date": "2026-12-09",
-      "subject": "fix(agent-schedule): daily:HH:MM 改为按本地时区（原按 UTC，与中国用户差 8 小时）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 25
+      "n": 16
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 15
+      "n": 19
     }
   ],
   "tags": [
@@ -173,13 +173,13 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 172,
+  "rustFiles": 173,
   "stores": 107,
   "components": 98,
   "apiModules": 26,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（172 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（272 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（173 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（273 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
