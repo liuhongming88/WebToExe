@@ -1,27 +1,42 @@
 {
-  "generatedAt": "2026-12-09 12:41",
-  "rustTests": 1335,
-  "rustIgnored": 37,
+  "generatedAt": "2026-12-09 14:36",
+  "rustTests": 1344,
+  "rustIgnored": 38,
   "frontendTests": 2955,
   "specFiles": 272,
-  "ipcCommands": 419,
+  "ipcCommands": 422,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 238596,
-  "frontendLines": 117378,
-  "rustLines": 121218,
+  "codeLines": 239416,
+  "frontendLines": 117426,
+  "rustLines": 121990,
   "builtinSkills": 39,
-  "builtinSkillVersion": 21,
+  "builtinSkillVersion": 22,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1094,
-  "commitsLast7d": 115,
-  "commitsToday": 9,
+  "gitCommits": 1097,
+  "commitsLast7d": 118,
+  "commitsToday": 12,
   "recentCommits": [
+    {
+      "hash": "e0ff5f4",
+      "date": "2026-12-09",
+      "subject": "feat(skills): 文档技能改为纯库优先（office_write_*），WPS COM 降为复杂场景回退"
+    },
+    {
+      "hash": "6f4e5db",
+      "date": "2026-12-09",
+      "subject": "feat(office): 纯库 Office 文档生成（docx/xlsx/pptx）——摆脱 WPS COM 依赖"
+    },
+    {
+      "hash": "4134aed",
+      "date": "2026-12-09",
+      "subject": "docs(qa): 重生成质量底账（对齐 skills 对照留档提交后 Git 1094）"
+    },
     {
       "hash": "d986151",
       "date": "2026-12-09",
@@ -56,27 +71,12 @@
       "hash": "9d0a2b8",
       "date": "2026-12-09",
       "subject": "feat(agent-schedule): 用户级主动执行——定时任务 + webhook 本地触发 + 主动推送"
-    },
-    {
-      "hash": "4020fba",
-      "date": "2026-12-09",
-      "subject": "docs(personality): 留档人格文件化（OpenClaw ④缺口闭合）+ 重生成质量底账"
-    },
-    {
-      "hash": "f6305fe",
-      "date": "2026-12-09",
-      "subject": "feat(personality): 人格文件化——人格由本地纯文本文件决定（文件优先、配置兜底）"
-    },
-    {
-      "hash": "bc59bcc",
-      "date": "2026-12-08",
-      "subject": "docs(qa): 重生成质量底账（对齐 brain 拆分后 Rust 1325+37 / 前端 2946 / 工具 58）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 35
+      "n": 30
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 9
+      "n": 12
     }
   ],
   "tags": [
@@ -173,12 +173,12 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 170,
+  "rustFiles": 171,
   "stores": 107,
   "components": 98,
-  "apiModules": 25,
+  "apiModules": 26,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（170 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（171 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（272 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
