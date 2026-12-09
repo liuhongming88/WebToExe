@@ -36,6 +36,7 @@ mod kid_games;
 mod memory;
 mod personality;
 mod agent_schedule;
+mod office_kit;
 mod model_stats;
 mod orchestrator;
 mod plugin_runtime;
@@ -825,6 +826,10 @@ pub fn run() {
             agent_schedule::schedule_set_global,
             agent_schedule::schedule_trigger,
             agent_schedule::schedule_note,
+            // 纯库 Office 文档生成：docx / xlsx（不依赖本机 WPS / Office）
+            office_kit::office_write_docx,
+            office_kit::office_write_xlsx,
+            office_kit::office_write_pptx,
             // V9.2 Hindsight 四层记忆：核心链（on_task_end 自动沉淀 / recall_for_prompt 注入）
             // 走内部函数，无需 IPC 入口；原 hs_* 7 个命令因前端无记忆管理界面已移除。
             // Token 福利活动：官方活动缓存 + 真实 HTTP 核实 + 雷达扫描
