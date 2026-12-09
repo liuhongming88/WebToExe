@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-09 14:36",
-  "rustTests": 1344,
-  "rustIgnored": 38,
+  "generatedAt": "2026-12-09 15:19",
+  "rustTests": 1355,
+  "rustIgnored": 40,
   "frontendTests": 2955,
   "specFiles": 272,
-  "ipcCommands": 422,
+  "ipcCommands": 424,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 239416,
-  "frontendLines": 117426,
-  "rustLines": 121990,
+  "codeLines": 239948,
+  "frontendLines": 117430,
+  "rustLines": 122518,
   "builtinSkills": 39,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1097,
-  "commitsLast7d": 118,
-  "commitsToday": 12,
+  "gitCommits": 1098,
+  "commitsLast7d": 119,
+  "commitsToday": 13,
   "recentCommits": [
+    {
+      "hash": "e72af5d",
+      "date": "2026-12-09",
+      "subject": "docs(office): 留档纯库生成器落地（摆脱 WPS 运行时依赖）+ 重生成底账"
+    },
     {
       "hash": "e0ff5f4",
       "date": "2026-12-09",
@@ -66,17 +71,12 @@
       "hash": "5d6ad39",
       "date": "2026-12-09",
       "subject": "docs(agent-schedule): 留档用户级主动执行（OpenClaw ⑥缺口闭合）+ 重生成质量底账"
-    },
-    {
-      "hash": "9d0a2b8",
-      "date": "2026-12-09",
-      "subject": "feat(agent-schedule): 用户级主动执行——定时任务 + webhook 本地触发 + 主动推送"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 30
+      "n": 25
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 12
+      "n": 13
     }
   ],
   "tags": [
