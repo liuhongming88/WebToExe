@@ -63,7 +63,7 @@ async function save() {
     return;
   }
   if (!/^(every:\d+[smhd]|daily:\d{1,2}:\d{2})$/.test(draft.value.schedule.trim())) {
-    err.value = "调度表达式不合法：用 every:30s / every:5m / every:1h / daily:HH:MM（UTC）";
+    err.value = "调度表达式不合法：用 every:30s / every:5m / every:1h / daily:HH:MM（本地时区）";
     return;
   }
   const task: ScheduleTask = {
@@ -141,7 +141,7 @@ onMounted(() => {
         </div>
         <div class="sc-field">
           <label>调度表达式</label>
-          <input v-model="draft.schedule" class="an-input" spellcheck="false" placeholder="every:30s / every:5m / every:1h / daily:09:30（UTC）" />
+          <input v-model="draft.schedule" class="an-input" spellcheck="false" placeholder="every:30s / every:5m / every:1h / daily:09:30（本地时区）" />
         </div>
         <div class="sc-field">
           <label>执行指令</label>
@@ -199,7 +199,7 @@ onMounted(() => {
 
       <p class="mem-empty" style="margin-top: 6px">
         表达式：<code>every:30s</code> 每 30 秒 · <code>every:5m</code> 每 5 分钟 ·
-        <code>daily:09:30</code> 每天 09:30（UTC）。Webhook：POST <code>http://127.0.0.1:8792/hook/任务id</code>。
+        <code>daily:09:30</code> 每天 09:30（本地时区）。Webhook：POST <code>http://127.0.0.1:8792/hook/任务id</code>。
       </p>
     </div>
   </details>

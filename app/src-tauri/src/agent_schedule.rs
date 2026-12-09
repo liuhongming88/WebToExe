@@ -135,7 +135,7 @@ pub(crate) fn parse_hhmm(raw: &str) -> Option<(u64, u64)> {
 ///
 /// 语义（与 OpenClaw cron 对齐的简化版）：
 ///   - `every:N`：距上次触发 ≥ N 秒（从未触发 → 立即）。
-///   - `daily:HH:MM`：今天 UTC 已过该时刻，且今天尚未触发过。
+///   - `daily:HH:MM`：**本地时区**今天已过该时刻，且今天尚未触发过。
 ///   - 全局授权未开 / 任务停用 / 表达式非法 → 一律不触发。
 pub(crate) fn schedule_is_due(
     enabled_global: bool,
@@ -156,17 +156,73 @@ pub(crate) fn schedule_is_due(
     } else if let Some(rest) = s.strip_prefix("daily:") {
         match parse_hhmm(rest) {
             Some((hh, mm)) => {
-                let target_min = hh * 60 + mm;
-                let now_min = (now_secs % 86400) / 60;
-                let today = now_secs / 86400;
-                let ran_today = last_run.map_or(false, |l| l / 86400 == today);
-                now_min >= target_min && !ran_today
+                let offset = local_utc_offset_secs(now_secs);
+                daily_due_pure(now_secs, last_run, offset, hh, mm)
             }
             None => false,
         }
     } else {
         false
     }
+}
+
+/// 纯 daily 判定（offset 参数化，可单测）：本地时区已过 HH:MM 且今天未跑过。
+/// `offset_secs` = 本地 UTC 偏移（东八区 +28800；UTC 0）。`last_run` 转本地天序号判断「今天」。
+pub(crate) fn daily_due_pure(
+    now_secs: u64,
+    last_run: Option<u64>,
+    offset_secs: i64,
+    hh: u64,
+    mm: u64,
+) -> bool {
+    let (today, now_min) = local_day_and_min(now_secs, offset_secs);
+    let target = hh * 60 + mm;
+    let ran_today = last_run.map_or(false, |l| {
+        let (lday, _) = local_day_and_min(l, offset_secs);
+        lday == today
+    });
+    now_min >= target && !ran_today
+}
+
+/// 把 unix 秒 + UTC 偏移换算成本地「天序号 + 当天分钟数」（纯，可单测）。
+pub(crate) fn local_day_and_min(now_secs: u64, offset_secs: i64) -> (u64, u64) {
+    let shifted = now_secs as i64 + offset_secs;
+    let day = shifted.div_euclid(86400) as u64;
+    let min = (shifted.rem_euclid(86400) / 60) as u64;
+    (day, min)
+}
+
+/// 本地时区 UTC 偏移（秒）：`GetLocalTime` 取本地墙上时间重建「伪 unix」，减真实 unix。
+/// 中国无夏令时，偏移恒定；跨 DST 边界的 1 小时误差仅影响「今天已跑」判定的边界，可接受。
+#[cfg(windows)]
+fn local_utc_offset_secs(now_secs: u64) -> i64 {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut st = std::mem::MaybeUninit::<windows_sys::Win32::Foundation::SYSTEMTIME>::zeroed();
+    unsafe {
+        GetLocalTime(st.as_mut_ptr());
+        let s = st.assume_init();
+        let pseudo = days_from_civil(s.wYear as i64, s.wMonth as i64, s.wDay as i64) * 86400
+            + (s.wHour as i64) * 3600
+            + (s.wMinute as i64) * 60
+            + (s.wSecond as i64);
+        pseudo - now_secs as i64
+    }
+}
+
+#[cfg(not(windows))]
+fn local_utc_offset_secs(_now_secs: u64) -> i64 {
+    0
+}
+
+/// 公历 → 天数序号（Howard Hinnant 算法，`civil_from_days` 的逆；quota.rs 已有正向）。
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
 }
 
 /// 校验表达式是否合法（供前端保存前提示）。
@@ -383,16 +439,50 @@ mod tests {
     }
 
     #[test]
-    fn daily_due_by_utc_clock() {
-        // 当天 09:30 UTC，now = 当天 10:00 → 触发（未跑过）
+    fn daily_due_by_utc_offset_zero() {
+        // offset=0（UTC 等价）：当天 09:30，now = 第 2 天 10:00 → 触发（未跑过）
         let base = 86400 + 10 * 3600; // 第 2 天 10:00 UTC
-        assert!(schedule_is_due(true, true, "daily:09:30", base, None));
+        assert!(daily_due_pure(base, None, 0, 9, 30));
         // 当天已跑过 → 不再触发
-        assert!(!schedule_is_due(true, true, "daily:09:30", base, Some(base - 3600)));
+        assert!(!daily_due_pure(base, Some(base - 3600), 0, 9, 30));
         // now 未到 09:30（如 09:00）→ 不触发
-        assert!(!schedule_is_due(true, true, "daily:09:30", 86400 + 9 * 3600, None));
+        assert!(!daily_due_pure(86400 + 9 * 3600, None, 0, 9, 30));
         // 跨天：昨天跑过，今天 10:00 已到点 → 触发
-        assert!(schedule_is_due(true, true, "daily:09:30", base, Some(3600)));
+        assert!(daily_due_pure(base, Some(3600), 0, 9, 30));
+    }
+
+    #[test]
+    fn daily_due_local_east8_offset() {
+        // 东八区 offset=+28800：now = 第 2 天 10:00 UTC → 本地 18:00。
+        let now = 86400 + 10 * 3600;
+        // 本地 17:30 已过 → 触发
+        assert!(daily_due_pure(now, None, 28800, 17, 30));
+        // 本地 19:00 未到 → 不触发
+        assert!(!daily_due_pure(now, None, 28800, 19, 0));
+        // 昨天本地跑过（now-3600 仍在本地今天 17:00，同一天）→ 今天已跑过，不重复触发
+        assert!(!daily_due_pure(now, Some(now - 3600), 28800, 17, 30));
+        // 昨天本地 18:05 跑过（now-86400+300 → 本地昨天 18:05），今天 17:30 未跑 → 触发
+        assert!(daily_due_pure(now, Some(now - 86400 + 300), 28800, 17, 30));
+    }
+
+    #[test]
+    fn local_day_and_min_shifts_by_offset() {
+        // UTC 第 2 天 10:00 → 东八区本地 18:00，同一本地日
+        let (day, min) = local_day_and_min(86400 + 10 * 3600, 28800);
+        assert_eq!(day, 1); // 第 1 天起始 0；本地 18:00 仍在第 1 天
+        assert_eq!(min, 18 * 60);
+        // 负偏移（西五区）：UTC 第 2 天 02:00 → 本地第 1 天 21:00
+        let (day2, min2) = local_day_and_min(86400 + 2 * 3600, -5 * 3600);
+        assert_eq!(day2, 0);
+        assert_eq!(min2, 21 * 60);
+    }
+
+    #[test]
+    fn local_utc_offset_is_within_reasonable_range() {
+        // GetLocalTime 重建「伪 unix」- 真实 unix 的差应落在全球时区范围内
+        // （[-12h, +14h]），任何时区机器都过，绝不环境耦合（P-9）。
+        let off = local_utc_offset_secs(now_secs());
+        assert!(off >= -12 * 3600 && off <= 14 * 3600, "offset={off}s");
     }
 
     #[test]
