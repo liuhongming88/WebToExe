@@ -46,7 +46,7 @@
 | 原技能能力 | 平台实现 |
 |---|---|
 | `/book-to-skill <path>` 命令 | 内置技能 `book_to_skill` + 意图路由（`analyzeIntent` L4） |
-| Python 抽取脚本（pdf/epub/docx） | Rust 命令 `book_extract`（已有 `zip` 依赖，不新增包） |
+| PDF / Office → Markdown | Rust 命令 `book_extract`（`office_kit` + `pdf_kit`，纯库零外部进程） |
 | REPL 式按章读取（大书 > 50k token） | `book_extract` 把正文写成 `chapters/chXX-*.txt`，模型 `read_file` 一次读一章 |
 | 逐章生成摘要 | 开发者模式知识通道 `devmode.knowledge()`，`expectBuild=false`，不编译 |
 | 输出到 `~/.agents/skills/` | 默认 `<项目根>/skills/<slug>/`，用户指定路径优先 |
@@ -101,7 +101,9 @@
 | `.html` `.htm` | ✅ | 去脚本/样式，保留标题与段落 |
 | `.epub` | ✅ | `zip` 解包 xhtml，按文件名顺序拼接 |
 | `.docx` | ✅ | 解包 `word/document.xml`，按段落切行 |
-| `.pdf` | ⚠️ | 需要本机 `pdftotext`（poppler）；缺失时返回安装提示 |
+| `.xlsx` | ✅ | `office_kit` 原生解析（zip+XML，支持 sharedStrings/稀疏单元格） |
+| `.pptx` | ✅ | `office_kit` 原生解析（按页取段落，段内 run 拼接） |
+| `.pdf` | ✅ | 纯 Rust `pdf_kit`（lopdf）原生抽取，不依赖 poppler |
 | 扫描版 PDF / 纯图片文档 | ❌ | 无文本层，需要先 OCR；平台如实报错，不编造内容 |
 
 其他限制：

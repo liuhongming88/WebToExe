@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-09 15:19",
-  "rustTests": 1355,
-  "rustIgnored": 40,
+  "generatedAt": "2026-12-09 15:31",
+  "rustTests": 1358,
+  "rustIgnored": 41,
   "frontendTests": 2955,
   "specFiles": 272,
-  "ipcCommands": 424,
+  "ipcCommands": 425,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 239948,
-  "frontendLines": 117430,
-  "rustLines": 122518,
+  "codeLines": 240090,
+  "frontendLines": 117432,
+  "rustLines": 122658,
   "builtinSkills": 39,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1098,
-  "commitsLast7d": 119,
-  "commitsToday": 13,
+  "gitCommits": 1100,
+  "commitsLast7d": 121,
+  "commitsToday": 15,
   "recentCommits": [
+    {
+      "hash": "adeaedb",
+      "date": "2026-12-09",
+      "subject": "docs(office): 留档纯库解析落地（xlsx/pptx 摆脱 markitdown）+ 重生成底账"
+    },
+    {
+      "hash": "268f97a",
+      "date": "2026-12-09",
+      "subject": "feat(office): 纯库原生解析 xlsx/pptx——本地文档读取摆脱 pip markitdown"
+    },
     {
       "hash": "e72af5d",
       "date": "2026-12-09",
@@ -61,16 +71,6 @@
       "hash": "512799f",
       "date": "2026-12-09",
       "subject": "fix(agent-schedule): daily:HH:MM 改为按本地时区（原按 UTC，与中国用户差 8 小时）"
-    },
-    {
-      "hash": "36c19fa",
-      "date": "2026-12-09",
-      "subject": "docs(openclaw): 留档外部 IM 消息渠道差距（①只记差距、不改代码）"
-    },
-    {
-      "hash": "5d6ad39",
-      "date": "2026-12-09",
-      "subject": "docs(agent-schedule): 留档用户级主动执行（OpenClaw ⑥缺口闭合）+ 重生成质量底账"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 13
+      "n": 15
     }
   ],
   "tags": [
@@ -173,12 +173,12 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 171,
+  "rustFiles": 172,
   "stores": 107,
   "components": 98,
   "apiModules": 26,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（171 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（172 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（272 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
