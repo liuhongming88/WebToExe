@@ -978,6 +978,17 @@ export interface DshMarketPage {
   stale: boolean;
 }
 
+// ---------- 技能大脑（V9.6）子技能仓库目录元数据（Rust 只列目录+解析 frontmatter，打分在 TS 侧） ----------
+
+/** 子技能仓库单条目（gamedev / eng / shortdrama 下的一个技能目录） */
+export interface SubSkillMeta {
+  id: string;
+  /** 仓库名：gamedev | eng | shortdrama */
+  repo: string;
+  title: string;
+  description: string;
+}
+
 /** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
 export interface SelectFilesResult {
   files: string[];

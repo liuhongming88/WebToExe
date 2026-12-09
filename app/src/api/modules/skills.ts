@@ -1,6 +1,6 @@
 // skills 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { CallPluginParams, CallPluginResult, ComboStep, DshMarketPage, DshPluginDetail, DshPluginLite, FetchUrlResult, GiteeSkillRepo, McpToolInfo, OpenMotionStatus, PluginInfo, PluginProbeInfo, PromptGetResult, PromptSearchResult, RouteResult, SkillAsset, SkillMeta, SkillRepoPage } from "../types";
+import type { CallPluginParams, CallPluginResult, ComboStep, DshMarketPage, DshPluginDetail, DshPluginLite, FetchUrlResult, GiteeSkillRepo, McpToolInfo, OpenMotionStatus, PluginInfo, PluginProbeInfo, PromptGetResult, PromptSearchResult, RouteResult, SkillAsset, SkillMeta, SkillRepoPage, SubSkillMeta } from "../types";
 export const skillsApi = {
 /** 技能列表（%APPDATA%/WebToExeLhm/skills/*.md） */
   getSkills: () => invoke<SkillMeta[]>("get_skills"),
@@ -68,6 +68,9 @@ export const skillsApi = {
       category: opts?.category ?? null,
       limit: opts?.limit ?? null,
     }),
+/** V9.6 技能大脑：子技能仓库目录元数据（gamedev/eng/shortdrama），供三仓库自动搜索 */
+  skillBrainCatalog: (repos?: string[]) =>
+    invoke<SubSkillMeta[]>("skill_brain_catalog", { repos: repos ?? null }),
 /** DSH 单插件详情（含全部版本；source 缺省先 top-rank 后全量 index 兜底） */
   dshMarketDetail: (name: string, source?: string) =>
     invoke<DshPluginDetail>("dsh_market_detail", { name, source: source ?? null }),

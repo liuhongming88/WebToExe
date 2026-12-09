@@ -105,6 +105,7 @@ import {
   checkIntentFit,
 } from "./requirement";
 import { useSkillsStore, type CodeLanguage } from "./skills";
+import { useSkillBrainStore } from "./skillBrain";
 import { useUsageStore } from "./usage";
 import { useTaskPlannerStore } from "./taskPlanner";
 import { useEnvSnapshotStore } from "./envSnapshot";
@@ -1001,20 +1002,25 @@ export function skillBlock(): string {
   const skillStore = useSkillsStore();
   const skill = skillStore.promptPrefix;
   const info = skillStore.roleInfo;
+  // V9.6 技能大脑：repo2 子技能命中时，把按需补充的知识一并注入（不改变当前技能）
+  const brain = useSkillBrainStore().promptBlock();
+  let block: string;
   if (!info) {
-    return skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "";
+    block = skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "";
+  } else {
+    const lines = [`【角色身份】你现在是 ${info.role}。`];
+    if (info.workflow) {
+      lines.push(`【工作流 SOP】请严格按以下步骤思考和输出：${info.workflow}。`);
+    }
+    if (info.successMetrics) {
+      lines.push(`【交付标准】${info.successMetrics}。`);
+    }
+    if (skill) {
+      lines.push(`【语言约束】\n${skill}`);
+    }
+    block = lines.join("\n") + "\n";
   }
-  const lines = [`【角色身份】你现在是 ${info.role}。`];
-  if (info.workflow) {
-    lines.push(`【工作流 SOP】请严格按以下步骤思考和输出：${info.workflow}。`);
-  }
-  if (info.successMetrics) {
-    lines.push(`【交付标准】${info.successMetrics}。`);
-  }
-  if (skill) {
-    lines.push(`【语言约束】\n${skill}`);
-  }
-  return lines.join("\n") + "\n";
+  return block + brain;
 }
 
 /**

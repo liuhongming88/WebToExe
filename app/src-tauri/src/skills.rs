@@ -407,7 +407,7 @@ pub struct SkillFrontmatter {
 /// 为什么连 `metadata:` 块一起认：agentskills 规范里展示名与版本常写成
 /// `metadata: { displayName, version }`（如 dev-expert-pro 包），
 /// 只认顶层会把「编程专家 Pro / 1.1.0」丢掉，卡片上只剩目录名。
-fn parse_skill_frontmatter_meta(body: &str) -> SkillFrontmatter {
+pub(crate) fn parse_skill_frontmatter_meta(body: &str) -> SkillFrontmatter {
     let mut fm = SkillFrontmatter::default();
     let mut in_front = false;
     let mut in_meta = false;

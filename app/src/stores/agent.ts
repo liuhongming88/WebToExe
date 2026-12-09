@@ -111,6 +111,7 @@ import {
   checkIntentFit,
 } from "./requirement";
 import { useSkillsStore, type CodeLanguage } from "./skills";
+import { useSkillBrainStore } from "./skillBrain";
 import { useUsageStore } from "./usage";
 import { useTaskPlannerStore } from "./taskPlanner";
 import { usePlanStore } from "./plan";
@@ -1834,6 +1835,14 @@ export const useAgentStore = defineStore("agent", {
           );
           if (!err) return requirement;
         }
+      }
+
+      // ── V9.6 技能大脑：内置路由拿不准时，自动在三仓库搜相关技能 ──
+      // 只在「没命中内置技能 或 L5 兜底」时跑，避免给正常路由加延迟（repo3 市场带 2s 超时兜底）。
+      // 命中 repo2（子技能）→ preload 知识进 skills.contents 作 prompt 补充（不改 skills.current）；
+      // 命中 repo3（市场）→ 只 surface 候选（toast + 精确插件名），绝不自动安装（用户红线）。
+      if (!intent.skill || intent.layer.startsWith("L5")) {
+        await useSkillBrainStore().autoSearch(requirement);
       }
 
       // ── 分派：按 intent.mode + intent.skill 挂载技能 ──

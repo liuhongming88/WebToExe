@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-09 18:08",
-  "rustTests": 1361,
+  "generatedAt": "2026-12-09 19:09",
+  "rustTests": 1364,
   "rustIgnored": 41,
-  "frontendTests": 2971,
-  "specFiles": 273,
-  "ipcCommands": 426,
+  "frontendTests": 2988,
+  "specFiles": 274,
+  "ipcCommands": 427,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 240546,
-  "frontendLines": 117665,
-  "rustLines": 122881,
+  "codeLines": 241087,
+  "frontendLines": 118069,
+  "rustLines": 123018,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1104,
-  "commitsLast7d": 125,
-  "commitsToday": 19,
+  "gitCommits": 1105,
+  "commitsLast7d": 126,
+  "commitsToday": 20,
   "recentCommits": [
+    {
+      "hash": "2441ac8",
+      "date": "2026-12-09",
+      "subject": "docs(qa): 刷新质量底账（V9.6 海报出稿：Rust 1361 / 前端 2971 / IPC 426 / 技能 40 内置）"
+    },
     {
       "hash": "9b9fb3e",
       "date": "2026-12-09",
@@ -66,17 +71,12 @@
       "hash": "6f4e5db",
       "date": "2026-12-09",
       "subject": "feat(office): 纯库 Office 文档生成（docx/xlsx/pptx）——摆脱 WPS COM 依赖"
-    },
-    {
-      "hash": "4134aed",
-      "date": "2026-12-09",
-      "subject": "docs(qa): 重生成质量底账（对齐 skills 对照留档提交后 Git 1094）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 16
+      "n": 15
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 19
+      "n": 20
     }
   ],
   "tags": [
@@ -173,13 +173,13 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 173,
-  "stores": 107,
+  "rustFiles": 174,
+  "stores": 108,
   "components": 98,
   "apiModules": 26,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（173 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（273 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（274 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

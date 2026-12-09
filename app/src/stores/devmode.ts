@@ -26,6 +26,7 @@ import {
 } from "./scout";
 import { useProviderHealthStore } from "./providerHealth";
 import { useSkillsStore, detectCodeLanguage } from "./skills";
+import { useSkillBrainStore } from "./skillBrain";
 import { useTaskQueueStore } from "./taskQueue";
 import { shouldNotifyDone, useTrayQueueStore } from "./trayQueue";
 import { useSessionModeStore } from "./sessionMode";
@@ -2697,6 +2698,11 @@ export const useDevmodeStore = defineStore("devmode", {
         // 必须让执行模型也看到；无控制语时为空串，system 与旧版完全一致。
         const disciplineBlock = disciplineBlockFor(req);
         const disciplinePart = disciplineBlock ? `\n\n${disciplineBlock}` : "";
+        // V9.6 技能大脑：fast=true 只扫本机 repo1+repo2（零网络零延迟），
+        // 命中子技能即把知识补充拼进 system（不改变当前技能，仅作参考）。
+        const brainBlock = (await useSkillBrainStore().autoSearch(req, { fast: true }))
+          ? useSkillBrainStore().promptBlock()
+          : "";
         // 验收失败最多回灌复修一次；每轮都重新读取本轮真实产物并完整复验。
         let repairBlock = "";
         for (let acceptanceAttempt = 0; acceptanceAttempt < 2; acceptanceAttempt++) {
@@ -2704,7 +2710,7 @@ export const useDevmodeStore = defineStore("devmode", {
         // 否则换角色时旧角色规范会残留）；单角色时行为与原先 runModelToolLoop 一致。
         const loop = await runOrchestratedLoop(
           {
-            system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}${disciplinePart}`,
+            system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${brainBlock}${projectMem ? `\n\n${projectMem}` : ""}${disciplinePart}`,
             user: `${user}${repairBlock ? `\n\n${repairBlock}` : ""}\n\n${envBlock}`,
             history: this.history.map((m) => ({ ...m })),
             root,

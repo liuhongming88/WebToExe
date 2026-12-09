@@ -39,6 +39,7 @@ mod agent_schedule;
 mod office_kit;
 mod pdf_kit;
 mod poster_kit;
+mod skill_brain;
 mod model_stats;
 mod orchestrator;
 mod plugin_runtime;
@@ -837,6 +838,8 @@ pub fn run() {
             pdf_kit::pdf_read_text,
             // V9.6 海报出稿：A4 单文件 HTML → PDF（本机 Chromium 无头打印，浏览器缺失时前端降级）
             poster_kit::poster_export_pdf,
+            // V9.6 技能大脑：子技能仓库目录（gamedev/eng/shortdrama），供三仓库自动搜索
+            skill_brain::skill_brain_catalog,
             // V9.2 Hindsight 四层记忆：核心链（on_task_end 自动沉淀 / recall_for_prompt 注入）
             // 走内部函数，无需 IPC 入口；原 hs_* 7 个命令因前端无记忆管理界面已移除。
             // Token 福利活动：官方活动缓存 + 真实 HTTP 核实 + 雷达扫描
