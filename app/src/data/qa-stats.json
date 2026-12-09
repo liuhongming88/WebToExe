@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-08 23:22",
-  "rustTests": 1325,
+  "generatedAt": "2026-12-09 09:44",
+  "rustTests": 1328,
   "rustIgnored": 37,
-  "frontendTests": 2946,
-  "specFiles": 270,
-  "ipcCommands": 408,
+  "frontendTests": 2950,
+  "specFiles": 271,
+  "ipcCommands": 413,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 237155,
-  "frontendLines": 116623,
-  "rustLines": 120532,
+  "codeLines": 237625,
+  "frontendLines": 116893,
+  "rustLines": 120732,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1084,
-  "commitsLast7d": 116,
-  "commitsToday": 21,
+  "gitCommits": 1085,
+  "commitsLast7d": 106,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "bc59bcc",
+      "date": "2026-12-08",
+      "subject": "docs(qa): 重生成质量底账（对齐 brain 拆分后 Rust 1325+37 / 前端 2946 / 工具 58）"
+    },
     {
       "hash": "2f05cc7",
       "date": "2026-12-08",
@@ -66,21 +71,12 @@
       "hash": "9f9108d",
       "date": "2026-12-08",
       "subject": "chore(evolve): 清理源码注释外部项目名印记（保留平台自研表述）"
-    },
-    {
-      "hash": "1954974",
-      "date": "2026-12-08",
-      "subject": "feat(evolve): 种子预筛接平台 BM25 语义索引（自主索引深度补齐）"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-25",
-      "n": 0
-    },
-    {
       "date": "11-26",
-      "n": 45
+      "n": 43
     },
     {
       "date": "11-27",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-08",
-      "n": 21
+      "n": 22
+    },
+    {
+      "date": "12-09",
+      "n": 0
     }
   ],
   "tags": [
@@ -173,13 +173,13 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 168,
+  "rustFiles": 169,
   "stores": 106,
-  "components": 96,
-  "apiModules": 23,
+  "components": 97,
+  "apiModules": 24,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（168 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（270 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（169 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（271 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
