@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-09 09:44",
-  "rustTests": 1328,
+  "generatedAt": "2026-12-09 09:58",
+  "rustTests": 1333,
   "rustIgnored": 37,
-  "frontendTests": 2950,
-  "specFiles": 271,
-  "ipcCommands": 413,
+  "frontendTests": 2955,
+  "specFiles": 272,
+  "ipcCommands": 419,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 237625,
-  "frontendLines": 116893,
-  "rustLines": 120732,
+  "codeLines": 238529,
+  "frontendLines": 117378,
+  "rustLines": 121151,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1085,
-  "commitsLast7d": 106,
-  "commitsToday": 0,
+  "gitCommits": 1087,
+  "commitsLast7d": 108,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "4020fba",
+      "date": "2026-12-09",
+      "subject": "docs(personality): 留档人格文件化（OpenClaw ④缺口闭合）+ 重生成质量底账"
+    },
+    {
+      "hash": "f6305fe",
+      "date": "2026-12-09",
+      "subject": "feat(personality): 人格文件化——人格由本地纯文本文件决定（文件优先、配置兜底）"
+    },
     {
       "hash": "bc59bcc",
       "date": "2026-12-08",
@@ -61,16 +71,6 @@
       "hash": "ceffedd",
       "date": "2026-12-08",
       "subject": "feat(agent-tools): 能力关注点单一 owner 裁决（工具目录不打架）"
-    },
-    {
-      "hash": "088e214",
-      "date": "2026-12-08",
-      "subject": "feat(evolve): 自进化回路通用化——通用构建链识别 + 连续失败停手 + 三档沙箱"
-    },
-    {
-      "hash": "9f9108d",
-      "date": "2026-12-08",
-      "subject": "chore(evolve): 清理源码注释外部项目名印记（保留平台自研表述）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 0
+      "n": 2
     }
   ],
   "tags": [
@@ -173,13 +173,13 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 169,
-  "stores": 106,
-  "components": 97,
-  "apiModules": 24,
+  "rustFiles": 170,
+  "stores": 107,
+  "components": 98,
+  "apiModules": 25,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（169 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（271 个 spec）",
+    "rust": "app/src-tauri/src/**/*.rs（170 个文件，#[test]/#[tokio::test] 计数）",
+    "frontend": "vitest list --json（272 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
