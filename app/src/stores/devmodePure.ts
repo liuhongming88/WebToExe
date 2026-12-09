@@ -648,6 +648,64 @@ export const CHAT_ONLY_SYSTEM = [
   "只有确实缺一个无法自行判断的关键信息时才追问，最多一句；其余情况直接回答。",
 ].join("\n");
 
+// ---------------------------------------------------------------------------
+// V9.6 视觉设计出稿（海报 / 宣传单 / 易拉宝 / 主视觉…）
+// ---------------------------------------------------------------------------
+/** 海报类交付物关键词（纯 logo/标志/图标 不在此列，走 logo_design 技能） */
+export const POSTER_ITEM_RE =
+  /(海报|易拉宝|宣传单|宣传图|主视觉|banner|横幅|名片|菜单|价目表|证书|请柬|邀请函|展架|展板|长图|封面图|朋友圈图|公众号首图)/i;
+
+/** 是否海报类出稿需求（纯函数，无副作用）。只认交付物关键词，动作判定由意图分类器负责。 */
+export function isPosterRequirement(text: string): boolean {
+  return POSTER_ITEM_RE.test(String(text || ""));
+}
+
+/** 单文件海报安全化：截取完整 HTML、补齐 A4 打印规则、截断超大 base64。 */
+export function sanitizePosterHtml(html: string): string {
+  let h = String(html || "").trim();
+  const fence = h.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  if (fence?.[1]) h = fence[1].trim();
+  const start =
+    h.search(/<!doctype\s+html/i) >= 0 ? h.search(/<!doctype\s+html/i) : h.search(/<html[\s>]/i);
+  if (start >= 0) h = h.slice(start);
+  const end = h.toLowerCase().lastIndexOf("</html>");
+  if (end >= 0) h = h.slice(0, end + "</html>".length);
+  if (!/<html[\s>]/i.test(h)) return h;
+  // 兜底 A4 打印规则：模型漏了 @page 时补上（不覆盖模型已有样式，只加一段保险）
+  if (!/@page\b/i.test(h)) {
+    const style =
+      "<style>@page{size:A4;margin:0}html,body{margin:0;padding:0;width:210mm;min-height:297mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{overflow:hidden}</style>";
+    if (/<\/head>/i.test(h)) {
+      h = h.replace(/<\/head>/i, `${style}</head>`);
+    } else if (/<\/body>/i.test(h)) {
+      h = h.replace(/<\/body>/i, `${style}</body>`);
+    } else if (/<\/html>/i.test(h)) {
+      h = h.replace(/<\/html>/i, `${style}</html>`);
+    } else {
+      h = `${style}${h}`;
+    }
+  }
+  // 模型偶尔塞入巨大 data URI：截断为占位，避免 iframe 卡死
+  h = h.replace(
+    /data:[a-z-]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{20000,}/gi,
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E",
+  );
+  return h.slice(0, 1_800_000);
+}
+
+/** 海报出稿 System Prompt：模型必须产出 A4 印刷级单文件 HTML，不是一段描述。 */
+export const POSTER_SYSTEM = [
+  "你是资深平面设计师，负责把用户的视觉设计需求排版成一张 A4 印刷级海报（单文件 HTML）。",
+  "交付物：一个自包含的 HTML 文件（从 <!DOCTYPE html> 到 </html>），页面即 A4 海报本体，不许只是写一段设计说明。",
+  "硬性要求：",
+  "1. 精确 A4：@page{size:A4;margin:0}；html,body 宽 210mm、高 297mm、margin/padding 0、overflow hidden；不要滚动条、不要套网页壳、不要页眉页脚、不要浏览器默认边距。",
+  "2. 所有 CSS 内联在 <style>，图形用 CSS / SVG 绘制；禁止外链字体、CDN、外链图片；字体用系统栈（Microsoft YaHei, PingFang SC, Noto Sans SC, sans-serif）。",
+  "3. 版式即设计：用大标题层级、留白、网格、对齐、对比色与装饰（渐变 / 圆形 / 飘带 / 购物车等 CSS/SVG 元素）撑满整页；禁止把几行字堆在中间。",
+  "4. 文字可读：标题与正文字号按远视距阅读设计，关键信息（折扣 / 日期 / 价格）放大强调；中文用简体。",
+  "5. 用户没给的内容必须留白占位（如「地址：____」「电话：____」），禁止编造电话 / 地址 / 店名 / 联系方式。",
+  "6. 只输出完整 HTML：不要 Markdown 代码围栏、不要前后解释、不要 alert/prompt；不要引用任何外部资源。",
+].join("\n");
+
 /** 思考增量的流式哨兵前缀（与后端 brain.rs 的 REASON_MARK 保持一致） */
 export const REASON_MARK = "\u0000RSN\u0000";
 

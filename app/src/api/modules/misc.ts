@@ -281,6 +281,9 @@ export const miscApi = {
         expectSha: expectSha ?? null,
       },
     ),
+/** V9.6 海报出稿：把单文件 A4 海报 HTML 用本机 Chromium 无头打印成 PDF。返回 PDF 绝对路径。 */
+exportHtmlPdf: (htmlPath: string, pdfPath: string) =>
+  invoke<string>("poster_export_pdf", { htmlPath, pdfPath }),
 /** 第三层：副脑意图路由（强制 JSON 判断；副脑不可用回退本地关键词）
    * context：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」）。 */
   routeIntent: (requirement: string, context?: string) =>

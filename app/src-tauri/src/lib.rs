@@ -38,6 +38,7 @@ mod personality;
 mod agent_schedule;
 mod office_kit;
 mod pdf_kit;
+mod poster_kit;
 mod model_stats;
 mod orchestrator;
 mod plugin_runtime;
@@ -834,6 +835,8 @@ pub fn run() {
             office_kit::office_read_xlsx,
             office_kit::office_read_pptx,
             pdf_kit::pdf_read_text,
+            // V9.6 海报出稿：A4 单文件 HTML → PDF（本机 Chromium 无头打印，浏览器缺失时前端降级）
+            poster_kit::poster_export_pdf,
             // V9.2 Hindsight 四层记忆：核心链（on_task_end 自动沉淀 / recall_for_prompt 注入）
             // 走内部函数，无需 IPC 入口；原 hs_* 7 个命令因前端无记忆管理界面已移除。
             // Token 福利活动：官方活动缓存 + 真实 HTTP 核实 + 雷达扫描

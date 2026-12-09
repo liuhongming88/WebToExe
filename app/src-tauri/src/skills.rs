@@ -131,6 +131,8 @@ fn normalize_language(raw: &str) -> String {
         || r.starts_with("css")
         || r.starts_with("svg")
         || r.starts_with("gsap")
+        // V9.6 海报/视觉设计：单文件 HTML 版式，走 html（web_exe 套壳出 exe）
+        || r.starts_with("poster")
         || r.contains("dashboard")
         || r.contains("大屏")
         || r.contains("animation")
@@ -144,7 +146,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 39] = [
+const BUILTIN_SKILLS: [&str; 40] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -170,6 +172,8 @@ const BUILTIN_SKILLS: [&str; 39] = [
     "html_material_design",
     // Logo 设计：标志类任务自动挂载（先定方向 → 纯黑 / 小尺寸验证 → 纯矢量 SVG 四套变体）
     "logo_design",
+    // V9.6 海报/视觉设计：海报、宣传单、易拉宝、主视觉、名片等 → A4 印刷级单文件 HTML
+    "poster_design",
     // 游戏开发路由：79 个引擎/学科技能（skills/gamedev/）+ 指纹表 + 版本基线，
     // 命中游戏开发任务时只加载 2–3 个技能，具体正文走 load_tool / [技能:<id>]
     "gamedev_router",
@@ -765,6 +769,8 @@ pub fn ensure_default_skills() {
     for (file, body) in [
         ("design_token.md", DESIGN_TOKEN_MD),
         ("frontend_skill.md", FRONTEND_SKILL_MD),
+        // V9.6 海报/视觉设计：同上，只比对本文件正文，避免全量重写冲掉用户微调
+        ("poster_design.md", POSTER_DESIGN_MD),
     ] {
         let path = dir.join(file);
         let body = format!("{}{}", builtin_marker(), body);
@@ -2621,6 +2627,14 @@ mod tests {
         assert!(LOGO_DESIGN_MD.contains("不用 filter 模糊与投影"));
         assert!(LOGO_DESIGN_MD.contains("禁止描摹现成标志"));
         assert!(LOGO_DESIGN_MD.contains("2–3 个思路明显不同的方向"));
+        // V9.6 海报/视觉设计技能：必须登记进内置清单、带 A4 印刷级硬规范与留白规则
+        assert!(BUILTIN_SKILLS.contains(&"poster_design"));
+        assert!(POSTER_DESIGN_MD.starts_with("---\nname: poster_design\n"));
+        assert!(POSTER_DESIGN_MD.contains("size:A4;margin:0"));
+        assert!(POSTER_DESIGN_MD.contains("overflow:hidden"));
+        assert!(POSTER_DESIGN_MD.contains("留白占位"));
+        assert!(POSTER_DESIGN_MD.contains("禁止编造"));
+        assert!(POSTER_DESIGN_MD.contains("禁止外链字体"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("一个界面只用一种主材质") || HTML_MATERIAL_DESIGN_MD.contains("只选一种主材质"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("conic-gradient"));
         assert!(CSS_ANIMATION_MD.contains("零网络") || CSS_ANIMATION_MD.contains("零 CDN"));

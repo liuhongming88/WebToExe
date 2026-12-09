@@ -91,6 +91,19 @@ export interface IntentClassifyResult {
 // 注意：「搞/整/搭」必须成对量词（搞个/整一个/搭个），不能写成「搞一?个?」（? 让 搞 单独命中「搞清」）。
 const CREATE_VERBS =
   /(写|做|生成|实现|开发|制作|构建|搭建|建一?个|搞[个一]|整[个一]|搭[个一]|做一?个|写一?个|给我一?个|来一?个|(?:build|make|create|write|implement|develop)\s+(?:me\s+)?(?:a|an)\b)/i;
+
+// ---------- 视觉设计出稿（V9.6 海报/宣传单/易拉宝/主视觉/名片…）----------
+// 用户要的是「一张设计成品」，不是讨论设计本身。此前「设计一张海报」落到兜底 chat(55)，
+// 被 classifyUserIntent 判成 CHAT → 只回一段设计描述、不产出（12-09 真机「设计一张海报」）。
+const VISUAL_DESIGN_OBJECTS =
+  /(海报|宣传单|宣传图|易拉宝|展架|展板|x展架|横幅|banner|主视觉|kv|封面图|朋友圈图|公众号首图|长图|名片|菜单|价目表|证书|请柬|邀请函|logo|标志|图标)/i;
+/** 强设计动词：出现即代表「要动手做视觉」，不是讨论设计本身 */
+const VISUAL_DESIGN_VERB = /(设计|排版|出稿|绘制|制作|生成)/i;
+/** 弱祈使 + 量词：做一张 / 出一版 / 来一份 / 要一套（「海报怎么做」无量词，不算） */
+const VISUAL_MAKE_VERB = /(做|画|出|来|要|整|设计)\s*(?:一\s*)?[张个份版套]/i;
+/** 讨论设计/排版本身（不是出稿）：设计取舍、排版规范、设计思路、海报怎么… */
+const VISUAL_DISCUSS =
+  /(设计|排版)(取舍|思路|方案|建议|原则|规范|技巧|趋势|对比|心得|思考|风格)|(海报|banner|主视觉)(怎么|如何|为什么|哪里|哪种|风格|类型)/i;
 const CREATE_OBJECTS =
   /(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api|大屏|看板|组件|插件|系统|计算器|编辑器|播放器|浏览器|管理器|查看器|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|计算器|闹钟|倒计时|app|game|website|webpage|page|tool|script|calculator|snake|dashboard|plugin|ui)/i;
 
@@ -418,6 +431,32 @@ export function classifyIntentRules(text: string): IntentClassifyResult {
       needsClarify: false,
       exclusions,
     };
+  }
+
+  // ①.6 视觉设计出稿（海报 / 宣传单 / 易拉宝 / 主视觉 / 名片 / 菜单 / 证书…）：
+  // 命中「设计动词 + 视觉对象」或「做一张/出一版 + 视觉对象」即判 create，绝不落 chat。
+  // 必须放在 ②.5 疑问句排除之前——「能帮我做张海报吗」带 吗 尾音，但确是出稿请求。
+  // 同时守住边界：设计取舍 / 排版规范 / 海报怎么做 这类讨论不抢（VISUAL_DISCUSS）。
+  if (VISUAL_DESIGN_OBJECTS.test(t) && !VISUAL_DISCUSS.test(t)) {
+    const compactLen = t.replace(/\s+/g, "").length;
+    const trailsQuestion = /[吗呢吧么]\s*[？?]?\s*$/.test(t) || /[？?]\s*$/.test(t);
+    const isRequest =
+      VISUAL_DESIGN_VERB.test(t) ||
+      VISUAL_MAKE_VERB.test(t) ||
+      (compactLen <= 14 && !trailsQuestion);
+    if (isRequest) {
+      signals.push("视觉设计出稿");
+      return {
+        action: "create",
+        confidence: 88,
+        signals,
+        needsClarify: false,
+        exclusions,
+        domain: "visual",
+        features: [...new Set((t.match(VISUAL_DESIGN_OBJECTS) ?? []).map((s) => s.toLowerCase()))].slice(0, 2),
+        target: (t.match(/(海报|宣传单|易拉宝|主视觉|名片|banner|封面图|logo|菜单|证书|请柬|展架)/i)?.[0] ?? "海报").toLowerCase(),
+      };
+    }
   }
 
   // ② 纯写作类

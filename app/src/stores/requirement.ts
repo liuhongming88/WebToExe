@@ -1674,14 +1674,35 @@ function analyzeIntentBase(text: string, available: string[]): IntentAnalysis {
       matched,
     };
   }
-  const POSTER_VISUAL_RE = /(海报|易拉宝|宣传单|宣传图|banner|封面图|朋友圈图|logo|图标|插画|配图|主视觉|kv)/i;
+  const LOGO_RE = /(logo|标志|商标|字标|图标设计|品牌标志|品牌logo|标识)/i;
+  const NON_LOGO_VISUAL =
+    /(海报|易拉宝|宣传单|宣传图|主视觉|banner|横幅|名片|菜单|价目表|证书|请柬|邀请函|展架|展板|长图|封面图|朋友圈图)/i;
+  if (LOGO_RE.test(t) && !NON_LOGO_VISUAL.test(t) && has("logo_design")) {
+    matched.push(...(t.match(LOGO_RE) ?? []));
+    return {
+      mode: "web",
+      skill: "logo_design",
+      reason: "品牌标志 / Logo 设计 → 纯矢量 SVG 四套变体 + 预览页（不走海报版式）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const POSTER_VISUAL_RE = /(海报|易拉宝|宣传单|宣传图|banner|封面图|朋友圈图|logo|图标|插画|配图|主视觉|kv|名片|菜单|价目表|证书|请柬|邀请函|展架|展板|长图)/i;
   if (POSTER_VISUAL_RE.test(t)) {
     matched.push(...(t.match(POSTER_VISUAL_RE) ?? []));
-    const target = has("mobile_web") ? "mobile_web" : has("web_exe") ? "web_exe" : "";
+    // V9.6：优先走内置「海报/视觉设计」技能（本机排版出 A4 印刷级单文件成品），
+    // 不再落到 mobile_web 去出码。没装该技能才退回 web 侧技能兜底。
+    const target = has("poster_design")
+      ? "poster_design"
+      : has("mobile_web")
+        ? "mobile_web"
+        : has("web_exe")
+          ? "web_exe"
+          : "";
     return {
       mode: "web",
       skill: target,
-      reason: "平面 / 视觉设计类需求 → 产出可导出的 HTML 版式（配合 UI 设计技能出稿）",
+      reason: "平面 / 视觉设计类需求 → 出 A4 印刷级单文件海报（内联矢量、可打印可导出 PDF）",
       layer: "L4 领域语义",
       matched,
     };

@@ -78,7 +78,9 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest, projectSkeletonBlock } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, POSTER_SYSTEM, isPosterRequirement, sanitizePosterHtml, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest, projectSkeletonBlock } from "./devmodePure";
+import { extractHtml } from "./htmlDeck";
+import { useLivePreviewStore } from "./livePreview";
 // 流式缓冲（pending/raw/plan 去重/reason）已抽到 devStreamBuffer，这里只消费它的状态与刷新函数
 import {
   STREAM_FLUSH_MS,
@@ -1220,6 +1222,110 @@ export const useDevmodeStore = defineStore("devmode", {
     },
 
     /**
+     * POSTER_ONLY · 平面视觉出稿（海报 / 宣传单 / 易拉宝 / 主视觉…）：
+     * 用户要的是「一张 A4 印刷级设计成品」，不是一段设计描述（12-09 真机：只回文字）。
+     * 直接请网关产出单文件 A4 HTML → 落盘 poster.html → 网页预览可见 → 可选导出 PDF。
+     * 不走 toolLoop、不写代码、不编译、不套 exe。
+     */
+    async posterOnly(requirement: string, extraContext?: string): Promise<boolean> {
+      const req = requirement.trim();
+      if (!req || this.busy) return false;
+      const project = useProjectStore();
+      const usage = useUsageStore();
+      this.busy = true;
+      this.currentJob = "code"; // 团队页：设计出稿岗位亮灯
+      this.reasonSeen = false;
+      this.streamSeenText = false; // 开跑即等待模型返回，收到思考或正文后按真实阶段改口
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `${req.length > 500 ? `${req.slice(0, 500)}…` : req}`);
+      const myRun = ++this.runSeq;
+      useTaskQueueStore().cancelRequested = false;
+      let retryAfterSwitch: string | null = null;
+      try {
+        // 产物工作区：不写代码也需要落盘位置（复用项目根，自动创建）
+        if (!project.root) {
+          const created = await project.ensureAuto(`海报 ${Date.now()}`);
+          if (!created) {
+            this.log("err", "[POSTER] 项目目录不可用，无法落盘海报");
+            return false;
+          }
+        }
+        const root = project.root!;
+        this.log(
+          "sys",
+          "[POSTER] 意图判定：平面视觉出稿 → 请网关排版单文件 A4 海报（内联矢量，不套 exe、不编译）",
+        );
+        const prompt = [
+          POSTER_SYSTEM,
+          formatDevHistory(this.history),
+          "",
+          "【需求】",
+          req,
+          extraContext ? `\n${extraContext}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const r = await api.chatWithTools(
+          [
+            { role: "system", content: prompt },
+            { role: "user", content: `请输出这张海报的完整 HTML。\n需求：${req}` },
+          ],
+          [],
+          16000,
+          "chat",
+        );
+        usage.recordCall(prompt.length, (r.content?.length ?? 0));
+        if (!r?.ok) throw new Error(r?.note || "网关未返回内容");
+        let html = extractHtml(r.content ?? "");
+        if (!html) {
+          // 允许整段就是 HTML（无围栏）
+          if (/<!doctype\s+html|<html[\s>]/i.test(r.content ?? "")) html = (r.content ?? "").trim();
+          else throw new Error("回复中没有可识别的 HTML 页面，无法排版");
+        }
+        html = sanitizePosterHtml(html);
+        if (!/<body[\s>]/i.test(html)) throw new Error("HTML 缺少 body，无法排版");
+
+        const written = await api.writeTextFile(root, "poster.html", html, false, ["poster.html"]);
+        // 立即把网页预览指到海报文件：用户马上看到 A4 成品（即使项目里有旧 index.html）
+        const lp = useLivePreviewStore();
+        await lp.scan(root);
+        if (lp.candidates.includes("poster.html")) lp.selectEntry("poster.html");
+        else lp.reload();
+        this.log(
+          "ok",
+          `[POSTER] 已生成 A4 海报：${written.path}（${written.bytes} 字节）。左侧「网页预览」可直接查看；Ctrl+P / 浏览器打印可导出 A4 PDF。`,
+        );
+        // 可选：本机 Chromium 无头导出 PDF（浏览器缺失时降级，不失败）
+        if (this.runSeq === myRun) {
+          try {
+            const pdfPath = `${root}\\poster-A4.pdf`;
+            const exported = await api.exportHtmlPdf(written.path, pdfPath);
+            if (exported) this.log("ok", `[POSTER] 已导出印刷 PDF：${exported}（可直接打印 / 发送印刷厂）`);
+          } catch (e) {
+            this.log("warn", `[POSTER] 未导出 PDF（${errMsg(e)}）；仍可用网页预览 + Ctrl+P 打印。`);
+          }
+        }
+        this.rememberTurn(req, `已排版 A4 海报：${written.path}`);
+        return true;
+      } catch (e) {
+        const m = errMsg(e);
+        this.log("err", `海报出稿异常：${m}`);
+        if (await this.askSwitchToApi(m, "海报出稿")) retryAfterSwitch = req;
+        else notifyLocalGatewayOffline(m);
+        return false;
+      } finally {
+        this.busy = false;
+        if (retryAfterSwitch) {
+          const again = retryAfterSwitch;
+          setTimeout(() => void this.posterOnly(again, extraContext), 60);
+        }
+      }
+    },
+
+    /**
      * OS 操作闭环（纯桌面任务）：不开项目、不写代码、不编译。
      * 走 runModelToolLoop + computer_use 工具，每个写动作在 Rust 侧挂起并发
      * security://approval，用户点【允许】后才真正执行 SendInput。
@@ -2144,6 +2250,12 @@ export const useDevmodeStore = defineStore("devmode", {
           await useOrchestratorStore().runMcpIntent(body);
           return true;
         }
+      }
+      // 🎨 平面视觉出稿（海报 / 宣传单 / 易拉宝 / 主视觉…）：不写代码、不编译、不套 exe。
+      // 必须放在 OS 操作 / 代码闭环之前——这类需求此前被意图判定判成 CHAT，
+      // 只回一段设计描述、不产出（12-09 真机「设计一张海报」）。现在直接走 A4 排版出稿。
+      if (isPosterRequirement(body) && !targetedRead && !destructiveFileIntent) {
+        return this.posterOnly(req, failureBlock ?? undefined);
       }
       const execMode = classifyExecutionMode(body);
       // 明确附加了项目目录/文件且要求分析：路径只是读取目标，不是「操作桌面」指令。
