@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-09 19:54",
+  "generatedAt": "2026-12-09 20:08",
   "rustTests": 1366,
   "rustIgnored": 41,
   "frontendTests": 2998,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1106,
-  "commitsLast7d": 127,
-  "commitsToday": 21,
+  "gitCommits": 1107,
+  "commitsLast7d": 128,
+  "commitsToday": 22,
   "recentCommits": [
+    {
+      "hash": "3004e77",
+      "date": "2026-12-09",
+      "subject": "fix(brain): 真实数据校验修正——YAML 块标量解析 + 打分改重叠系数/noisy-OR"
+    },
     {
       "hash": "955ab3f",
       "date": "2026-12-09",
@@ -66,17 +71,12 @@
       "hash": "e72af5d",
       "date": "2026-12-09",
       "subject": "docs(office): 留档纯库生成器落地（摆脱 WPS 运行时依赖）+ 重生成底账"
-    },
-    {
-      "hash": "e0ff5f4",
-      "date": "2026-12-09",
-      "subject": "feat(skills): 文档技能改为纯库优先（office_write_*），WPS COM 降为复杂场景回退"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 9
+      "n": 8
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 21
+      "n": 22
     }
   ],
   "tags": [
