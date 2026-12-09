@@ -47,4 +47,6 @@ export const officeApi = {
   readXlsx: (path: string) => invoke<string[][]>("office_read_xlsx", { path }),
   /** 原生读取 .pptx → 每页文本行（纯库，无需 markitdown）。 */
   readPptx: (path: string) => invoke<string[][]>("office_read_pptx", { path }),
+  /** 纯 Rust 抽取 PDF 文本（无需 poppler/pdftotext；扫描版返回空串）。 */
+  readPdf: (path: string) => invoke<string>("pdf_read_text", { path }),
 };

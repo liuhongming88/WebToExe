@@ -11,7 +11,7 @@
 //!
 //! 设计原则：
 //! - 不新增依赖：EPUB/DOCX/XLSX/PPTX 用已有 `zip` 解包（XLSX/PPTX 走 `office_kit` 原生解析），HTML 用正则去标签；
-//! - PDF 优先调用外部 `pdftotext`（poppler），缺失时给出可执行的安装提示，不 panic；
+//! - PDF 优先走纯 Rust `pdf_kit`（lopdf）原生抽取；抽不出（扫描版/失败）且本机恰有 `pdftotext` 时兜底，均无则给出 OCR 提示，不 panic；
 //! - 全部按 UTF-8 字符边界截断，绝不 `String::truncate` 到半个汉字。
 
 use crate::error::AppError;
@@ -152,6 +152,32 @@ fn read_zip_text(path: &Path, keep: impl Fn(&str) -> bool) -> Result<String, App
     Ok(out)
 }
 
+/// PDF：优先纯 Rust（`pdf_kit` / lopdf）原生抽取，零外部进程；
+/// 抽不出（扫描版 / 原生失败）时，若本机恰好有 `pdftotext` 则兜底，否则提示 OCR。
+fn load_pdf_text(path: &Path, notes: &mut Vec<String>) -> Result<String, AppError> {
+    let native = crate::pdf_kit::read_pdf(path.to_string_lossy().as_ref());
+    let native_err = match &native {
+        Ok(t) if !t.trim().is_empty() => {
+            notes.push("PDF 由纯 Rust（lopdf）原生抽取，不依赖 pdftotext。".to_string());
+            return Ok(t.clone());
+        }
+        Ok(_) => None,
+        Err(e) => Some(e.to_string()),
+    };
+    // 兜底：本机装了 poppler 时仍可用（可选加速/兼容），没有也不影响主路径。
+    if let Ok(t) = read_pdf_text(path) {
+        if !t.trim().is_empty() {
+            notes.push("PDF 纯 Rust 未抽出文本，已回退本机 pdftotext。".to_string());
+            return Ok(t);
+        }
+    }
+    let mut msg = "PDF 未抽取到文本：可能是扫描版/图片型 PDF，需要 OCR 后再转换。".to_string();
+    if let Some(e) = native_err {
+        msg.push_str(&format!("（原生解析：{e}）"));
+    }
+    Err(AppError::new("BOOK_PDF_EMPTY", msg))
+}
+
 /// PDF：调用 poppler 的 pdftotext（-layout 保留版式）；不存在则返回可执行的安装提示。
 fn read_pdf_text(path: &Path) -> Result<String, AppError> {
     let output = std::process::Command::new("pdftotext")
@@ -214,7 +240,7 @@ fn render_pptx_text(slides: &[Vec<String>]) -> String {
 fn load_text(path: &Path, format: &str) -> Result<(String, Vec<String>), AppError> {
     let mut notes = Vec::new();
     let raw = match format {
-        "pdf" => read_pdf_text(path)?,
+        "pdf" => load_pdf_text(path, &mut notes)?,
         "epub" => {
             let t = read_zip_text(path, |n| {
                 let n = n.to_ascii_lowercase();
@@ -466,7 +492,7 @@ pub async fn book_extract(
     }
 
     if format == "pdf" {
-        notes.push("PDF 通过 pdftotext 抽取；扫描版需要 OCR 后才能转换。".to_string());
+        notes.push("PDF 优先纯 Rust 抽取；扫描版需要 OCR 后才能转换。".to_string());
     }
     if chapters.is_empty() {
         notes.push("没有识别到章节，已按等长分块输出。".to_string());
@@ -677,6 +703,17 @@ mod tests {
             assert!(text.contains("WPS 标题页"), "段内 run 应拼接");
             assert!(text.contains("- 第一点"), "要点行");
             assert!(notes.iter().any(|n| n.contains("纯库原生读取")));
+        }
+        let pdf = std::env::temp_dir()
+            .join("wte-pdf-samples")
+            .join("sample.pdf");
+        if pdf.exists() {
+            let (text, notes) = load_text(&pdf, "pdf").expect("pdf 装载应成功");
+            assert!(text.contains("第二段"), "PDF 中文应还原");
+            assert!(
+                notes.iter().any(|n| n.contains("纯 Rust（lopdf）")),
+                "应走原生 PDF 路径"
+            );
         }
     }
 }
