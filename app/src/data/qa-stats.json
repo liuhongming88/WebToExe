@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-09 10:38",
-  "rustTests": 1336,
+  "generatedAt": "2026-12-09 10:52",
+  "rustTests": 1335,
   "rustIgnored": 37,
   "frontendTests": 2955,
   "specFiles": 272,
@@ -8,9 +8,9 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 238619,
+  "codeLines": 238596,
   "frontendLines": 117378,
-  "rustLines": 121241,
+  "rustLines": 121218,
   "builtinSkills": 39,
   "builtinSkillVersion": 21,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1090,
-  "commitsLast7d": 111,
-  "commitsToday": 5,
+  "gitCommits": 1092,
+  "commitsLast7d": 113,
+  "commitsToday": 7,
   "recentCommits": [
+    {
+      "hash": "790854c",
+      "date": "2026-12-09",
+      "subject": "refactor(rust): 清理未使用 import/变量 + 删除自引入死代码（全量分析优化）"
+    },
+    {
+      "hash": "512799f",
+      "date": "2026-12-09",
+      "subject": "fix(agent-schedule): daily:HH:MM 改为按本地时区（原按 UTC，与中国用户差 8 小时）"
+    },
     {
       "hash": "36c19fa",
       "date": "2026-12-09",
@@ -61,16 +71,6 @@
       "hash": "11051f2",
       "date": "2026-12-08",
       "subject": "docs(evolve): 留档 2026-12-08 三项能力对比结论 + E2E 闭环实证 + 网关限流发现"
-    },
-    {
-      "hash": "fa68d75",
-      "date": "2026-12-08",
-      "subject": "fix(evolve): 自进化链路识别 WebToExe 布局（is_wte 判错致 check 永败）"
-    },
-    {
-      "hash": "01879fe",
-      "date": "2026-12-08",
-      "subject": "docs(evolve): 记录 LSP 跨文件符号导航补齐（防文档漂移）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 5
+      "n": 7
     }
   ],
   "tags": [
