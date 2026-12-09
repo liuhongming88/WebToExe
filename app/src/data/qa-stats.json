@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-09 10:52",
+  "generatedAt": "2026-12-09 12:41",
   "rustTests": 1335,
   "rustIgnored": 37,
   "frontendTests": 2955,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1092,
-  "commitsLast7d": 113,
-  "commitsToday": 7,
+  "gitCommits": 1094,
+  "commitsLast7d": 115,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "d986151",
+      "date": "2026-12-09",
+      "subject": "docs(skills): 留档与 anthropics/skills 对照结论（无能力缺口，仅设计参考）"
+    },
+    {
+      "hash": "9e9c8da",
+      "date": "2026-12-09",
+      "subject": "docs(qa): 重生成质量底账（对齐 unused 清理后 Rust 1335+37 / 前端 2955）"
+    },
     {
       "hash": "790854c",
       "date": "2026-12-09",
@@ -61,22 +71,12 @@
       "hash": "bc59bcc",
       "date": "2026-12-08",
       "subject": "docs(qa): 重生成质量底账（对齐 brain 拆分后 Rust 1325+37 / 前端 2946 / 工具 58）"
-    },
-    {
-      "hash": "2f05cc7",
-      "date": "2026-12-08",
-      "subject": "refactor(brain): brain.rs 按职责再拆出 intent/tools 子模块（逻辑零变更）"
-    },
-    {
-      "hash": "11051f2",
-      "date": "2026-12-08",
-      "subject": "docs(evolve): 留档 2026-12-08 三项能力对比结论 + E2E 闭环实证 + 网关限流发现"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-26",
-      "n": 42
+      "n": 35
     },
     {
       "date": "11-27",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-09",
-      "n": 7
+      "n": 9
     }
   ],
   "tags": [
