@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-10 17:28",
-  "rustTests": 1369,
+  "generatedAt": "2026-12-10 22:38",
+  "rustTests": 1371,
   "rustIgnored": 41,
   "frontendTests": 3012,
   "specFiles": 277,
@@ -8,9 +8,9 @@
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 241894,
-  "frontendLines": 118494,
-  "rustLines": 123400,
+  "codeLines": 241995,
+  "frontendLines": 118532,
+  "rustLines": 123463,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1114,
-  "commitsLast7d": 119,
-  "commitsToday": 4,
+  "gitCommits": 1116,
+  "commitsLast7d": 121,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "095c95d",
+      "date": "2026-12-10",
+      "subject": "feat(skills): 外部 5 仓库只取功能、不接入技能——并入 security-review/codebase-design"
+    },
+    {
+      "hash": "d26d036",
+      "date": "2026-12-10",
+      "subject": "docs(ui): 同步底账——前端 vitest 3011→3012（工具栏精简新增断言）"
+    },
     {
       "hash": "82b8529",
       "date": "2026-12-10",
@@ -61,22 +71,12 @@
       "hash": "3004e77",
       "date": "2026-12-09",
       "subject": "fix(brain): 真实数据校验修正——YAML 块标量解析 + 打分改重叠系数/noisy-OR"
-    },
-    {
-      "hash": "955ab3f",
-      "date": "2026-12-09",
-      "subject": "feat(brain): agent 大脑自动在 3 仓库搜相关技能并尽量自动执行（失败/高危才请示）"
-    },
-    {
-      "hash": "2441ac8",
-      "date": "2026-12-09",
-      "subject": "docs(qa): 刷新质量底账（V9.6 海报出稿：Rust 1361 / 前端 2971 / IPC 426 / 技能 40 内置）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-27",
-      "n": 6
+      "n": 0
     },
     {
       "date": "11-28",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-10",
-      "n": 4
+      "n": 6
     }
   ],
   "tags": [

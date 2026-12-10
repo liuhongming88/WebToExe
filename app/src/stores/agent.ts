@@ -105,6 +105,7 @@ import {
   // P2：需求可执行性预检（零 token 规则分类，判断网页 AI 能不能干）
   classifyExecutionMode,
   explainExecutionMode,
+  isPureChatTurn,
   // 🧠 V8.5 统一意图分析入口（3 模式共享一份识别逻辑，分派按模式分叉）
   analyzeIntent,
   // 直接网页输入场景：代码到手后做一次「是否符合需求」的一致性校验（只记录，不改写需求）
@@ -638,8 +639,31 @@ export const useAgentStore = defineStore("agent", {
           useLogStore().push("SYS", `🔄 检测到 OS 级操作需求（网页 AI 无法执行），已自动切到开发者模式：${reason}`);
           useToastStore().push(`已自动切换到开发者模式：${reason}`, 6000);
           useDevmodeStore().setEnabled(true);
+          // 请求随切带过去执行（不再丢弃）：桌面闭环立即接手，用户无需重发
+          void useDevmodeStore().operate(text);
           return;
-        } else if (execMode === "hybrid") {
+        }
+        // 【意图理解优先】正则漏判（web）但副脑理解出 desktop（如桌面续话/补全句）→ 同样切开发者模式带过去。
+        // 副脑用对话上下文消歧义，能把「已经运行在桌面上」识别为桌面任务补全，而非孤立状态句。
+        if (execMode === "web" && !isPureChatTurn(text)) {
+          try {
+            const probed = await api.routeIntent(
+              text,
+              useRequirementStore().recentDialogue
+                .filter((x) => x.trim() !== text.trim())
+                .join("\n") || undefined,
+            );
+            if (probed && typeof probed === "object" && probed.intent_type === "desktop") {
+              useLogStore().push("SYS", "🔄 副脑意图=desktop（意图理解优先），已切到开发者模式并继续桌面操作");
+              useDevmodeStore().setEnabled(true);
+              void useDevmodeStore().operate(text);
+              return;
+            }
+          } catch {
+            // 副脑不可用：保持正则结论，不阻断
+          }
+        }
+        if (execMode === "hybrid") {
           const reason = explainExecutionMode("hybrid", text);
           if (!useDevmodeStore().enabled) {
             const confirmed = await dialogConfirm(

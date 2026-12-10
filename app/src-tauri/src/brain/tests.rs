@@ -1293,6 +1293,28 @@
         );
     }
 
+    /// 桌面/系统操作：操作真实 OS/窗口/键鼠 → desktop，不是写代码、不编译。
+    #[test]
+    fn local_intent_desktop_operation() {
+        let a = local_intent("帮我打开桌面上运行的 Godot 游戏");
+        assert_eq!(a.intent_type, "desktop");
+        assert_eq!(a.action, "operate");
+        assert_eq!(a.domain, "desktop");
+        assert_eq!(a.language, ""); // 桌面操作不锁语言
+        assert_eq!(local_intent("把那个窗口最小化").intent_type, "desktop");
+        assert_eq!(local_intent("点击桌面上的图标").intent_type, "desktop");
+        assert_eq!(local_intent("帮我锁屏").intent_type, "desktop");
+        // 桌面续话（状态句，补全上一轮）——不能因缺动词被误判 chat/code
+        assert_eq!(local_intent("已经运行在桌面上").intent_type, "desktop");
+    }
+
+    /// 写码/分析/闲聊不能被 desktop 词吞掉。
+    #[test]
+    fn local_intent_desktop_does_not_swallow_code() {
+        assert_eq!(local_intent("写个贪吃蛇游戏").intent_type, "code");
+        assert_eq!(local_intent("分析一下这个项目结构").intent_type, "analyze");
+    }
+
     /// 产品题材不能锁语言：说「网页版」就必须给 html，而不是 C++ 控制台。
     #[test]
     fn local_intent_product_name_does_not_lock_cpp() {

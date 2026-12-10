@@ -354,15 +354,16 @@ const INTENT_MAX_TOKENS: u32 = 3600;
 
 const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图理解 Agent。请把用户口语整理成可执行结构，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
-字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"action\":\"create\"|\"modify\"|\"build\"|\"analyze\"|\"delete\"|\"move\"|\"chat\"|\"question\"|\"lookup\"|\"research\"|\"\",\"target\":\"\",\"clarify_question\":\"\",\"goal\":\"一句话说清做什么\",\"tasks\":[{\"id\":\"step-1\",\"title\":\"步骤名\",\"goal\":\"本步目标\",\"action\":\"create\",\"dependsOn\":[],\"acceptance\":[\"可独立验证的完成标准\"],\"inputs\":[],\"outputs\":[]}],\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"features\":[],\"constraints\":[],\"non_goals\":[],\"missing_slots\":[\"content\"|\"deliverable\"|\"target\"|\"features\"],\"confidence\":0-100}。\
-规则：1) intent_type=code 表示用户要编写可运行程序或执行文件操作（删除/移动）；chat 表示纯闲聊/寒暄/咨询/确认状态；analyze 表示检查/分析现有代码；\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\"|\"desktop\",\"action\":\"create\"|\"modify\"|\"build\"|\"analyze\"|\"delete\"|\"move\"|\"chat\"|\"question\"|\"lookup\"|\"research\"|\"open\"|\"operate\"|\"click\"|\"type\"|\"run\"|\"window\"|\"\",\"target\":\"\",\"clarify_question\":\"\",\"goal\":\"一句话说清做什么\",\"tasks\":[{\"id\":\"step-1\",\"title\":\"步骤名\",\"goal\":\"本步目标\",\"action\":\"create\",\"dependsOn\":[],\"acceptance\":[\"可独立验证的完成标准\"],\"inputs\":[],\"outputs\":[]}],\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"features\":[],\"constraints\":[],\"non_goals\":[],\"missing_slots\":[\"content\"|\"deliverable\"|\"target\"|\"features\"],\"confidence\":0-100}。\
+规则：0) 你的第一职责是理解用户意图——用户要什么、干什么、对象是谁、对话上下文是什么；intent_type/action/target/domain/goal/features/constraints 是你对意图的理解，不是关键词匹配结果。信息不足、多解、或上下文有歧义时，clarify_question 给出一个 ≤60 字的关键追问、confidence 给低分（<70），绝不瞎猜派发；信息足够才给高置信度。
+规则：1) intent_type=code 表示用户要编写可运行程序或执行文件操作（删除/移动）；chat 表示纯闲聊/寒暄/咨询/确认状态；analyze 表示检查/分析现有代码；desktop 表示操作真实操作系统/窗口/键鼠/已装应用或已运行程序（打开/点击/输入/拖动/窗口管理/运行 exe），desktop 不是写代码、不编译；\
 research 表示「装配评估」——问某个外部项目/库/插件/SDK 能不能接进来、要不要选它、要改哪几处配置（base_url/鉴权/模型名/限流），\
 这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。\
 2) action 是最重要字段——判断「用户要我执行什么动作」：\
 create=做新东西（写/做/生成/实现/开发/搭建）；modify=改现有的（修复/修改/优化/调整/加个/去掉）；\
 build=编译/打包/部署；analyze=检查/分析现有代码；delete=删除/清理文件或目录；move=移动/改名文件或目录；\
 chat=纯闲聊/写作/讨论；question=咨询（是什么/怎么做/为什么/能不能）；lookup=确认状态（有没有/装没装/支持不支持）；\
-research=装配评估（外部库能不能接、要改哪几处）。\
+research=装配评估（外部库能不能接、要改哪几处）；open=启动/打开应用或文件；operate=操作窗口/键鼠/界面元素（点击/输入/拖动/窗口管理/按键/滚轮）；click=点击界面元素；type=输入文本；run=运行命令/程序。\
 delete/move 属于 code 意图（要执行文件操作，不是闲聊）；question/lookup 视上下文可判 chat；research 的 intent_type 记 research。\
 3) 先判 domain（WHAT 功能域——用户到底要做什么），再据 domain 推导 language/ui_type（HOW——怎么做）：\
 domain=game 表示游戏/小游戏（打地鼠/贪吃蛇/五子棋/扫雷/井字棋等，可视需求给 html canvas 或 C++ 控制台）；\
@@ -370,7 +371,7 @@ domain=tool 表示工具/实用程序（计算器/转换器/生成器/二维码�
 domain=data 表示数据处理/可视化（数据大屏/看板/报表/图表，优先 html+dashboard）；\
 domain=network 表示网络/爬虫/抓取（python 爬虫或 C++ 网络请求）；\
 domain=vision 表示图像识别（人脸/OCR/车牌，优先 C++ OpenCV）；\
-domain=audio 表示音频/语音（播放器/录音/音效）；完全无法判断时留 \"\"。\
+domain=audio 表示音频/语音（播放器/录音/音效）；domain=desktop 表示操作真实桌面/窗口/已装软件/已运行程序；完全无法判断时留 \"\"。\
 4) language 仅在 intent_type=code 时有意义：cpp=原生 C++（控制台/桌面程序）；html=网页/大屏/H5；python=Python 脚本。\
 用户点名语言优先，产品题材（贪吃蛇/计算器）不锁语言。\
 5) ui_type 仅在 code 时有意义：cpp 下 console=控制台、gui=窗口界面；html 下 web=通用网页、mobile=手机/移动端、dashboard=数据大屏/看板。\
@@ -384,7 +385,7 @@ constraints 只写用户明说的约束（离线/单文件/免安装/深色/响�
 仅凭上下文推断给 60-75；完全无法判断时 language 留空字符串 \"\" 且 confidence 给 20-40。\
 11) 输入可能含两段：先「对话上下文」再「本次需求」。上下文是历史真实需求 + 历史纠错样本，\
 只用于消歧义（如『刚才那个方案』『和上次一样』）与避免重犯同样的错，最终判定以「本次需求」为准，\
-绝不让历史需求覆盖当前意图。\
+绝不让历史需求覆盖当前意图。桌面续话/确认句（补全上一轮桌面操作：『已经运行在桌面』『桌面上的 X 已打开』『继续』『对，就是它』『打开它』）在对话上下文显示用户在做桌面操作时，判 intent_type=desktop（action=operate），不要因缺动词/是状态句就误判 chat；同理，任何模式的续话/指代/补全句都先看对话上下文再定意图。\
 12) clarify_question：信息不足以动手、需要追问一个关键问题（如交付形态/目标文件）时，给 ≤60 字追问；信息足够时留 \"\"。\
 13) 输出优先级：先保证核心字段（intent_type/action/goal/language/ui_type/domain/features/non_goals/confidence）完整，\
 再考虑 tasks。tasks 是可选增强，不是必填——宁可 tasks=[] 也不要为了凑步骤把 JSON 写长导致被截断。\
@@ -923,7 +924,7 @@ pub(crate) fn normalize_action(v: &str, intent_type: &str) -> String {
     if matches!(
         t.as_str(),
         "create" | "modify" | "build" | "analyze" | "delete" | "move" | "chat" | "question"
-        | "lookup" | "research"
+        | "lookup" | "research" | "open" | "operate" | "click" | "type" | "run" | "window"
     ) {
         return t;
     }
@@ -931,6 +932,7 @@ pub(crate) fn normalize_action(v: &str, intent_type: &str) -> String {
         "analyze" => "analyze".to_string(),
         "chat" => "chat".to_string(),
         "research" => "research".to_string(),
+        "desktop" => "operate".to_string(),
         _ => "create".to_string(),
     }
 }
@@ -952,7 +954,7 @@ pub(crate) fn normalize_slots(v: Vec<String>) -> Vec<String> {
 
 pub(crate) fn normalize_intent_type(v: &str) -> String {
     let t = v.trim().to_lowercase();
-    if t == "chat" || t == "analyze" || t == "research" {
+    if t == "chat" || t == "analyze" || t == "research" || t == "desktop" {
         t
     } else {
         "code".to_string()
@@ -1063,7 +1065,44 @@ pub(crate) fn local_intent(raw: &str) -> IntentOutcome {
             "超时", "readme", "仓库", "sdk", "mcp", "npx", "pip install", "uv tool", "npm"]
             .iter()
             .any(|k| lower.contains(k));
-    let intent_type = if analyze {
+    // 桌面/系统操作（本地兜底）：操作真实 OS/窗口/键鼠，不是写代码、不编译。
+    // 与前端 classifyExecutionMode 的 DESKTOP_KEYWORDS 精神一致，覆盖打开/关闭软件、
+    // 窗口管理、键鼠、桌面快捷方式、系统程序、状态类操作。
+    let desktop = !starts_with_build_verb(raw)
+        && !analyze
+        && !research
+        && {
+            let open_app = ["打开", "启动", "运行", "关掉", "关闭", "退出"]
+                .iter()
+                .any(|k| lower.contains(k))
+                && ["记事本", "命令提示符", "cmd", "powershell", "chrome", "edge", "firefox",
+                    "qq", "微信", "钉钉", "飞书", "wps", "office", "word", "excel", "ppt",
+                    "steam", "photoshop", "autocad", "docker", "软件", "程序", "应用", "工具",
+                    "浏览器", "游戏", "godot", "窗口", ".exe"]
+                    .iter()
+                    .any(|k| lower.contains(k));
+            let win_op = ["窗口"].iter().any(|k| lower.contains(k))
+                && ["最小化", "最大化", "置顶", "前置", "隐藏", "显示", "关闭", "拖动", "移动", "切换"]
+                    .iter()
+                    .any(|k| lower.contains(k));
+            let mouse = ["鼠标", "光标", "滚轮", "点击", "按下", "按键", "快捷键", "拖拽", "拖放"]
+                .iter()
+                .any(|k| lower.contains(k))
+                && ["桌面", "屏幕", "按钮", "菜单", "图标", "窗口", "输入框", "文本框", "键", "键盘"]
+                    .iter()
+                    .any(|k| lower.contains(k));
+            let desktop_state = ["桌面", "开始菜单", "快捷方式", "图标", ".lnk"]
+                .iter()
+                .any(|k| lower.contains(k));
+            let sys_op = ["锁屏", "关机", "重启", "注销", "休眠", "截屏", "录屏", "任务管理器",
+                "控制面板", "设备管理器", "regedit", "tasklist", "taskkill"]
+                .iter()
+                .any(|k| lower.contains(k));
+            open_app || win_op || mouse || desktop_state || sys_op
+        };
+    let intent_type = if desktop {
+        "desktop"
+    } else if analyze {
         "analyze"
     } else if research {
         "research"
@@ -1196,20 +1235,22 @@ pub(crate) fn local_intent(raw: &str) -> IntentOutcome {
         ok: true,
         source: "local".to_string(),
         intent_type: intent_type.to_string(),
-        language: language.to_string(),
-        ui_type: ui_type.to_string(),
-        domain: domain.to_string(),
+        // 桌面操作不是代码产物：不锁语言/UI 形态，domain 记 desktop
+        language: if desktop { String::new() } else { language.to_string() },
+        ui_type: if desktop { String::new() } else { ui_type.to_string() },
+        domain: if desktop { "desktop".to_string() } else { domain.to_string() },
         target: String::new(),
         clarify_question: String::new(),
-        confidence,
+        confidence: if desktop { 88 } else { confidence },
         goal: raw.trim().chars().take(120).collect(),
         // 合流规则（D × E）：本地关键词兜底只在「确定且安全」时填动作——
-        // analyze / chat / research 不涉及执行，填了不会误导；写码类留空，交给前端 P0 正则判定
+        // analyze / chat / research / desktop 不涉及代码执行，填了不会误导；写码类留空，交给前端 P0 正则判定
         // （create/modify/delete/move 差别很大，且断网时一句闲聊若被硬填 create 会误触发流水线）。
         action: match intent_type {
             "analyze" => "analyze".to_string(),
             "chat" => "chat".to_string(),
             "research" => "research".to_string(),
+            "desktop" => "operate".to_string(),
             _ => String::new(),
         },
         tasks: Vec::new(),

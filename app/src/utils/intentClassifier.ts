@@ -34,7 +34,7 @@ export type IntentAction =
 
 /** 副脑结果的最小形状（只取动作分类需要两列，避免把整个 api 类型拖进纯函数） */
 export interface BrainActionHint {
-  intent_type: "code" | "chat" | "analyze" | "research";
+  intent_type: "code" | "chat" | "analyze" | "research" | "desktop";
   /** 副脑判断的动作语义：create|modify|build|analyze|delete|move|chat|question|lookup|research|"" */
   action?: string;
   /** 动作对象（文件路径/文件名/元素/产品名），无则空 */

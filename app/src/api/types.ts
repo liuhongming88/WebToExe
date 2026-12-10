@@ -749,8 +749,8 @@ export interface IntentResult {
    * web-ai = 用户已挂载的网页 AI 兜底（独立真实通道，不得冒充副脑）。
    */
   source: "brain" | "local" | "free-pool" | "web-ai";
-  /** code = 写程序；chat = 纯文字回复；analyze = 检查现有代码 */
-  intent_type: "code" | "chat" | "analyze" | "research";
+  /** code = 写程序；chat = 纯文字回复；analyze = 检查现有代码；desktop = 操作真实桌面/窗口/键鼠 */
+  intent_type: "code" | "chat" | "analyze" | "research" | "desktop";
   /** cpp | html | python | ""（仅 code 时有意义） */
   language: "cpp" | "html" | "python" | "";
   /** console | gui | web | mobile | dashboard | ""（细分交付形态） */

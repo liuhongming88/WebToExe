@@ -2274,7 +2274,14 @@ export const useDevmodeStore = defineStore("devmode", {
       if (!ruleChat && !preflight) {
         try {
           const probed = await Promise.race([
-            api.routeIntent(body),
+            api.routeIntent(
+              body,
+              // 对话上下文（同 requirement.ts 先例）：之前几轮真实需求，供副脑消歧义
+              // 「已经运行在桌面上」「继续」「把它打开」这类续话/指代/补全句。
+              useRequirementStore().recentDialogue
+                .filter((x) => x.trim() !== body.trim())
+                .join("\n") || undefined,
+            ),
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
           ]);
           if (probed && typeof probed === "object" && "ok" in probed && (probed.action || probed.intent_type)) {
@@ -2297,6 +2304,13 @@ export const useDevmodeStore = defineStore("devmode", {
         } catch {
           brainHint = null;
         }
+      }
+      // 【意图理解优先】副脑判 desktop（操作真实桌面/窗口/键鼠/已装软件）→ 桌面操作闭环。
+      // 覆盖「已经运行在桌面上」这类正则漏判的桌面续话句——副脑用对话上下文消歧义后
+      // 能识别这是桌面任务补全，而不是孤立状态句。必须放在纯讨论/闲聊判定之前。
+      if (brainHint?.intent_type === "desktop" && !targetedRead && !destructiveFileIntent) {
+        this.log("sys", "[OS] 副脑意图=desktop（意图理解优先）→ 桌面操作闭环");
+        return this.operate(req);
       }
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
