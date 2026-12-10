@@ -4,10 +4,23 @@
 import { computed, onMounted, ref } from "vue";
 import { useEvolveStore } from "../../stores/evolve";
 import { useToastStore } from "../../stores/toast";
+import { readAutoEvolveConfig, writeAutoEvolveConfig } from "../../utils/autoEvolve";
 
 const evolve = useEvolveStore();
 const toast = useToastStore();
 const brief = ref("");
+/** 启动后自动巡检并进化的开关（真正触发还要求开发者自举模式已开） */
+const autoOn = ref(readAutoEvolveConfig().enabled);
+
+function toggleAutoEvolve() {
+  writeAutoEvolveConfig({ enabled: autoOn.value });
+  toast.push(
+    autoOn.value
+      ? "已开启启动自进化：平台启动后若发现可执行缺口，会自动在影子沙箱里改码（应用仍需你授权）。"
+      : "已关闭启动自进化：仍可在本面板手动触发。",
+    7000,
+  );
+}
 
 const stateLabel = computed(() => {
   const map: Record<string, string> = {
@@ -30,8 +43,13 @@ const stateLabel = computed(() => {
 const ACTIVE_STATES = ["mutating", "compiling", "testing", "packaging"];
 const TERMINAL_STATES = ["applied", "failed_rolled_back", "rejected", "failed"];
 const canStart = computed(() => !evolve.busy && (!evolve.session || TERMINAL_STATES.includes(evolve.session.state)));
-/** 全自动回路：活跃会话可续跑，终态/无会话则按目标新开；待授权时先处理上一轮 */
-const canAuto = computed(() => !evolve.busy && !evolve.awaitingApproval);
+/** 全自动回路：活跃会话可续跑，终态/无会话则按目标新开；待授权/环境未就绪则先处理 */
+const canAuto = computed(
+  () =>
+    !evolve.busy &&
+    !evolve.awaitingApproval &&
+    (evolve.ready == null || evolve.ready.canAutoRun),
+);
 const canMutate = computed(
   () => !!evolve.session && !evolve.busy && ["mutating", "compiling", "testing"].includes(evolve.session.state),
 );
@@ -73,9 +91,7 @@ async function discard() {
 }
 
 onMounted(async () => {
-  await evolve.bind();
-  await evolve.refreshStatus();
-  await evolve.loadResult();
+  await evolve.prepare();
 });
 </script>
 
@@ -94,6 +110,56 @@ onMounted(async () => {
     </p>
 
     <div class="pub-form">
+      <div class="pf-row">
+        <label class="pf-label">运行环境</label>
+        <div class="evolve-state">
+          <span
+            class="chip"
+            :class="{
+              ok: evolve.ready?.canAutoRun,
+              warn: !!evolve.ready && !evolve.ready.canAutoRun,
+            }"
+          >
+            {{
+              evolve.ready
+                ? evolve.ready.canAutoRun
+                  ? "就绪"
+                  : "未就绪"
+                : "预检中…"
+            }}
+          </span>
+          <code v-if="evolve.ready?.sourceRoot" class="evolve-id">{{ evolve.ready.sourceRoot }}</code>
+          <button class="btn" :disabled="evolve.busy" @click="evolve.refreshPreflight()">
+            重新预检
+          </button>
+        </div>
+      </div>
+      <div v-if="evolve.ready?.blockers?.length" class="pf-row">
+        <label class="pf-label">阻塞项</label>
+        <ul class="evolve-blockers">
+          <li v-for="b in evolve.ready.blockers" :key="b">• {{ b }}</li>
+        </ul>
+      </div>
+      <div class="pf-row">
+        <label class="pf-label">启动自进化</label>
+        <label class="evolve-toggle">
+          <input v-model="autoOn" type="checkbox" @change="toggleAutoEvolve" />
+          <span>
+            {{
+              autoOn
+                ? "已开启：启动后自动巡检，发现缺口即在影子沙箱里进化（应用仍需授权）"
+                : "已关闭：仅手动触发"
+            }}
+          </span>
+        </label>
+      </div>
+      <div v-if="evolve.lastAuto" class="pf-row">
+        <label class="pf-label">上次自动回路</label>
+        <span class="msg" :class="{ err: !evolve.lastAuto.ok }">
+          {{ evolve.lastAuto.ok ? "通过" : "未通过" }} ·
+          {{ evolve.lastAuto.summary || evolve.lastAuto.lastError || "无摘要" }}
+        </span>
+      </div>
       <div class="pf-row">
         <label class="pf-label">进化目标</label>
         <div class="evolve-brief">
@@ -192,6 +258,28 @@ onMounted(async () => {
   font-size: var(--fs-12);
   color: var(--text-muted);
   font-family: Consolas, monospace;
+  word-break: break-all;
+}
+.evolve-blockers {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-12);
+  line-height: 1.7;
+  color: var(--error);
+}
+.evolve-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-12);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.evolve-toggle input {
+  accent-color: var(--accent);
 }
 .evolve-path {
   font-size: var(--fs-12);

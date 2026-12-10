@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-09 20:39",
-  "rustTests": 1366,
+  "generatedAt": "2026-12-10 14:09",
+  "rustTests": 1369,
   "rustIgnored": 41,
-  "frontendTests": 2998,
-  "specFiles": 276,
-  "ipcCommands": 427,
+  "frontendTests": 3011,
+  "specFiles": 277,
+  "ipcCommands": 429,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 241156,
-  "frontendLines": 118071,
-  "rustLines": 123085,
+  "codeLines": 241875,
+  "frontendLines": 118475,
+  "rustLines": 123400,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1108,
-  "commitsLast7d": 129,
-  "commitsToday": 23,
+  "gitCommits": 1110,
+  "commitsLast7d": 115,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "14a49b5",
+      "date": "2026-12-09",
+      "subject": "fix(brain): 对照需求补齐差距——repo3 市场命中注入模型提示 + shortdrama 预留说明"
+    },
+    {
+      "hash": "d6ba158",
+      "date": "2026-12-09",
+      "subject": "docs(qa): 校正质量底账提交计数（Git 1108，对齐 HEAD 59b9c37）"
+    },
     {
       "hash": "59b9c37",
       "date": "2026-12-09",
@@ -61,26 +71,12 @@
       "hash": "81f8dee",
       "date": "2026-12-09",
       "subject": "feat(pdf): 纯 Rust PDF 文本抽取（pdf_kit/lopdf）——摆脱 poppler pdftotext"
-    },
-    {
-      "hash": "adeaedb",
-      "date": "2026-12-09",
-      "subject": "docs(office): 留档纯库解析落地（xlsx/pptx 摆脱 markitdown）+ 重生成底账"
-    },
-    {
-      "hash": "268f97a",
-      "date": "2026-12-09",
-      "subject": "feat(office): 纯库原生解析 xlsx/pptx——本地文档读取摆脱 pip markitdown"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-26",
-      "n": 7
-    },
-    {
       "date": "11-27",
-      "n": 43
+      "n": 14
     },
     {
       "date": "11-28",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-09",
-      "n": 23
+      "n": 25
+    },
+    {
+      "date": "12-10",
+      "n": 0
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（276 个 spec）",
+    "frontend": "vitest list --json（277 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

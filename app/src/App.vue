@@ -24,6 +24,7 @@ import { useOrchestratorStore } from "./stores/orchestrator";
 import { useWorkbenchModeStore } from "./stores/workbenchMode";
 import { useScheduleStore } from "./stores/schedule";
 import { maybeAutoEval } from "./utils/evalPolicy";
+import { maybeAutoEvolve } from "./utils/autoEvolve";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -182,6 +183,19 @@ onMounted(async () => {
   }
   // 开发者自举配置（开关 + 绑定源码根）：供日志区 🐛 按钮与设置页共用
   await bootstrap.loadConfig();
+  // L7 启动自动进化：开发者自举模式已开 + 环境就绪 + 有真实缺口信号时，延迟 20s
+  // 在影子沙箱里自动跑一轮（绝不触碰活源码，应用前仍由人类授权）。
+  // 延迟是为了让用户的首个操作先走，不与启动抢资源。
+  setTimeout(() => {
+    void maybeAutoEvolve({
+      push: (category, message, level) =>
+        log.push(
+          category as Parameters<typeof log.push>[0],
+          message,
+          (level as Parameters<typeof log.push>[2]) ?? "info",
+        ),
+    });
+  }, 20_000);
   // 全局守护 Agent：加载角色注册表并启动看门狗（编译/API 超时熔断 + 报错重复熔断）
   void guardian.init();
   // 第三个守护 Agent：唤醒长期记忆（环境经验 / 用户偏好 / 踩坑修复）

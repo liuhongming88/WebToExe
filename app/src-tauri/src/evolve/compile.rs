@@ -248,13 +248,21 @@ fn repo_app(session: &Path) -> PathBuf {
 /// ① `frontendDist`（`app/dist`）存在；② `externalBin` launcher 在
 /// `src-tauri/target/release/wte-evolve-launcher.exe-<triple>.exe` 存在）。
 /// 沙箱是 git clone，不含 gitignore 的构建产物 → 基线 `cargo check` 必失败，模型再改也过不了。
-/// 幂等：已存在则跳过；launcher 从活仓库复制（发行版无源码时无 launcher 可复制，报错提示）。
+/// 幂等：dist「完整」才跳过，半套则重构建；launcher 从活仓库复制（发行版无源码时无 launcher 可复制，报错提示）。
 fn ensure_build_artifacts(session: &Path) -> Result<(), AppError> {
     let app = repo_app(session);
 
-    // ① 前端产物 dist
+    // ① 前端产物 dist：必须「完整」才算齐备。之前只判 index.html 存在，一旦沙箱在
+    // 活仓库 npm build 进行中复制/构建出半套 dist（index.html 在、assets 不齐），
+    // generate_context! 会在基线 check 就失败，模型再改源码也过不了——这正是 2026-12-10
+    // 冒烟卡死的根因。改成「index.html + assets 非空」双条件，半套就重构建。
     let dist = app.join("dist");
-    if !dist.join("index.html").exists() {
+    let dist_ok = dist.join("index.html").exists()
+        && dist.join("assets").is_dir()
+        && std::fs::read_dir(dist.join("assets"))
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false);
+    if !dist_ok {
         crate::evolve::sandbox::ensure_node_modules(session)?;
         let mut cmd = Command::new(resolve_npm());
         cmd.args(["run", "build"]).current_dir(&app);
@@ -351,10 +359,15 @@ fn copy_ignored_resources(live: &Path, session: &Path) -> Result<(), AppError> {
             continue;
         }
         let src = live.join(rel);
-        let dst = repo_app(session).join(rel);
-        if !src.is_file() || dst.exists() {
+        // rel 相对仓库根（如 app/src-tauri/resources/web-to-exe.sig），必须落到沙箱仓库根，
+        // 不能再用 repo_app(session)（那会拼出 repo/app/app/... 的双层 app——2026-12-10 冒烟
+        // 因此把资源拷进了 app/app/，真正要的 resources/ 永远缺失，基线 check 必失败）。
+        let dst = crate::evolve::sandbox::repo_dir(session).join(rel);
+        if !src.is_file() {
             continue;
         }
+        // 覆盖式复制：若上次复制发生在活仓库构建中途（sig/dist 半成品），这次重新同步，
+        // 避免沙箱留着过期/残缺的构建产物导致基线 check 永久失败。
         if let Some(p) = dst.parent() {
             std::fs::create_dir_all(p).ok();
         }

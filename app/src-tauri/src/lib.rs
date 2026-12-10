@@ -21,6 +21,8 @@ mod evolve;
 pub use evolve::agent::cli_run;
 /// CLI `--tier` 档位解析（只读/工作区/全权）——供 `wte-evolve-cli` 使用。
 pub use evolve::sandbox::parse_tier;
+/// CLI `--preflight` 环境自检（源码根 / git / cargo / node / 会话），无 UI 也能验证安装态。
+pub use evolve::evolve_preflight;
 /// 游戏开发技能包：79 个引擎/学科技能 + 路由器，释放到 skills/gamedev/
 mod gamedev_skills;
 mod gitee_tokens;
@@ -397,6 +399,8 @@ pub fn run() {
             remote_ipc::remote_task_progress,
             evolve::evolve_status,
             evolve::evolve_start,
+            evolve::evolve_preflight,
+            evolve::evolve_last_auto,
             evolve::agent::evolve_auto_run,
             evolve::evolve_apply_patch,
             evolve::evolve_read_file,

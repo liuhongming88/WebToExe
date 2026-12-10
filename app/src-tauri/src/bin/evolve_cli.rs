@@ -17,6 +17,7 @@ async fn main() {
     let mut brief: Option<String> = None;
     let mut steps: Option<u32> = None;
     let mut auto_finish = false;
+    let mut preflight = false;
     let mut tier = web_to_exe_lib::parse_tier("workspace");
 
     let mut args = std::env::args().skip(1);
@@ -25,6 +26,7 @@ async fn main() {
             "--brief" | "-b" => brief = args.next(),
             "--steps" | "-s" => steps = args.next().and_then(|v| v.parse().ok()),
             "--auto-finish" => auto_finish = true,
+            "--preflight" => preflight = true,
             "--tier" | "-t" => {
                 if let Some(v) = args.next() {
                     tier = web_to_exe_lib::parse_tier(&v);
@@ -32,18 +34,28 @@ async fn main() {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish] [--tier read-only|workspace|full]"
+                    "用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish] [--tier read-only|workspace|full] | --preflight"
                 );
                 return;
             }
             other => {
                 eprintln!("未知参数：{other}");
                 eprintln!(
-                    "用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish] [--tier read-only|workspace|full]"
+                    "用法：wte-evolve-cli --brief \"进化目标\" [--steps N] [--auto-finish] [--tier read-only|workspace|full] | --preflight"
                 );
                 std::process::exit(2);
             }
         }
+    }
+
+    // 环境自检：只想确认「这台机器现在能不能进化」时用，不 clone、不调模型。
+    if preflight {
+        let pf = web_to_exe_lib::evolve_preflight();
+        match serde_json::to_string_pretty(&pf) {
+            Ok(s) => println!("{s}"),
+            Err(e) => eprintln!("[evolve-cli] 预检序列化失败：{e}"),
+        }
+        std::process::exit(if pf.can_auto_run { 0 } else { 1 });
     }
 
     let brief = match brief {

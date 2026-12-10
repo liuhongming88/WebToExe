@@ -1091,6 +1091,32 @@ export interface EvolveAutoReport {
   state: string;
 }
 
+/** 自进化预检（evolve_preflight）：点「自动进化」前先问清环境是否就绪 */
+export interface EvolvePreflight {
+  sourceRoot: string | null;
+  gitOk: boolean;
+  cargoOk: boolean;
+  nodeOk: boolean;
+  sessionState: string | null;
+  sessionBrief: string | null;
+  canAutoRun: boolean;
+  blockers: string[];
+}
+
+/** 自动回路最近一次收尾报告（evolve_last_auto，落 evolve/last_auto.json） */
+export interface EvolveLastAuto {
+  sessionId: string;
+  brief: string;
+  ok: boolean;
+  steps: number;
+  edits: number;
+  summary: string;
+  lastError: string | null;
+  patchZip: string | null;
+  state: string;
+  finishedAt: number;
+}
+
 /** 模块二 · Rust 补丁失败明细 */
 export interface RustPatchFailure {
   index: number;

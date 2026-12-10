@@ -123,9 +123,10 @@ pub(crate) fn note_state(stage: String) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 读当前会话（无会话返回 None，不报错）。
+/// 读当前会话（无会话返回 None，不报错）。读之前先做一次幽灵会话自愈。
 #[tauri::command]
 pub fn evolve_status() -> Option<EvolveSession> {
+    let _ = heal_stale_session();
     if let Ok(g) = SESSION.lock() {
         if let Some(s) = g.as_ref() {
             return Some(s.clone());
@@ -134,9 +135,204 @@ pub fn evolve_status() -> Option<EvolveSession> {
     load_session()
 }
 
+/// 影子沙箱是否还在（会话目录 + repo 目录都存在才算）。
+fn sandbox_alive(s: &EvolveSession) -> bool {
+    PathBuf::from(&s.session_dir).is_dir() && PathBuf::from(&s.repo_dir).is_dir()
+}
+
+/// 判断会话是否「幽灵」（活跃态但影子沙箱已丢失）。纯判定、不碰盘，便于单测。
+///
+/// - 终态（applied/rejected/failed 等）不用管；
+/// - `awaiting_approval` / `applying` 必须保留：补丁已落在 `evolve/` 下，应用不依赖沙箱；
+/// - 其余活跃态（cloning/mutating/compiling/testing/packaging）沙箱不在即作废。
+fn stale_session_reason(s: &EvolveSession) -> Option<&'static str> {
+    let active = matches!(
+        s.state.as_str(),
+        "cloning" | "mutating" | "compiling" | "testing" | "packaging"
+    );
+    if !active {
+        return None;
+    }
+    if sandbox_alive(s) {
+        return None;
+    }
+    Some("影子沙箱已丢失（可能被磁盘清理或上次异常退出），本轮会话已自动作废，可重新开启进化")
+}
+
+/// 自愈「幽灵会话」：上次进程异常退出 / 用户手工清理磁盘后，session.json 仍停在
+/// cloning/mutating/compiling/testing/packaging，但影子沙箱已不存在。
+/// 不修的话自动回路会一直报「影子沙箱不存在」，且这个非终态会话会挡住新一轮进化。
+/// 只把状态标 failed 并写清原因，**绝不删除任何目录**（磁盘清理留给用户）。
+pub fn heal_stale_session() -> Option<EvolveSession> {
+    let mut s = load_session()?;
+    let reason = stale_session_reason(&s)?;
+    s.state = "failed".into();
+    s.error = Some(reason.into());
+    s.updated_at = now_secs();
+    let _ = save_session(&s);
+    if let Ok(mut g) = SESSION.lock() {
+        *g = Some(s.clone());
+    }
+    Some(s)
+}
+
+/// 自动回路最近一次收尾报告落盘（启动自检据此判断「上次是否失败、要不要续跑」）。
+fn last_auto_path() -> PathBuf {
+    state_dir().join("last_auto.json")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LastAutoReport {
+    pub session_id: String,
+    pub brief: String,
+    pub ok: bool,
+    pub steps: u32,
+    pub edits: u32,
+    pub summary: String,
+    pub last_error: Option<String>,
+    pub patch_zip: Option<String>,
+    pub state: String,
+    pub finished_at: u64,
+}
+
+/// 记录自动回路收尾报告（GUI / CLI 共用；文件缺失或损坏时前端按 null 处理）。
+pub fn record_last_auto(rep: &agent::AutoReport) {
+    let mut out = LastAutoReport {
+        session_id: rep.session_id.clone(),
+        brief: String::new(),
+        ok: rep.ok,
+        steps: rep.steps,
+        edits: rep.edits,
+        summary: rep.summary.clone(),
+        last_error: rep.last_error.clone(),
+        patch_zip: rep.patch_zip.clone(),
+        state: rep.state.clone(),
+        finished_at: now_secs(),
+    };
+    if let Ok(s) = current_session() {
+        out.brief = s.brief;
+    }
+    if let Ok(body) = serde_json::to_string_pretty(&out) {
+        let _ = std::fs::create_dir_all(state_dir());
+        let _ = std::fs::write(last_auto_path(), body);
+    }
+}
+
+/// 读最近一次自动回路收尾报告（无记录返回 None，不报错）。
+#[tauri::command]
+pub fn evolve_last_auto() -> Option<LastAutoReport> {
+    let raw = std::fs::read_to_string(last_auto_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 自进化预检：一次问清「现在能不能开始进化」，避免用户点了自动进化才看到失败。
+/// 只读探测，不 clone、不改盘。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvolvePreflight {
+    /// 活仓库根（None = 未绑定源码 / 无源码可上溯）
+    pub source_root: Option<String>,
+    pub git_ok: bool,
+    pub cargo_ok: bool,
+    pub node_ok: bool,
+    /// 自愈后的当前会话状态（None = 无会话）
+    pub session_state: Option<String>,
+    pub session_brief: Option<String>,
+    /// 是否可在沙箱里继续/开启一轮自动进化
+    pub can_auto_run: bool,
+    /// 人类可读的阻塞项（空数组 = 就绪）
+    pub blockers: Vec<String>,
+}
+
+/// 跑一个 `--version` 探测（Windows 下 CREATE_NO_WINDOW，避免黑框闪一下）。
+fn probe_bin(cmd: &str) -> bool {
+    let mut c = std::process::Command::new(cmd);
+    c.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// 沙箱编译用的 cargo 探测：cargo 不在 PATH 时看 ~/.cargo/bin/cargo.exe 等常见安装位。
+fn probe_cargo() -> bool {
+    if probe_bin("cargo") {
+        return true;
+    }
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        cands.push(PathBuf::from(&home).join(".cargo/bin/cargo.exe"));
+    }
+    if let Ok(home) = std::env::var("CARGO_HOME") {
+        cands.push(PathBuf::from(home).join("bin/cargo.exe"));
+    }
+    cands.into_iter().any(|p| p.is_file())
+}
+
+#[tauri::command]
+pub fn evolve_preflight() -> EvolvePreflight {
+    let _ = heal_stale_session();
+    let source = sandbox::live_repo_root();
+    let git_ok = {
+        let mut c = std::process::Command::new(sandbox::git_bin());
+        c.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c.output().map(|o| o.status.success()).unwrap_or(false)
+    };
+    let cargo_ok = probe_cargo();
+    let node_ok = probe_bin("node");
+
+    let mut blockers: Vec<String> = Vec::new();
+    if source.is_none() {
+        blockers.push(
+            "未找到平台源码仓库：请到 设置页 → 开发者自举模式 绑定源码目录（通常指向 .../app）".into(),
+        );
+    }
+    if !git_ok {
+        blockers.push("未找到 git（影子沙箱需要 git clone 活仓库）".into());
+    }
+    if !cargo_ok {
+        blockers.push("未找到 cargo（沙箱编译门禁需要 Rust 工具链）".into());
+    }
+    if !node_ok {
+        blockers.push("未找到 node（出包阶段需要前端构建）".into());
+    }
+
+    let session = crate::evolve::current_session().ok();
+    if let Some(s) = &session {
+        if matches!(s.state.as_str(), "awaiting_approval" | "applying") {
+            blockers.push(format!(
+                "上一轮补丁待人类授权或正在应用（{}），请先处理",
+                s.state
+            ));
+        }
+        // 沙箱丢失的幽灵会话已在 heal 里作废；这里只剩真正活跃的会话可续跑。
+    }
+
+    EvolvePreflight {
+        source_root: source.map(|p| p.to_string_lossy().to_string()),
+        git_ok,
+        cargo_ok,
+        node_ok,
+        session_state: session.as_ref().map(|s| s.state.clone()),
+        session_brief: session.as_ref().map(|s| s.brief.clone()),
+        can_auto_run: blockers.is_empty(),
+        blockers,
+    }
+}
+
 /// 开启一次自进化：`git clone` 活仓库到影子沙箱，进入 `mutating` 状态。
 #[tauri::command]
 pub fn evolve_start(brief: String) -> Result<EvolveSession, AppError> {
+    // 沙箱已丢失的幽灵会话先作废，否则新会话会被 EVOLVE_BUSY 挡住。
+    let _ = heal_stale_session();
     {
         let g = SESSION
             .lock()
@@ -256,4 +452,56 @@ pub fn evolve_read_file(paths: Vec<String>) -> Result<Vec<crate::bootstrap::Sour
         out.push(crate::bootstrap::SourceFile { path: rel, content });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_session(state: &str, alive: bool, tag: &str) -> EvolveSession {
+        let base = std::env::temp_dir().join(format!(
+            "wte-evolve-heal-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        if alive {
+            std::fs::create_dir_all(base.join("repo")).unwrap();
+        }
+        EvolveSession {
+            id: format!("session-test-{tag}"),
+            state: state.into(),
+            brief: "测试".into(),
+            session_dir: base.to_string_lossy().to_string(),
+            repo_dir: base.join("repo").to_string_lossy().to_string(),
+            target_dir: base.join("target").to_string_lossy().to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stale_active_session_without_sandbox_is_healed() {
+        for state in ["cloning", "mutating", "compiling", "testing", "packaging"] {
+            let s = mk_session(state, false, state);
+            assert!(
+                stale_session_reason(&s).is_some(),
+                "{state} 且沙箱丢失应判为幽灵会话"
+            );
+        }
+    }
+
+    #[test]
+    fn active_session_with_sandbox_is_kept() {
+        let s = mk_session("testing", true, "alive");
+        assert!(stale_session_reason(&s).is_none(), "沙箱还在，不能作废");
+        let _ = std::fs::remove_dir_all(&s.session_dir);
+    }
+
+    #[test]
+    fn awaiting_approval_survives_missing_sandbox() {
+        // 补丁已出，应用不依赖沙箱：绝不能把待授权会话自愈掉，否则用户错过审批入口。
+        let s = mk_session("awaiting_approval", false, "approval");
+        assert!(stale_session_reason(&s).is_none());
+        let s2 = mk_session("applied", false, "applied");
+        assert!(stale_session_reason(&s2).is_none());
+    }
 }

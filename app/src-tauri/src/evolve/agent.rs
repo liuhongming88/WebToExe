@@ -95,7 +95,16 @@ pub async fn evolve_auto_run(
     max_steps: Option<u32>,
     auto_finish: Option<bool>,
 ) -> Result<AutoReport, AppError> {
-    run_core(Some(&app), brief, max_steps, auto_finish, crate::evolve::sandbox::SandboxTier::Workspace).await
+    let rep = run_core(
+        Some(&app),
+        brief,
+        max_steps,
+        auto_finish,
+        crate::evolve::sandbox::SandboxTier::Workspace,
+    )
+    .await?;
+    crate::evolve::record_last_auto(&rep);
+    Ok(rep)
 }
 
 /// CLI/headless 入口：无 AppHandle 跑一轮自动进化（不 emit UI 日志，auto_finish 走无流测试）。
@@ -107,7 +116,9 @@ pub async fn cli_run(
     auto_finish: Option<bool>,
     tier: crate::evolve::sandbox::SandboxTier,
 ) -> Result<AutoReport, AppError> {
-    run_core(None, brief, max_steps, auto_finish, tier).await
+    let rep = run_core(None, brief, max_steps, auto_finish, tier).await?;
+    crate::evolve::record_last_auto(&rep);
+    Ok(rep)
 }
 
 /// 公共核心：`Some(app)` = GUI（emit + test + 出包）；`None` = CLI/测试（nosstream test）。
@@ -192,6 +203,8 @@ async fn run_core(
 
 /// 选会话：终态则按 brief 新开；活跃态直接续跑；待授权/正在应用则拒绝（先处理上一轮）。
 async fn ensure_session(brief: Option<String>) -> Result<crate::evolve::EvolveSession, AppError> {
+    // 先自愈幽灵会话（沙箱被删/上次异常退出），否则会一直拿旧会话报「沙箱不存在」。
+    let _ = crate::evolve::heal_stale_session();
     if let Ok(s) = crate::evolve::current_session() {
         match s.state.as_str() {
             "awaiting_approval" | "applying" => {
@@ -301,14 +314,7 @@ pub async fn run_auto_loop(
             ),
         );
 
-        let reply = match crate::brain::chat(
-            &cfg,
-            &system,
-            &prompt,
-            crate::brain::MAX_TOKENS_GENERATION,
-        )
-        .await
-        {
+        let reply = match chat_with_retry(app, &cfg, &system, &prompt).await {
             Ok(t) => t,
             Err(e) => {
                 return mk_report(
@@ -529,6 +535,36 @@ pub async fn run_auto_loop(
             Some(format!("达到步数上限（{max_steps}）仍未编译通过"))
         },
     )
+}
+
+/// 模型调用带重试：本地免费网关偶发 502/超时（文档已知限制），单次失败就中止会让整轮
+/// 自动进化白跑。最多试 3 次，间隔 3s，全部失败才把最后错误抛回。
+async fn chat_with_retry(
+    app: Option<&tauri::AppHandle>,
+    cfg: &crate::brain::BrainConfig,
+    system: &str,
+    prompt: &str,
+) -> Result<String, AppError> {
+    let mut last: Option<AppError> = None;
+    for attempt in 1..=3u32 {
+        match crate::brain::chat(cfg, system, prompt, crate::brain::MAX_TOKENS_GENERATION).await {
+            Ok(t) => return Ok(t),
+            Err(e) => {
+                emit_agent_log(
+                    app,
+                    format!(
+                        "⚠️ 第 {attempt}/3 次模型调用失败（{} {}），3s 后重试…",
+                        e.code, e.message
+                    ),
+                );
+                last = Some(e);
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| AppError::internal().with_detail("模型调用全部失败")))
 }
 
 fn system_with_budget(max_steps: u32, step: u32, remaining_budget: u32) -> String {

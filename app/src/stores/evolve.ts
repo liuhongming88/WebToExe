@@ -6,7 +6,9 @@ import { api, errMsg } from "../api/invoke";
 import { onEvolveApproval, onEvolveLog } from "../api/events";
 import type {
   EvolveApprovalPayload,
+  EvolveLastAuto,
   EvolveLogLine,
+  EvolvePreflight,
   EvolveResult,
   EvolveSession,
 } from "../api/types";
@@ -19,6 +21,10 @@ export const useEvolveStore = defineStore("evolve", {
     /** 待人类裁决的审批载荷（最高级别通知） */
     approval: null as EvolveApprovalPayload | null,
     result: null as EvolveResult | null,
+    /** 启动/点击前的环境预检（源码根 / git / cargo / node / 待处理会话） */
+    ready: null as EvolvePreflight | null,
+    /** 自动回路最近一次收尾报告（启动自检据此决定续跑/重试） */
+    lastAuto: null as EvolveLastAuto | null,
     busy: false,
     /** 当前正在跑的阶段文案（check/test/build…） */
     runningStage: "",
@@ -80,6 +86,34 @@ export const useEvolveStore = defineStore("evolve", {
       }
     },
 
+    /** 环境预检：能不能跑进化（源码根 / git / cargo / node / 待处理会话） */
+    async refreshPreflight(): Promise<EvolvePreflight | null> {
+      try {
+        // 老后端/测试桩可能返回 undefined：统一收敛成 null，避免模板读 undefined.canAutoRun
+        this.ready = (await api.evolvePreflight()) ?? null;
+      } catch {
+        this.ready = null;
+      }
+      return this.ready;
+    },
+
+    async loadLastAuto() {
+      try {
+        this.lastAuto = (await api.evolveLastAuto()) ?? null;
+      } catch {
+        this.lastAuto = null;
+      }
+    },
+
+    /** 启动/打开面板时一次性把状态捞齐（含幽灵会话自愈与预检） */
+    async prepare() {
+      await this.bind();
+      await this.refreshStatus();
+      await this.loadResult();
+      await this.loadLastAuto();
+      await this.refreshPreflight();
+    },
+
     /** 开启一次进化（git clone 活仓库到影子沙箱） */
     async start(brief: string) {
       const toast = useToastStore();
@@ -108,6 +142,13 @@ export const useEvolveStore = defineStore("evolve", {
     async autoRun(brief: string, autoFinish = true) {
       const toast = useToastStore();
       if (this.busy) return;
+      // 点击即预检：未绑定源码 / 缺 git/cargo/node / 上一轮待授权 → 直接给出可执行指引，
+      // 不再让用户等 clone 失败后只看一条红字。
+      const ready = await this.refreshPreflight();
+      if (ready && !ready.canAutoRun) {
+        toast.push(`还不能自动进化：${ready.blockers.join("；")}`, 9000);
+        return;
+      }
       this.busy = true;
       this.runningStage = "auto";
       this.log = [];
@@ -116,6 +157,8 @@ export const useEvolveStore = defineStore("evolve", {
         const r = await api.evolveAutoRun(brief.trim() || null, 16, autoFinish);
         await this.refreshStatus();
         await this.loadResult();
+        await this.loadLastAuto();
+        await this.refreshPreflight();
         if (r.ok && r.patchZip) {
           toast.push(`🤖 自动进化完成：改 ${r.edits} 处，补丁包已生成，等待授权应用`, 9000);
         } else if (r.ok) {

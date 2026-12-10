@@ -4,14 +4,20 @@ import type {
   BootstrapSourceFile,
   EvolveAutoReport,
   EvolveCompileOutcome,
+  EvolveLastAuto,
+  EvolvePreflight,
   EvolveResult,
   EvolveSession,
   RustApplyPatchResult,
 } from "../types";
 
 export const evolveApi = {
-  /** 读当前进化会话（无会话返回 null，不报错） */
+  /** 读当前进化会话（无会话返回 null，不报错；读前后端会自愈幽灵会话） */
   evolveStatus: () => invoke<EvolveSession | null>("evolve_status"),
+  /** 自进化预检：源码根 / git / cargo / node / 待处理会话，一次问清能不能跑 */
+  evolvePreflight: () => invoke<EvolvePreflight>("evolve_preflight"),
+  /** 读自动回路最近一次收尾报告（无记录返回 null） */
+  evolveLastAuto: () => invoke<EvolveLastAuto | null>("evolve_last_auto"),
   /** 开启一次自进化：git clone 活仓库到影子沙箱，进入 mutating 状态 */
   evolveStart: (brief: string) => invoke<EvolveSession>("evolve_start", { brief }),
   /**
