@@ -112,3 +112,20 @@ Good interfaces make testing natural:
 
 - **Deepening a cluster given its dependencies**, see [DEEPENING.md](DEEPENING.md): dependency categories, seam discipline, and replace-don't-layer testing.
 - **Exploring alternative interfaces**, see [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md): spin up parallel sub-agents to design the interface several radically different ways, then compare on depth, locality, and seam placement.
+
+## Deliverable visualization & worth judgment
+
+When the deliverable is to **explain, plan, or share** an idea, architecture, or codebase — not to change it — prefer an interactive visual over prose:
+
+- **Interactive HTML diagram** (flow / architecture / dependency / sequence / tree / mind-map / timeline / matrix / story): a picture a reader can explore, collapse, and re-arrange, not a wall of text.
+- **Architecture Diagnosis**: turn a codebase into an annotated architecture view highlighting the key modules, seams, and risks.
+- **One-page answer**: the whole explanation on one screen, not a scrolling essay.
+- **PR / MR walkthrough**: a step-by-step visual tour of what a change does and why.
+
+Judge any proposed change (or its review) on **value / cost / impact**, not just feasibility:
+
+- **Value** — who benefits, how often, what consequences, is it worth doing now?
+- **Cost** — implementation + verification effort, plus the future cost of understanding, changing, and maintaining.
+- **Impact** — affected behavior and modules, consequences for users and future work, coupling added.
+
+Ground the judgment in evidence, prefer existing capabilities, and keep the solution proportional to the problem.

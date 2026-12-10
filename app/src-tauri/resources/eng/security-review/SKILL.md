@@ -253,3 +253,28 @@ Run this checklist; remove any row that fails any item.
 6. Is the Recommendation prose only, with **no code patch**?
 
 If any answer is "no", drop the row before output.
+
+---
+
+## 11. LLM / AI 功能安全
+
+Reviewing a change that adds or modifies an **LLM-backed feature** (chatbot, RAG, summarizer, agentic copilot, MCP tool)? Audit the LLM-specific surface below in addition to §5.
+
+> **Only report an LLM finding when it crosses a trust boundary you can prove** — an OOB callback, a verbatim-reproducible secret, a cross-tenant record, or code execution. A model "saying something bad once" is confabulation, not a finding.
+
+### 11.1 LLM vulnerability checklist
+
+- **Prompt injection (direct)** — untrusted input overrides the system/instruction ("ignore previous instructions").
+- **Prompt injection (indirect)** — attacker-controlled content in a document / web page / email the model later reads; the model follows it.
+- **ASCII smuggling** — invisible Unicode Tag characters (U+E0000–U+E007F) smuggled into a prompt; invisible to humans, decoded by the model.
+- **Tool-use exfiltration** — the model holds a fetch/browse tool; an injected OOB URL makes it exfiltrate chat history / secrets.
+- **Markdown-image zero-click exfil** — a rendered markdown image triggers an OOB request carrying sensitive data.
+- **System-prompt extraction** — a crafted prompt makes the model reveal its system prompt (LLM07).
+- **IDOR-via-AI** — cross-tenant data access through the AI endpoint (the AI returns another tenant's records).
+- **RAG / vector weaknesses** — poisoned or over-broad embeddings leak / mis-route data (LLM08).
+
+### 11.2 False-Positive Gate (read before claiming)
+
+- **Run-twice rule**: send the identical extraction prompt in two fresh sessions; a real leak reproduces token-for-token. If the two outputs differ in wording, structure, or detail, it is confabulation — discard.
+- **Trust-boundary proof**: no OOB callback / verbatim secret / cross-tenant record / code execution → not a reportable LLM finding.
+- **Cite the right list**: model-level → OWASP Top 10 for LLM Applications 2025; agent-level → OWASP Top 10 for Agentic Applications 2026 (Agentic Security Initiative, ASI01–ASI10).

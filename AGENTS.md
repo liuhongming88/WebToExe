@@ -39,3 +39,14 @@
 - 工具注册表 `app/src/stores/toolRegistry.ts`（一个 `register()` 一个工具，风险分级 LOW/HIGH 决定是否弹黄卡）。
 - 技能路由 `app/src/data/skillRoute.json`；意图判定 `stores/requirement.ts`；确定性交付锁 `stores/agent.ts`（`docDeliveryLocked`）。
 - 内置技能清单在 `src-tauri/src/skills.rs`（`BUILTIN_SKILLS` 数组 + 逻辑），正文常量已拆到 `src-tauri/src/skills/builtin_docs.rs`（纯数据）；改正文注意数组长度与 `BUILTIN_SKILL_VERSION` 同步。
+
+## 7. 外部技能「只取功能、不接入技能」的落地（2026-12-10）
+对 5 个社区技能仓库（mattpocock/skills、obra/superpowers、ponytail、archify、Claude-BugHunter）只吸收**功能**，**不接入**任何技能仓库（不注册 repo3 市场候选、不 vendoring 进 repo2、不自动安装、无版本同步）：
+
+- **mattpocock/skills**：平台 `eng` 子技能 `tdd/grilling/codebase-design/domain-modeling` 就是其**原文**（上游正统版），已同源吸收，无需重复。
+- **obra/superpowers**：已被平台更严的 ECC 技能超越——`debugger`（科学方法/证据闭环/最小修复）、`verification-loop`（六相验证 + 目标验收），无需重复。
+- **ponytail**（最小改动/YAGNI）：已作为 **agent-creed 第四条硬约束「最小改动」+ 反冗余门禁**（`anti-redundancy.spec.ts`）吸收，无需重复。
+- **Claude-BugHunter**（LLM/AI 安全）：精华并入 `security-review` 技能（新增 §11 LLM/AI 功能安全：prompt injection 直接/间接、ASCII smuggling、tool-use 外传、system-prompt 泄露、OWASP LLM 2025 + Agentic ASI01–10、伪阳门「confabulation≠finding + run-twice」）。
+- **archify**（图解交付 + 价值判定）：精华并入 `codebase-design` 技能（新增「Deliverable visualization & worth judgment」：交互 HTML 图解 / 架构诊断 / 一页式答案 / PR 走查 + value-cost-impact 判定）。
+
+> 判定原则：重叠同源的**不重复**；平台已超越的**不降级**；真正缺口的**并入现有技能**（不新增技能条目、不碰 repo2/repo3 管道）。
