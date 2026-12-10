@@ -11,8 +11,11 @@
 // 这条链任何一环断了都会「看着装了但智能体永远不调用」，因此逐环锁死。
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { matchSkillRoute } from "../src/utils/skillRoute";
+
+// I/O 重：遍历读 80 个 SKILL.md，277 文件并行下会超默认 5s（2026-12-10）——仅本文件放宽
+vi.setConfig({ testTimeout: 60_000 });
 
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
 const RES = "src-tauri/resources/gamedev";

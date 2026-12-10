@@ -2,6 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 
+// import 多个 store 较慢，277 文件并行下可能超默认 5s（2026-12-10）——仅本文件放宽
+vi.setConfig({ testTimeout: 60_000 });
+
 beforeEach(() => {
   setActivePinia(createPinia());
 });

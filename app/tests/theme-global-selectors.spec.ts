@@ -1,7 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { compileStyle, parse } from "@vue/compiler-sfc";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// I/O 重：遍历编译 src 下全部 .vue，277 文件并行下会超默认 5s（2026-12-10）——仅本文件放宽
+vi.setConfig({ testTimeout: 60_000 });
 
 const SRC = resolve(__dirname, "../src");
 
