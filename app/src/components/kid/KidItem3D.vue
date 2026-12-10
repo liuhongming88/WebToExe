@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 🧩 儿童物品 3D 构建图：内置常见物品的 Three.js 几何拼装 + 爆炸展开动画。
-// 只依赖 three，无 Vue/Tauri 副作用；未匹配的物品不渲染（父组件回退 SVG 图解）。
+// 只依赖 three，无 Vue/Tauri 副作用；未命中专属模型的物品走通用兜底（核心+外壳+零件），
+// 保证「拆解」始终拆成 3D 组件，不会只剩 2D 图解或纯文字。
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -82,13 +83,70 @@ function buildRobot(): THREE.Group {
   return g;
 }
 
-/** 物品名 → 拼装函数（只收录高频儿童物品；未命中返回 null，父组件回退 SVG） */
-function buildGroup(name: string): THREE.Group | null {
+/** 通用兜底：任意物品都拆成「核心 + 外壳 + 若干零件」的 3D 爆炸组件。
+ *  按名称哈希做确定性微变化（零件数/朝向/配色），同一物品每次一致，不同物品有区分。 */
+function buildGeneric(name: string): THREE.Group {
+  const g = new THREE.Group();
+  let seed = 0;
+  for (let i = 0; i < name.length; i++) seed = (seed * 31 + name.charCodeAt(i)) >>> 0;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // ① 核心主体（不爆炸，留在中心）
+  const core = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.9, 1),
+    new THREE.MeshStandardMaterial({ color: 0xff8c42, roughness: 0.45, metalness: 0.15 }),
+  );
+  core.castShadow = true;
+  g.add(core);
+  parts.push({ mesh: core, base: new THREE.Vector3(0, 0, 0), dir: new THREE.Vector3(0, 0, 0) });
+
+  // ② 半透明外壳（模拟「外壳半透明，能看见里面零件」）
+  const shell = new THREE.Mesh(
+    new THREE.SphereGeometry(1.5, 24, 24),
+    new THREE.MeshStandardMaterial({
+      color: 0xfff0f3,
+      transparent: true,
+      opacity: 0.22,
+      roughness: 0.1,
+      metalness: 0.05,
+    }),
+  );
+  g.add(shell);
+
+  // ③ 若干零件从核心向外散开（可爆炸）
+  const palette = [0xe53935, 0x1e88e5, 0x43a047, 0xfdd835, 0x8e24aa, 0xfb8c00];
+  const count = 4 + Math.floor(rnd() * 4); // 4..7
+  for (let i = 0; i < count; i++) {
+    const theta = rnd() * Math.PI * 2;
+    const phi = Math.acos(2 * rnd() - 1);
+    const pos: [number, number, number] = [
+      1.2 * Math.sin(phi) * Math.cos(theta),
+      1.2 * Math.sin(phi) * Math.sin(theta),
+      1.2 * Math.cos(phi),
+    ];
+    const dir: [number, number, number] = [pos[0], pos[1], pos[2]];
+    const size = 0.16 + rnd() * 0.22;
+    const geo =
+      i % 3 === 0
+        ? new THREE.BoxGeometry(size, size * 1.4, size * 0.8)
+        : i % 3 === 1
+          ? new THREE.SphereGeometry(size * 0.7, 12, 12)
+          : new THREE.CylinderGeometry(size * 0.5, size * 0.5, size * 1.3, 12);
+    addPart(g, geo, palette[i % palette.length], pos, dir);
+  }
+  return g;
+}
+
+/** 物品名 → 拼装函数：先查高频儿童物品的专属拼装，未命中用通用兜底（不再返回 null）。 */
+function buildGroup(name: string): THREE.Group {
   const n = name.replace(/\s/g, "");
   if (/闹钟|钟|表/.test(n)) return buildClock();
   if (/车|汽车|小车|玩具车|卡车/.test(n)) return buildCar();
   if (/机器人|机人|机甲|机器/.test(n)) return buildRobot();
-  return null;
+  return buildGeneric(n || "物品");
 }
 
 onMounted(() => {

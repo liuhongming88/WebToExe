@@ -264,12 +264,6 @@ function pickItemName(text: string): string {
   return m ? m[1].trim() : "";
 }
 
-/** 物品是否命中内置 3D 模型库（闹钟 / 车 / 机器人），命中才渲染 3D 构建图 */
-function matchItem3D(item: string): boolean {
-  const n = item.replace(/\s/g, "");
-  return /闹钟|钟|表/.test(n) || /车|汽车|小车|玩具车|卡车/.test(n) || /机器人|机人|机甲|机器/.test(n);
-}
-
 /** 清掉脚本/外链/事件属性，防注入 */
 function sanitizeSvg(svg: string): string {
   return svg
@@ -963,12 +957,10 @@ const kidBotFace = computed(() => {
           </div>
           <div class="disasm-info">
             <div v-if="disasmBusy" class="disasm-loading">马上开始拆解，请稍后…</div>
-            <KidItem3D
-              v-else-if="disasmResult.item && matchItem3D(disasmResult.item)"
-              :item-name="disasmResult.item"
-              class="disasm-3d"
-            />
-            <div v-else-if="disasmResult.svg" class="disasm-svg" v-html="disasmResult.svg"></div>
+            <!-- 🧩 3D 组件：任意物品都会拆成 3D 爆炸图（专属模型命中用专属，否则通用兜底） -->
+            <KidItem3D v-else :item-name="disasmResult.item || '物品'" class="disasm-3d" />
+            <!-- 模型给的 2D 解剖 SVG：作为细节补充放在 3D 下面（有才显示） -->
+            <div v-if="!disasmBusy && disasmResult.svg" class="disasm-svg" v-html="disasmResult.svg"></div>
             <p v-if="disasmResult.text" class="disasm-text">{{ disasmResult.text }}</p>
           </div>
         </div>
