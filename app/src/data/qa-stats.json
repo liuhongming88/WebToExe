@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-10 14:09",
+  "generatedAt": "2026-12-10 17:28",
   "rustTests": 1369,
   "rustIgnored": 41,
-  "frontendTests": 3011,
+  "frontendTests": 3012,
   "specFiles": 277,
   "ipcCommands": 429,
   "toolCount": 58,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 241875,
-  "frontendLines": 118475,
+  "codeLines": 241894,
+  "frontendLines": 118494,
   "rustLines": 123400,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
@@ -18,10 +18,30 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1110,
-  "commitsLast7d": 115,
-  "commitsToday": 0,
+  "gitCommits": 1114,
+  "commitsLast7d": 119,
+  "commitsToday": 4,
   "recentCommits": [
+    {
+      "hash": "82b8529",
+      "date": "2026-12-10",
+      "subject": "feat(ui): 主界面工具栏精简——新手引导上移标题栏、删聊天切换与坞内引导按钮"
+    },
+    {
+      "hash": "4182a51",
+      "date": "2026-12-10",
+      "subject": "fix(kid): 物品拆解任意物品都拆成 3D 组件（不再只对闹钟/车/机器人出 3D）"
+    },
+    {
+      "hash": "150e3fa",
+      "date": "2026-12-10",
+      "subject": "feat(evolve): 平台启动后自动进化全链路——预检/自愈/last_auto/启动触发 + 沙箱产物修复"
+    },
+    {
+      "hash": "a70bc48",
+      "date": "2026-12-10",
+      "subject": "fix(tests): 3 个 IO 重测试文件改为文件级 60s 超时"
+    },
     {
       "hash": "14a49b5",
       "date": "2026-12-09",
@@ -51,32 +71,12 @@
       "hash": "2441ac8",
       "date": "2026-12-09",
       "subject": "docs(qa): 刷新质量底账（V9.6 海报出稿：Rust 1361 / 前端 2971 / IPC 426 / 技能 40 内置）"
-    },
-    {
-      "hash": "9b9fb3e",
-      "date": "2026-12-09",
-      "subject": "test(builder/python): 无 Python 解释器时跳过离线 bundle 导入验证（环境依赖型）"
-    },
-    {
-      "hash": "5f8fb0b",
-      "date": "2026-12-09",
-      "subject": "feat(devmode): 平面视觉出稿（海报）不再当聊天——意图修正 + poster_design 技能 + A4 单文件排版 + PDF 导出"
-    },
-    {
-      "hash": "43a6ace",
-      "date": "2026-12-09",
-      "subject": "docs(pdf): 留档纯 Rust PDF 抽取落地 + 重生成底账"
-    },
-    {
-      "hash": "81f8dee",
-      "date": "2026-12-09",
-      "subject": "feat(pdf): 纯 Rust PDF 文本抽取（pdf_kit/lopdf）——摆脱 poppler pdftotext"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-27",
-      "n": 14
+      "n": 6
     },
     {
       "date": "11-28",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-10",
-      "n": 0
+      "n": 4
     }
   ],
   "tags": [
@@ -175,7 +175,7 @@
   ],
   "rustFiles": 174,
   "stores": 108,
-  "components": 98,
+  "components": 97,
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
