@@ -9,7 +9,6 @@ import { useRouter } from "vue-router";
 import MarkdownIt from "markdown-it";
 import { api, errMsg, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
-import ModeBubble from "./ModeBubble.vue";
 import LineIcon from "../common/LineIcon.vue";
 import { useSessionModeStore } from "../../stores/sessionMode";
 import CraftPixelPanel from "./CraftPixelPanel.vue";
@@ -28,7 +27,6 @@ import { voice } from "../../utils/voiceKernel";
 import { routeVoiceCommand } from "../../utils/voiceRouter";
 import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
-import FeatureGuide from "../common/FeatureGuide.vue";
 import UsagePanel from "../common/UsagePanel.vue";
 import SiteManager from "../webchat/SiteManager.vue";
 import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPicker";
@@ -179,13 +177,6 @@ async function injectPlugin(p: { id: string; name: string; version: string; type
   } catch (e) {
     log.push("SYS", `接口注入失败：${errMsg(e)}`, "err");
   }
-}
-
-// —— 软件功能引导（从「更多」菜单打开） ——
-const guideOpen = ref(false);
-function openGuide() {
-  moreOpen.value = false;
-  guideOpen.value = true;
 }
 
 // —— 今日免费额度看板（从「更多」菜单打开）：让用户对免费池消耗有感知 ——
@@ -466,7 +457,6 @@ const menuOpen = computed(
     listening.value ||
     macroOpen.value ||
     infoOpen.value ||
-    guideOpen.value ||
     discover.open,
 );
 
@@ -650,7 +640,9 @@ onUnmounted(() => {
     </button>
     </template>
     <!-- 公共决策项：聊天/编程两种模式都显示——💡 提示词 / ⚔️ 圆桌 / 🐑 薅羊毛 从开发者终端 ⋯ 菜单上移到这里常驻，
-         🌐 站点 / 💬 模式 / 🎓 引导 / ⋯ 更多 同样两种模式可见（之前只挂在编程模式，聊天态下找不着）。 -->
+         🌐 站点 / ⋯ 更多 同样两种模式可见（之前只挂在编程模式，聊天态下找不着）。
+         注：💬 聊天切换与 🎓 新手引导已从坞里移除——聊天入口由专业/聊天双模式共用同一工作台（专业模式本身就是网页），
+             新手引导按钮上移到窗口标题栏（TitleBar 📱 左边）。 -->
     <span class="dk-sep"></span>
     <button
       class="dk-btn prompt"
@@ -693,13 +685,6 @@ onUnmounted(() => {
       </button>
       <SiteManager v-if="siteOpen" @close="siteOpen = false" />
     </div>
-    <!-- 会话用途（💻=去编程 / 💬=回聊天）：挪到「⋯更多」左边，与其它工具同一簇；
-         聊天模式下坞里只剩它一颗，所以放在 isBuild 块之外，两种模式都可见。 -->
-    <ModeBubble class="dock-mode" />
-    <!-- 🎓 新手引导：常驻气泡，点一下直接弹出引导弹窗（不再埋进「更多」里多点一次） -->
-    <button class="dk-btn guide" title="新手引导：5 分钟上手全流程" aria-label="新手引导" @click.stop="openGuide">
-      <LineIcon name="graduation" />
-    </button>
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
@@ -769,8 +754,6 @@ onUnmounted(() => {
   <!-- 添加快捷指令弹窗（Teleport 到 body，自带隐藏原生网页逻辑） -->
   <MacroDialog :open="macroOpen" @close="macroOpen = false" />
   <CraftPixelPanel v-if="craftOpen" @close="craftOpen = false" />
-  <!-- 软件功能引导：从气泡 🎓 直接打开 -->
-  <FeatureGuide v-model:open="guideOpen" />
   <!-- 今日免费额度看板：进度条 + 剩余 token + 绑定自己的 Key 入口 -->
   <UsagePanel v-model:open="usageOpen" />
 

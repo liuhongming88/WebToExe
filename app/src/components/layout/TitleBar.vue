@@ -31,7 +31,7 @@ import proLogo from "../../assets/brand/professional.png";
 import devLogo from "../../assets/brand/developer.png";
 import kidLogo from "../../assets/brand/children.png";
 
-const emit = defineEmits<{ "open-mobile": [] }>();
+const emit = defineEmits<{ "open-mobile": []; "open-guide": [] }>();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 const tray = useTrayQueueStore();
@@ -158,6 +158,11 @@ function openMobile() {
   emit("open-mobile");
 }
 
+/** 🎓 新手引导：交给宿主（MainLayout）弹 FeatureGuide——引导弹窗全局唯一实例在那里 */
+function openGuide() {
+  emit("open-guide");
+}
+
 async function minimize() {
   if (!win) return;
   try {
@@ -230,6 +235,20 @@ async function closeWin() {
          儿童模式下同样可见——家长由此退出儿童进入专业 / 开发者，不再只有「强制回终端」一条路 -->
     <ModeSwitch class="tb-kid" variant="single" @mousedown.stop />
 
+    <!-- 🎓 新手引导：右上角、📱 手机图标左边（原在控制坞，折叠成 2 行会错位，上移标题栏） -->
+    <button
+      class="tb-guide"
+      type="button"
+      title="新手引导：5 分钟上手全流程"
+      aria-label="新手引导"
+      @click.stop="openGuide"
+      @mousedown.stop
+    >
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 10 12 5 2 10l10 5 10-5z" />
+        <path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5" />
+      </svg>
+    </button>
     <!-- 右：📱 手机直连（紧贴最小化按钮左侧）→ 扩展中心【手机遥控】Tab -->
     <button
       class="tb-phone"
@@ -467,6 +486,30 @@ async function closeWin() {
   background: var(--ink-2);
 }
 
+/* ---- 🎓 新手引导（📱 手机图标左边，与手机按钮同尺寸同观感） ---- */
+.tb-guide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 24px;
+  margin-right: 2px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--t3);
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.tb-guide:hover {
+  color: var(--accent);
+  background: var(--ink-1);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.tb-guide:active {
+  background: var(--ink-2);
+}
+
 /* 分割线：区分业务入口与系统按钮 */
 .tb-sep {
   width: 1px;
@@ -523,6 +566,14 @@ async function closeWin() {
   color: #5c5c58;
 }
 :global(:root[data-theme="light"] .tb-phone:hover) {
+  color: var(--accent);
+  background: var(--ink-1);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+:global(:root[data-theme="light"] .tb-guide) {
+  color: #5c5c58;
+}
+:global(:root[data-theme="light"] .tb-guide:hover) {
   color: var(--accent);
   background: var(--ink-1);
   box-shadow: inset 0 0 0 1px var(--line-strong);
@@ -587,6 +638,16 @@ async function closeWin() {
   height: 32px;
   border-radius: 999px;
   color: #8b7f93;
+}
+:global(html[data-mode="kid"] .tb-guide) {
+  width: 34px;
+  height: 32px;
+  border-radius: 999px;
+  color: #8b7f93;
+}
+:global(html[data-mode="kid"] .tb-guide:hover) {
+  background: rgba(0, 0, 0, 0.06);
+  color: #4a4050;
 }
 :global(html[data-mode="kid"] .tb-sep) { height: 18px; background: #f0e2eb; }
 :global(html[data-mode="kid"] .tb-ctl) { height: 48px; color: #796c80; }

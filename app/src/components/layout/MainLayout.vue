@@ -259,6 +259,10 @@ async function openTokenFromKid() {
   await nextTick();
   extHubRef.value?.focusTab?.("token", "儿童模式");
 }
+/** 🎓 标题栏新手引导按钮：打开全局唯一的功能引导弹窗（showGuide） */
+function openGuideFromTitle() {
+  showGuide.value = true;
+}
 /**
  * 开机启动层（中栏那一块）：
  *   视频播完 = 放行网页闸门；收掉启动层 = 强制落「开发者终端」（开机不露网页）。
@@ -1618,7 +1622,7 @@ onBeforeUnmount(() => {
     <!-- 网页抓取已改为自动兜底：20 秒无新代码即自动强制抓取，不再弹「点击强制抓取」浮窗 -->
     <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
          📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
-    <TitleBar @open-mobile="openMobileFromTitle" />
+    <TitleBar @open-mobile="openMobileFromTitle" @open-guide="openGuideFromTitle" />
     <!-- 儿童模式不再额外占一条顶栏：退出入口已收进 TitleBar 的 🚀 图标，
          全窗口只保留一条 36px 自绘标题栏，内容区最大化。 -->
     <!-- V6.0 多任务 Tab 栏：专业/开发者模式常驻；新建任务 + 仅开发者模式在栏右端显示 -->

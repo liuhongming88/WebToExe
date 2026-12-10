@@ -11,6 +11,7 @@ import LineIcon from "../src/components/common/LineIcon.vue";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const DOCK = "../src/components/workbench/FloatingDock.vue";
+const TITLEBAR = "../src/components/layout/TitleBar.vue";
 
 /** 兜底图标（名字没登记时画的那颗圆点）的 SVG 内容——真实图标不能和它一样 */
 const fallbackHtml = mount(LineIcon, { props: { name: "__not_registered__" } }).find("svg").html();
@@ -47,9 +48,10 @@ describe("线性图标组件 LineIcon", () => {
 });
 
 describe("控制坞 · 功能入口不再用 emoji 当图标", () => {
-  it("终止 / 插件 / 福利 / 站点 / 新手引导 五颗按钮都是线性图标", () => {
+  it("终止 / 插件 / 福利 / 站点 四颗坞按钮都是线性图标", () => {
     const src = read(DOCK);
-    for (const btn of ["dk-btn stop", "dk-btn plugin", "dk-btn welfare", "dk-btn site", "dk-btn guide"]) {
+    // 新手引导已上移到标题栏（tb-guide），不再占坞位
+    for (const btn of ["dk-btn stop", "dk-btn plugin", "dk-btn welfare", "dk-btn site"]) {
       const at = src.indexOf(`class="${btn}"`);
       expect(at, `坞上缺按钮 ${btn}`).toBeGreaterThan(-1);
       const end = src.indexOf("</button>", at);
@@ -58,6 +60,17 @@ describe("控制坞 · 功能入口不再用 emoji 当图标", () => {
       // 悬停提示语（title="…"）里带个符号无妨，按钮上显示的必须是图标
       expect(tag.replace(/title="[^"]*"/g, ""), `${btn} 的图标还是 emoji`).not.toMatch(/[\uD800-\uDBFF][\uDC00-\uDFFF]/);
     }
+  });
+
+  it("新手引导按钮上移到窗口标题栏（📱 左边），仍是线性图标", () => {
+    const src = read(TITLEBAR);
+    const at = src.indexOf('class="tb-guide"');
+    expect(at, "标题栏上缺新手引导按钮 .tb-guide").toBeGreaterThan(-1);
+    const end = src.indexOf("</button>", at);
+    const tag = src.slice(at, end);
+    // 标题栏按钮用内联 <svg>（非 LineIcon 组件），同样要求是线性描边图标、不带 emoji
+    expect(tag, ".tb-guide 里没有线性图标").toContain("<svg");
+    expect(tag.replace(/title="[^"]*"/g, ""), ".tb-guide 图标还是 emoji").not.toMatch(/[\uD800-\uDBFF][\uDC00-\uDFFF]/);
   });
 
   it("「更多」菜单的条目也是线性图标", () => {
