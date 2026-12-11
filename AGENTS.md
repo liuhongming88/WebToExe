@@ -25,6 +25,12 @@
 - **长度/计数字段语义先查 MSDN**：调用 Win32 API 时，凡有 `cchName`/`lpcchName`/`cbData`/`len` 这类长度字段，**必须先核对它是「含终止 null」还是「不含」**（`RegEnumValueW`/`RegEnumKeyExW` 的 `cchName` 返回**不含**终止 null 的字符数）。**禁止凭记忆 ±1 猜测**——真机 12-11 就是 `name_len - 1` 误用，把 GUID 子键截掉 `}`、`DisplayName` 截成 `DisplayNam`，导致 `software_find` 对任何软件都返回「未安装」却毫无报错。
 - **新增注册表/文件系统枚举必须配真机冒烟测试**：默认跑（`#[cfg(windows)]`，不依赖特定软件），断言「能枚举到条目 + 能读出关键字段」——这样「枚举/读值链路失效」这类静默 bug 当场被测试抓住，不靠人工记忆。参照 `computer_use_os.rs` 的 `software_find_reads_display_name`（默认跑）与 `software_find_live_coreldraw`（`#[ignore]` 本机特定软件验证）。
 
+## 2.6 异步 IO / 文件操作工具约定（防冻结，借鉴 rustyfiles「永不冻结」模式）
+- **文件/IO 类工具必须后台执行**：凡新增「拷贝/解压/批量重命名/打开素材包/大目录枚举」类工具，一律放后台线程（`tokio::spawn`/`thread`），**禁止**在主线程或命令处理线程做同步 IO——否则几千张图的素材包会把 UI / 桌面闭环冻结（参照 `docs/win32-ffi-patterns-rustyfiles-20261211.md`）。
+- **四要素缺一不可**：①后台线程；②**分批进度回调**（够一批上屏一批，参照 rustyfiles `on_batch`，不攒全量）；③**可取消**（`CancellationToken`，每批检查 `cancelled()`）；④**缓冲复用**（`Vec::with_capacity`/`std::mem::replace`，避免每项分配）。
+- **大目录枚举用批量 API**：`FindFirstFileExW` + `FIND_FIRST_EX_LARGE_FETCH`（配合 `FindNextFileW`），不要逐项 `std::fs` 读——批量 API 对十万文件级目录快一个量级。
+- 判断「某工具要不要后台」：**只要可能 >1000 项或可能阻塞 >100ms，就必须后台**；纯读单个小文件/内存计算可同步。
+
 ## 3. 改了 A 就主动 grep 引用 A 的 B（文档漂移）
 - 凡改动了统计口径（测试数 / 工具数 / IPC 数 / 版本号），主动核对 `docs/dashboard.html`、`docs/FEATURE_SUMMARY.md`、`app/src/data/qa-stats.json`。**dashboard.html 曾陈旧三周没人发现**，就是这么漂的。
 - 删了某个工具/技能/命令，grep 全仓确认没有悬空引用（注册表、路由表、技能正文、文档）。
