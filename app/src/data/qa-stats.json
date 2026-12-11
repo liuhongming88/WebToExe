@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-11 13:57",
-  "rustTests": 1375,
+  "generatedAt": "2026-12-11 14:31",
+  "rustTests": 1378,
   "rustIgnored": 42,
   "frontendTests": 3019,
   "specFiles": 277,
-  "ipcCommands": 430,
-  "toolCount": 59,
+  "ipcCommands": 431,
+  "toolCount": 60,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242395,
-  "frontendLines": 118681,
-  "rustLines": 123714,
+  "codeLines": 242563,
+  "frontendLines": 118721,
+  "rustLines": 123842,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1132,
-  "commitsLast7d": 124,
-  "commitsToday": 15,
+  "gitCommits": 1135,
+  "commitsLast7d": 127,
+  "commitsToday": 18,
   "recentCommits": [
+    {
+      "hash": "7b6c8a4",
+      "date": "2026-12-11",
+      "subject": "feat(desktop): list_user_dir 素材定位工具——操作桌面软件找素材的可靠通道"
+    },
+    {
+      "hash": "7593eda",
+      "date": "2026-12-11",
+      "subject": "docs(ffi): Win32 FFI 正确姿势参考笔记（rustyfiles 对照）+ AGENTS §2.6 异步 IO 约定"
+    },
+    {
+      "hash": "8936c22",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（dispatch 级副脑-first 派发测试，前端 3019）"
+    },
     {
       "hash": "42ef462",
       "date": "2026-12-11",
@@ -56,21 +71,6 @@
       "hash": "e53aad7",
       "date": "2026-12-11",
       "subject": "test(desktop): 注册表枚举真机冒烟默认跑 + AGENTS.md §2.5 Windows FFI 边界约定"
-    },
-    {
-      "hash": "0345377",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（software_find name_len 修复，Rust ignored 41→42）"
-    },
-    {
-      "hash": "f290e85",
-      "date": "2026-12-11",
-      "subject": "fix(desktop): software_find 注册表枚举 name_len 语义误用——明明装了却 found=false"
-    },
-    {
-      "hash": "cb18a34",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新质量底账（副脑-first 权威化后 Git 1121）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 15
+      "n": 18
     }
   ],
   "tags": [
