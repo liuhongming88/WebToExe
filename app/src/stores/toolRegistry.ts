@@ -1756,7 +1756,9 @@ register(
     name: "everything_search",
     description:
       "用 Everything 按文件名/路径毫秒级搜索整块磁盘（只读，需要 es.exe）。" +
-      "找安装包、散落文档、图片、旧项目文件夹时优先用它，不要用 grep 扫全盘。",
+      "找安装包、散落文档、旧项目文件夹时用它，不要用 grep 扫全盘。" +
+      "注意：本机未装 es.exe 时不可用（报 EV_NOT_INSTALLED）——定位素材/文件请改用 list_user_dir" +
+      "（列 Desktop / Pictures / Documents / Downloads，白名单只读，不需 es.exe）。",
     args: {
       query: { type: "string", description: "关键词 / 通配符，如 *.pdf 或 项目名", required: true },
       limit: { type: "number", description: "最多返回条数（默认 200，上限 2000）" },

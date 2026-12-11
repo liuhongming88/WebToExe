@@ -304,7 +304,7 @@ pub async fn everything_search(
     let Some(bin) = everything_bin() else {
         return Err(AppError::new(
             "EV_NOT_INSTALLED",
-            "未找到 es.exe：安装 Everything 后，把 es.exe 放到 PATH（或 Everything 安装目录）。下载：https://www.voidtools.com/",
+            "未找到 es.exe（Everything 未安装或 es.exe 不在 PATH）。定位素材/文件请改用 list_user_dir：列 Desktop / Pictures / Documents / Downloads（白名单只读、不需 es.exe）；若确实要全盘搜索，先装 Everything + es.exe：https://www.voidtools.com/",
         ));
     };
     let limit = limit.unwrap_or(200).clamp(1, MAX_HITS);
