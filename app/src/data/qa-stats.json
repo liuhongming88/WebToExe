@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 12:18",
+  "generatedAt": "2026-12-11 13:00",
   "rustTests": 1375,
   "rustIgnored": 42,
   "frontendTests": 3015,
@@ -8,9 +8,9 @@
   "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242387,
-  "frontendLines": 118675,
-  "rustLines": 123712,
+  "codeLines": 242391,
+  "frontendLines": 118678,
+  "rustLines": 123713,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1126,
-  "commitsLast7d": 118,
-  "commitsToday": 9,
+  "gitCommits": 1128,
+  "commitsLast7d": 120,
+  "commitsToday": 11,
   "recentCommits": [
+    {
+      "hash": "0e4ef65",
+      "date": "2026-12-11",
+      "subject": "fix(brain): 「桌面打开的 X 软件做设计」判 desktop——副脑提示词强化 + 正则 A4b 兜底"
+    },
+    {
+      "hash": "b5ae91d",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（Windows FFI 边界约定 + 默认冒烟测试，Rust 测试数更新）"
+    },
     {
       "hash": "e53aad7",
       "date": "2026-12-11",
@@ -61,22 +71,12 @@
       "hash": "58d485f",
       "date": "2026-12-11",
       "subject": "fix(desktop): 网页输入框路径补上桌面路由——「操作桌面软件」不再误进代码流"
-    },
-    {
-      "hash": "ef9b52e",
-      "date": "2026-12-11",
-      "subject": "feat(desktop): 补齐「查已安装软件」能力——software_find 注册表 Uninstall 键遍历"
-    },
-    {
-      "hash": "feeb9d4",
-      "date": "2026-12-10",
-      "subject": "fix(desktop): 意图理解第一位——副脑理解 desktop 意图并派发桌面操作闭环"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-28",
-      "n": 12
+      "n": 8
     },
     {
       "date": "11-29",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 9
+      "n": 11
     }
   ],
   "tags": [
