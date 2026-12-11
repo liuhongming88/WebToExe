@@ -775,6 +775,8 @@ pub fn run() {
             commands::computer_use_os::reg_write,
             commands::computer_use_os::clipboard_read,
             commands::computer_use_os::clipboard_write,
+            // 查已安装软件（注册表 Uninstall 键遍历，只读、不审批）——「操作桌面软件」可靠第一步
+            commands::computer_use_os::software_find,
             // V9.1 多端协同：本机 AI 工具（编译助手）发现 / 启动 / 任务注入 / 窗口管理
             commands::multiend::detect_ends,
             commands::multiend::spawn_end,

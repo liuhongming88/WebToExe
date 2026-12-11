@@ -1768,6 +1768,29 @@ register(
 
 register(
   {
+    name: "software_find",
+    description:
+      "查系统是否已安装指定软件（注册表 Uninstall 键遍历，只读、不审批）。" +
+      "「操作桌面软件做设计」的可靠第一步：先确认目标软件在不在、装在哪、什么版本。" +
+      "比 shell 的 where/findstr 可靠（不依赖 PATH），也不依赖 Everything 的 es.exe。" +
+      "命中返回 displayName / displayVersion / installLocation / publisher，未命中返回 found=false。",
+    args: {
+      name: {
+        type: "string",
+        description: "软件名，如 CorelDRAW / Godot / Chrome（模糊匹配 DisplayName/安装路径/卸载子键名）",
+        required: true,
+      },
+    },
+    available: true,
+  },
+  async (args) => {
+    const r = await api.softwareFind(str(args, "name"));
+    return r;
+  },
+);
+
+register(
+  {
     name: "upscale_image",
     description:
       "Upscayl 本地 AI 图片放大（realesrgan-ncnn-vulkan，图片不出本机）。" +

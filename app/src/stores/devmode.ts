@@ -1378,6 +1378,7 @@ export const useDevmodeStore = defineStore("devmode", {
             "open_app",
             "move_file",
             "delete_entry",
+            "software_find",
           ],
           chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
           askUser: (q, opts) => this.askUser(q, opts),

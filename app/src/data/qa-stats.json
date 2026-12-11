@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-10 22:38",
-  "rustTests": 1371,
+  "generatedAt": "2026-12-11 09:39",
+  "rustTests": 1373,
   "rustIgnored": 41,
   "frontendTests": 3012,
   "specFiles": 277,
-  "ipcCommands": 429,
-  "toolCount": 58,
+  "ipcCommands": 430,
+  "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 241995,
-  "frontendLines": 118532,
-  "rustLines": 123463,
+  "codeLines": 242232,
+  "frontendLines": 118568,
+  "rustLines": 123664,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1116,
-  "commitsLast7d": 121,
-  "commitsToday": 6,
+  "gitCommits": 1117,
+  "commitsLast7d": 109,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "feeb9d4",
+      "date": "2026-12-10",
+      "subject": "fix(desktop): 意图理解第一位——副脑理解 desktop 意图并派发桌面操作闭环"
+    },
     {
       "hash": "095c95d",
       "date": "2026-12-10",
@@ -66,18 +71,9 @@
       "hash": "59b9c37",
       "date": "2026-12-09",
       "subject": "docs(qa): 刷新质量底账（技能大脑交付后：Rust 1366 / 前端 2998 / IPC 427 / 技能 40+80）\\n\\n怎么验证：npm r"
-    },
-    {
-      "hash": "3004e77",
-      "date": "2026-12-09",
-      "subject": "fix(brain): 真实数据校验修正——YAML 块标量解析 + 打分改重叠系数/noisy-OR"
     }
   ],
   "dailyCommits": [
-    {
-      "date": "11-27",
-      "n": 0
-    },
     {
       "date": "11-28",
       "n": 16
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-10",
-      "n": 6
+      "n": 7
+    },
+    {
+      "date": "12-11",
+      "n": 0
     }
   ],
   "tags": [

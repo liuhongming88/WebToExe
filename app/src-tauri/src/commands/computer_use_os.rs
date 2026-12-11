@@ -65,6 +65,30 @@ pub struct RegReadResult {
     pub values: Vec<RegValueEntry>,
 }
 
+/// 已安装软件命中条目（注册表 Uninstall 键，只读、不审批）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareMatch {
+    /// 显示名（DisplayName），如 "CorelDRAW Graphics Suite"
+    pub display_name: String,
+    /// 版本（DisplayVersion），可能为空
+    pub display_version: String,
+    /// 安装位置（InstallLocation），可能为空
+    pub install_location: String,
+    /// 发布者（Publisher），可能为空
+    pub publisher: String,
+    /// 注册表卸载子键名（uninstall key 的 GUID/名）
+    pub uninstall_key: String,
+}
+
+/// 查已安装软件结果：按 DisplayName / InstallLocation / 子键名 模糊匹配（大小写不敏感）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareFindResult {
+    pub found: bool,
+    pub matches: Vec<SoftwareMatch>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegWriteResult {
@@ -336,6 +360,162 @@ fn exec_reg_read(path: &str) -> Result<RegReadResult, AppError> {
         "REG_UNSUPPORTED",
         "非 Windows 平台暂不支持注册表读取",
     ))
+}
+
+/// 枚举注册表键的子键名（只读，不审批）；键不存在返回空（不是错误）。
+#[cfg(windows)]
+fn enum_reg_subkeys(root: &str) -> Result<Vec<String>, AppError> {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, KEY_READ};
+
+    let (root_part, subkey) = split_reg_path(root)?;
+    let hkey = parse_hkey(&root_part)
+        .ok_or_else(|| AppError::new("REG_BAD_ROOT", format!("未知注册表根键：{root_part}")))?;
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey_handle: *mut core::ffi::c_void = core::ptr::null_mut();
+    let ret = unsafe { RegOpenKeyExW(hkey, subkey_wide.as_ptr(), 0, KEY_READ, &mut hkey_handle) };
+    if ret != 0 {
+        return Ok(Vec::new()); // 键不存在 → 空（不是错误）
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for i in 0..1024u32 {
+        let mut name_buf = [0u16; 256];
+        let mut name_len = name_buf.len() as u32;
+        let r = unsafe {
+            RegEnumKeyExW(
+                hkey_handle,
+                i,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if r != 0 {
+            break;
+        }
+        if name_len > 0 {
+            keys.push(wide_to_string(&name_buf[..(name_len as usize - 1)]));
+        }
+    }
+    unsafe { RegCloseKey(hkey_handle); }
+    Ok(keys)
+}
+
+#[cfg(not(windows))]
+fn enum_reg_subkeys(_root: &str) -> Result<Vec<String>, AppError> {
+    Ok(Vec::new())
+}
+
+/// 命中判定（纯函数，可单测）：DisplayName / InstallLocation / 卸载子键名 任一包含 needle（大小写不敏感）。
+/// 支持缩写近似（子序列）：cdr → CorelDRAW（c-o-r-e-l-d-r-a-w 里 c、d、r 按序出现）。
+fn software_entry_hits(display: &str, location: &str, key: &str, needle: &str) -> bool {
+    let n = needle.trim().to_lowercase();
+    if n.is_empty() {
+        return false;
+    }
+    let hay = format!("{display} {location} {key}").to_lowercase();
+    if hay.contains(&n) {
+        return true;
+    }
+    // 缩写近似：仅当 needle 无空格且较短（字母数字缩写），按序匹配 display/安装路径的紧凑小写。
+    // 避免把长句（含空格）误当成缩写序列。
+    if n.len() <= 8 && !n.chars().any(char::is_whitespace) {
+        let compact: String = display
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_lowercase();
+        if is_subsequence(&n, &compact) {
+            return true;
+        }
+        let loc_compact: String = location
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_lowercase();
+        if is_subsequence(&n, &loc_compact) {
+            return true;
+        }
+    }
+    false
+}
+
+/// needle 的每个字符是否按序出现在 hay 中（子序列判定；空 needle 恒真）。
+fn is_subsequence(needle: &str, hay: &str) -> bool {
+    let mut it = hay.chars();
+    for nc in needle.chars() {
+        if !it.by_ref().any(|hc| hc == nc) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 查系统是否已安装指定软件（注册表 Uninstall 键遍历，只读、不审批）。
+/// 「操作桌面软件」任务的可靠第一步：确认目标软件在不在、装在哪、什么版本。
+#[tauri::command]
+pub async fn software_find(name: String) -> Result<SoftwareFindResult, AppError> {
+    exec_software_find(&name)
+}
+
+#[cfg(windows)]
+fn exec_software_find(name: &str) -> Result<SoftwareFindResult, AppError> {
+    let needle = name.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err(AppError::new("BAD_ARGS", "software_find 需要软件名（如 CorelDRAW / Godot）"));
+    }
+    let roots = [
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    let mut matches: Vec<SoftwareMatch> = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for root in roots {
+        let Ok(subkeys) = enum_reg_subkeys(root) else { continue };
+        for sk in subkeys {
+            let full = format!("{root}\\{sk}");
+            let Ok(v) = exec_reg_read(&full) else { continue };
+            let get = |k: &str| -> String {
+                v.values
+                    .iter()
+                    .find(|x| x.name.eq_ignore_ascii_case(k))
+                    .map(|x| x.value.clone())
+                    .unwrap_or_default()
+            };
+            let display = get("DisplayName");
+            let version = get("DisplayVersion");
+            let location = get("InstallLocation");
+            let publisher = get("Publisher");
+            if software_entry_hits(&display, &location, &sk, &needle) {
+                let dedup = (display.clone(), location.clone());
+                if !seen.contains(&dedup) {
+                    seen.push(dedup);
+                    matches.push(SoftwareMatch {
+                        display_name: display,
+                        display_version: version,
+                        install_location: location,
+                        publisher,
+                        uninstall_key: sk,
+                    });
+                }
+                if matches.len() >= 20 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(SoftwareFindResult {
+        found: !matches.is_empty(),
+        matches,
+    })
+}
+
+#[cfg(not(windows))]
+fn exec_software_find(_name: &str) -> Result<SoftwareFindResult, AppError> {
+    Err(AppError::new("REG_UNSUPPORTED", "非 Windows 平台暂不支持软件安装查询"))
 }
 
 /// 写单个注册表字符串值（走审批）
@@ -641,6 +821,25 @@ pub async fn clipboard_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 查已安装软件命中判定：大小写不敏感 + 缩写（子序列）命中 + 未命中。
+    #[test]
+    fn software_entry_hits_matches() {
+        assert!(software_entry_hits("CorelDRAW Graphics Suite", r"C:\Program Files\Corel", "{GUID}", "coreldraw"));
+        // 缩写近似：cdr 各字符按序出现在 coreldraw（c…d…r），用户用 "cdr" 也能找到 CorelDRAW
+        assert!(software_entry_hits("CorelDRAW Graphics Suite", r"C:\Program Files\Corel", "{GUID}", "cdr"));
+        assert!(software_entry_hits("", r"C:\Program Files\Godot", "{GUID}", "godot"));
+        assert!(!software_entry_hits("Notepad++", "", "{GUID}", "coreldraw"));
+        assert!(!software_entry_hits("", "", "no-such-key", "coreldraw"));
+    }
+
+    #[test]
+    fn is_subsequence_matches() {
+        assert!(is_subsequence("cdr", "coreldraw"));
+        assert!(is_subsequence("cdr", "coreldraw graphics suite"));
+        assert!(!is_subsequence("xyz", "coreldraw"));
+        assert!(is_subsequence("", "anything"));
+    }
 
     // split_reg_path
     #[test]

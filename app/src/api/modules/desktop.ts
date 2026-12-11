@@ -50,6 +50,18 @@ export const desktopApi = {
       path: string;
       values: Array<{ name: string; type: number; value: string }>;
     }>("reg_read", { path }),
+/** 查系统是否已安装指定软件（注册表 Uninstall 键遍历，只读、不审批）——「操作桌面软件」可靠第一步 */
+  softwareFind: (name: string) =>
+    invoke<{
+      found: boolean;
+      matches: Array<{
+        displayName: string;
+        displayVersion: string;
+        installLocation: string;
+        publisher: string;
+        uninstallKey: string;
+      }>;
+    }>("software_find", { name }),
 /** G02 桌面动作验证：动作前后截图按区域比对像素变化（rect = [x,y,w,h]） */
   verifyDesktopAction: (
     before: string,
