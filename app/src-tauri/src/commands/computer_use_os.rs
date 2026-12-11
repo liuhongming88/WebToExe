@@ -332,7 +332,7 @@ fn exec_reg_read(path: &str) -> Result<RegReadResult, AppError> {
         if r != 0 {
             break; // ERROR_NO_MORE_ITEMS 或其他错误
         }
-        let name = wide_to_string(&name_buf[..(name_len as usize - 1)]);
+        let name = wide_to_string(&name_buf[..(name_len as usize)]);
         let value = format_value_by_type(value_type, &data_buf[..(data_len as usize)]);
         values.push(RegValueEntry {
             name,
@@ -396,7 +396,7 @@ fn enum_reg_subkeys(root: &str) -> Result<Vec<String>, AppError> {
             break;
         }
         if name_len > 0 {
-            keys.push(wide_to_string(&name_buf[..(name_len as usize - 1)]));
+            keys.push(wide_to_string(&name_buf[..(name_len as usize)]));
         }
     }
     unsafe { RegCloseKey(hkey_handle); }
@@ -821,6 +821,22 @@ pub async fn clipboard_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真机冒烟（#[ignore]，CI 不跑）：本机已装 CorelDRAW 时 software_find 必须命中。
+    /// 曾因 RegEnumValueW/RegEnumKeyExW 的 name_len 语义误用（-1）截断子键名/值名，
+    /// 导致「明明装了却 found=false」（真机 12-11 复现）。此测防回归。
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn software_find_live_coreldraw() {
+        let r = exec_software_find("CorelDRAW").unwrap();
+        assert!(r.found, "本机应装有 CorelDRAW，但 software_find 未命中（matches={})", r.matches.len());
+        assert!(
+            r.matches.iter().any(|m| m.display_name.contains("CorelDRAW")),
+            "命中条目应含 CorelDRAW：{:?}",
+            r.matches.iter().map(|m| m.display_name.as_str()).collect::<Vec<_>>()
+        );
+    }
 
     /// 查已安装软件命中判定：大小写不敏感 + 缩写（子序列）命中 + 未命中。
     #[test]
