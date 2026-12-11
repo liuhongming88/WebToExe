@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-11 17:30",
+  "generatedAt": "2026-12-11 19:25",
   "rustTests": 1378,
   "rustIgnored": 42,
-  "frontendTests": 3019,
+  "frontendTests": 3021,
   "specFiles": 277,
   "ipcCommands": 431,
   "toolCount": 60,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242565,
-  "frontendLines": 118723,
+  "codeLines": 242594,
+  "frontendLines": 118752,
   "rustLines": 123842,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1140,
-  "commitsLast7d": 132,
-  "commitsToday": 23,
+  "gitCommits": 1142,
+  "commitsLast7d": 134,
+  "commitsToday": 25,
   "recentCommits": [
+    {
+      "hash": "0083817",
+      "date": "2026-12-11",
+      "subject": "fix(desktop): 桌面闭环工具白名单 DESKTOP_OPERATE_TOOLS——禁止模型用写脚本绕开真实桌面操作"
+    },
+    {
+      "hash": "e1b1a85",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（everything_search 引导 list_user_dir）"
+    },
     {
       "hash": "0cd35fa",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "8936c22",
       "date": "2026-12-11",
       "subject": "docs(qa): 刷新底账（dispatch 级副脑-first 派发测试，前端 3019）"
-    },
-    {
-      "hash": "42ef462",
-      "date": "2026-12-11",
-      "subject": "test(brain): dispatch 级副脑-first 派发——副脑判 desktop 走 operate，误判则 A4c 兜底"
-    },
-    {
-      "hash": "2c8d94d",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（用 X 桌面软件做 Y→desktop，前端 3017）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 23
+      "n": 25
     }
   ],
   "tags": [
