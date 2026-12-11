@@ -265,13 +265,30 @@ fn extract_message_content(raw: &str) -> String {
         Ok(v) => v,
         Err(_) => return String::new(),
     };
-    v.get("choices")
+    let Some(msg) = v
+        .get("choices")
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string()
+    else {
+        return String::new();
+    };
+    // 正常路径：正文在 content。
+    if let Some(s) = msg.get("content").and_then(|c| c.as_str()) {
+        if !s.trim().is_empty() {
+            return s.to_string();
+        }
+    }
+    // 兜底：推理型模型（商汤 sensenova-6.8 等）只回 reasoning / reasoning_content、
+    // content 留空，视觉 JSON 实际在 reasoning 里。取它避免降级 OCR（无坐标）。
+    // parse_look_json 会用 find('{')..rfind('}') 从混合文本里抠出 JSON，所以这里直接给 reasoning。
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(s) = msg.get(key).and_then(|c| c.as_str()) {
+            if !s.trim().is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 fn diag(line: &str) {
@@ -341,7 +358,11 @@ pub async fn desktop_look(
             ]}
         ],
         "temperature": 0.1,
-        "max_tokens": 1400,
+        // 推理型模型（商汤 sensenova-6.8 等）会把预算烧在 reasoning 上、content 留空，
+        // 导致视觉 JSON 拿不到 → 降级 OCR（无坐标）→ 自绘软件（CDR 等）操作不了。
+        // 视觉任务不需要思考链，直接关掉让答案进 content；配合提高 max_tokens。
+        "reasoning_effort": "none",
+        "max_tokens": 4000,
         "stream": false,
     });
 
@@ -453,5 +474,31 @@ mod tests {
         let s = r#"{"summary":"x","controls":[{"name":"ok","x":"1","y":2}]}"#;
         let (_, _, controls, _) = parse_look_json(s).unwrap();
         assert!(controls.is_empty());
+    }
+
+    #[test]
+    fn extract_content_prefers_content() {
+        let raw = r#"{"choices":[{"message":{"content":"{\"summary\":\"a\"}","reasoning":"should-not-win"}}]}"#;
+        assert_eq!(extract_message_content(raw), r#"{"summary":"a"}"#);
+    }
+
+    #[test]
+    fn extract_content_falls_back_to_reasoning_when_content_null() {
+        // 推理型模型（商汤 sensenova-6.8 等）只回 reasoning、content 为 null。
+        let raw = r#"{"choices":[{"message":{"content":null,"reasoning":"{\"summary\":\"b\"}"}}]}"#;
+        assert_eq!(extract_message_content(raw), r#"{"summary":"b"}"#);
+    }
+
+    #[test]
+    fn extract_content_falls_back_to_reasoning_content_field() {
+        // 部分网关用 reasoning_content 字段名。
+        let raw = r#"{"choices":[{"message":{"content":"","reasoning_content":"{\"summary\":\"c\"}"}}]}"#;
+        assert_eq!(extract_message_content(raw), r#"{"summary":"c"}"#);
+    }
+
+    #[test]
+    fn extract_content_empty_when_nothing() {
+        let raw = r#"{"choices":[{"message":{"content":null}}]}"#;
+        assert_eq!(extract_message_content(raw), "");
     }
 }
