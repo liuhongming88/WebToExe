@@ -822,6 +822,38 @@ pub async fn clipboard_write(
 mod tests {
     use super::*;
 
+    /// 真机冒烟（Windows 默认跑，不依赖特定软件）：注册表 Uninstall 键必须能枚举出条目
+    /// 且至少一个能读出非空 DisplayName。防「枚举/读值链路失效却不报错」的静默 bug
+    /// （真机 12-11：name_len-1 误用截断 GUID 子键/值名，导致 software_find 对任何软件
+    /// 都 found=false，但毫无报错）。任何正常 Windows 装机（自带组件+用户软件）都能通过。
+    #[cfg(windows)]
+    #[test]
+    fn software_find_reads_display_name() {
+        let roots = [
+            r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        ];
+        let mut with_display = 0usize;
+        for root in roots {
+            if let Ok(keys) = enum_reg_subkeys(root) {
+                for sk in keys {
+                    let full = format!("{root}\\{sk}");
+                    if let Ok(v) = exec_reg_read(&full) {
+                        if v.values.iter().any(|x| x.name.eq_ignore_ascii_case("DisplayName") && !x.value.is_empty())
+                        {
+                            with_display += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            with_display > 0,
+            "注册表 Uninstall 键无任何可读 DisplayName（读值链路失效，name_len 语义误用类静默 bug）"
+        );
+    }
+
     /// 真机冒烟（#[ignore]，CI 不跑）：本机已装 CorelDRAW 时 software_find 必须命中。
     /// 曾因 RegEnumValueW/RegEnumKeyExW 的 name_len 语义误用（-1）截断子键名/值名，
     /// 导致「明明装了却 found=false」（真机 12-11 复现）。此测防回归。
