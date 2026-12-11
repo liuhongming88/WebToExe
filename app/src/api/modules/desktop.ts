@@ -62,6 +62,14 @@ export const desktopApi = {
         uninstallKey: string;
       }>;
     }>("software_find", { name }),
+/** 列用户已知目录（Desktop/Pictures/Documents/Downloads）文件——素材定位用（只读、白名单限定，不受项目根沙箱限制） */
+  listUserDir: (dir?: string, pattern?: string, limit?: number) =>
+    invoke<{
+      dir: string;
+      path: string;
+      entries: Array<{ name: string; path: string; size: number; isDir: boolean }>;
+      truncated: boolean;
+    }>("list_user_dir", { dir, pattern, limit }),
 /** G02 桌面动作验证：动作前后截图按区域比对像素变化（rect = [x,y,w,h]） */
   verifyDesktopAction: (
     before: string,

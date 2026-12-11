@@ -454,7 +454,7 @@ export const DESKTOP_OPERATE_SYSTEM = [
   "1. 先 desktop_pointer 拿屏幕尺寸与鼠标位置；需要目标窗口时 desktop_input action=focus 前置；操作具体软件前先 software_find 确认它是否已安装（返回 displayName/安装路径/版本），未安装就如实告知并停止，不要用 shell where/findstr 猜、也不要假装找到；",
   "2. 普通应用（有 UIA 树）优先 desktop_snapshot / desktop_find 拿 ref → desktop_act（不抢焦点）；",
   "3. 无 UIA 树的自绘窗口 / 游戏 / 画布：先 desktop_look 看图拿文字与控件坐标 → desktop_pointer 定位 → desktop_input（click/type/key/hotkey/scroll/drag）；",
-  "4. 打开应用用 open_app；文件移动/删除用 move_file / delete_entry；",
+  "4. 打开应用用 open_app；文件移动/删除用 move_file / delete_entry；找素材/文件（图片/PDF/压缩包）优先 list_user_dir（列 Desktop/Pictures/Documents/Downloads，白名单只读，不受项目根沙箱限制）；不要用 everything_search（需 es.exe，常不可用）或 list_dir 查项目根外路径（默认被拒）；",
   "5. 用户拒绝授权时不要绕过或重复重试，改为说明原因并停止；",
   "6. 操作后用 desktop_snapshot 或再次定位核验结果，最后用 finish 收尾，用一两句话说明实际做了什么。",
   "铁律：本通道不写代码、不编译；用户要写程序请走代码任务。",

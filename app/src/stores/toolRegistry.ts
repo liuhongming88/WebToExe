@@ -1791,6 +1791,34 @@ register(
 
 register(
   {
+    name: "list_user_dir",
+    description:
+      "列用户已知目录（Desktop / Pictures / Documents / Downloads）的文件与子文件夹——「操作桌面软件找素材」的可靠通道。" +
+      "只读、不审批、白名单限定（不是「完全允许」），不受项目根沙箱限制；素材在桌面/图片库/下载里时用它定位。" +
+      "比 everything_search（需要 es.exe）可靠，也比 list_dir（默认拒绝项目根外路径）放得开。" +
+      "返回 name / path / size / isDir，目录优先；可传 pattern 按名称过滤（大小写不敏感）。",
+    args: {
+      dir: {
+        type: "string",
+        description: "用户目录：Desktop / Pictures / Documents / Downloads（默认 Desktop）",
+      },
+      pattern: { type: "string", description: "名称过滤子串（如 小龙虾 或 .png），不区分大小写" },
+      limit: { type: "number", description: "最多返回条数（默认 200，上限 1000）" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const r = await api.listUserDir(
+      typeof args.dir === "string" && args.dir.trim() ? args.dir.trim() : undefined,
+      typeof args.pattern === "string" && args.pattern.trim() ? args.pattern.trim() : undefined,
+      num(args, "limit", 200),
+    );
+    return r;
+  },
+);
+
+register(
+  {
     name: "upscale_image",
     description:
       "Upscayl 本地 AI 图片放大（realesrgan-ncnn-vulkan，图片不出本机）。" +

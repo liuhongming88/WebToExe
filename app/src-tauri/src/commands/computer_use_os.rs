@@ -518,6 +518,102 @@ fn exec_software_find(_name: &str) -> Result<SoftwareFindResult, AppError> {
     Err(AppError::new("REG_UNSUPPORTED", "非 Windows 平台暂不支持软件安装查询"))
 }
 
+// ---------------------------------------------------------------------------
+// 用户已知目录列举（素材定位）：Desktop / Pictures / Documents / Downloads
+// 只读、不审批、白名单限定（不是「完全允许」）——「操作桌面软件找素材」的可靠通道。
+// 素材在桌面/图片库/下载里时，用它定位，不受项目根沙箱限制（真机 12-11：
+// list_dir 拒 Desktop 导致素材定位失败、桌面操作中止）。
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDirEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDirResult {
+    pub dir: String,
+    pub path: String,
+    pub entries: Vec<UserDirEntry>,
+    pub truncated: bool,
+}
+
+/// 用户已知目录白名单（映射到 dirs crate 的目录，安全，不受项目根沙箱限制）。
+pub fn known_user_dir(kind: &str) -> Option<(String, std::path::PathBuf)> {
+    let k = kind.trim().to_lowercase();
+    let (label, p) = match k.as_str() {
+        "desktop" | "桌面" => ("Desktop", dirs::desktop_dir()?),
+        "pictures" | "图片" => ("Pictures", dirs::picture_dir()?),
+        "documents" | "文档" => ("Documents", dirs::document_dir()?),
+        "downloads" | "下载" => ("Downloads", dirs::download_dir()?),
+        _ => return None,
+    };
+    Some((label.to_string(), p))
+}
+
+/// 列已知用户目录一层条目；pattern 按文件名包含过滤（大小写不敏感）；limit 提前截断。
+fn exec_list_user_dir(kind: &str, pattern: Option<&str>, limit: usize) -> Result<UserDirResult, AppError> {
+    let Some((label, base)) = known_user_dir(kind) else {
+        return Err(AppError::new(
+            "BAD_ARGS",
+            format!("未知用户目录「{kind}」，可选：Desktop / Pictures / Documents / Downloads"),
+        ));
+    };
+    let needle = pattern.unwrap_or("").trim().to_lowercase();
+    let mut entries: Vec<UserDirEntry> = Vec::new();
+    let mut truncated = false;
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+                continue;
+            }
+            entries.push(UserDirEntry {
+                name,
+                path: e.path().to_string_lossy().to_string(),
+                size: if md.is_file() { md.len() } else { 0 },
+                is_dir: md.is_dir(),
+            });
+            if entries.len() >= limit {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    // 目录优先，再按名称排序（稳定、可预期）
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(UserDirResult {
+        dir: label,
+        path: base.to_string_lossy().to_string(),
+        entries,
+        truncated,
+    })
+}
+
+/// 查用户已知目录（Desktop/Pictures/Documents/Downloads）文件列表——素材定位用。
+#[tauri::command]
+pub async fn list_user_dir(
+    dir: Option<String>,
+    pattern: Option<String>,
+    limit: Option<usize>,
+) -> Result<UserDirResult, AppError> {
+    exec_list_user_dir(
+        dir.as_deref().unwrap_or("Desktop"),
+        pattern.as_deref(),
+        limit.unwrap_or(200).min(1000),
+    )
+}
+
 /// 写单个注册表字符串值（走审批）
 #[cfg(windows)]
 fn exec_reg_write(path: &str, value_name: &str, value: &str) -> Result<RegWriteResult, AppError> {
@@ -821,6 +917,37 @@ pub async fn clipboard_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 用户已知目录白名单：4 个标准目录在 Windows 真机都能解析；未知目录返回 None。
+    #[cfg(windows)]
+    #[test]
+    fn list_user_dir_known_dirs_resolve() {
+        for k in ["Desktop", "Pictures", "Documents", "Downloads"] {
+            assert!(known_user_dir(k).is_some(), "known_user_dir({k}) 应解析到真实用户目录");
+        }
+        assert!(known_user_dir("nope").is_none(), "未知目录应返回 None");
+    }
+
+    /// 未知目录 → BAD_ARGS（给出可选目录提示），不让模型以为目录是空的。
+    #[test]
+    fn list_user_dir_bad_kind_errors() {
+        let e = exec_list_user_dir("Nope", None, 10).unwrap_err();
+        assert!(e.message.contains("未知用户目录"), "message={}", e.message);
+        assert!(e.message.contains("Desktop"), "应提示可选目录：{}", e.message);
+    }
+
+    /// 真机冒烟（Windows 默认跑，不依赖特定内容）：Desktop 必须能列出（可为空），
+    /// 且 path 非空——防「已知目录解析/枚举链路失效却不报错」静默 bug。
+    #[cfg(windows)]
+    #[test]
+    fn list_user_dir_lists_desktop() {
+        let r = exec_list_user_dir("Desktop", None, 50).unwrap();
+        assert_eq!(r.dir, "Desktop");
+        assert!(!r.path.is_empty(), "Desktop 路径不应为空");
+        // 过滤测试：pattern 为空不过滤，pattern 命中才返回（用固定子串验证过滤逻辑，不依赖目录内容）
+        let filtered = exec_list_user_dir("Desktop", Some("__nonexistent_zzz__"), 50).unwrap(); // 不可能命中的子串
+        assert!(filtered.entries.is_empty(), "不可能命中的 pattern 应返回空");
+    }
 
     /// 真机冒烟（Windows 默认跑，不依赖特定软件）：注册表 Uninstall 键必须能枚举出条目
     /// 且至少一个能读出非空 DisplayName。防「枚举/读值链路失效却不报错」的静默 bug

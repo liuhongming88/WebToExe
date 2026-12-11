@@ -1379,6 +1379,7 @@ export const useDevmodeStore = defineStore("devmode", {
             "move_file",
             "delete_entry",
             "software_find",
+            "list_user_dir",
           ],
           chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
           askUser: (q, opts) => this.askUser(q, opts),
