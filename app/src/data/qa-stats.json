@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-11 13:00",
+  "generatedAt": "2026-12-11 13:45",
   "rustTests": 1375,
   "rustIgnored": 42,
-  "frontendTests": 3015,
+  "frontendTests": 3017,
   "specFiles": 277,
   "ipcCommands": 430,
   "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242391,
-  "frontendLines": 118678,
-  "rustLines": 123713,
+  "codeLines": 242395,
+  "frontendLines": 118681,
+  "rustLines": 123714,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1128,
-  "commitsLast7d": 120,
-  "commitsToday": 11,
+  "gitCommits": 1130,
+  "commitsLast7d": 122,
+  "commitsToday": 13,
   "recentCommits": [
+    {
+      "hash": "f469ab5",
+      "date": "2026-12-11",
+      "subject": "fix(brain): 「用 X 桌面软件做 Y」判 desktop——副脑规则 2 + 正则 A4c 兜底"
+    },
+    {
+      "hash": "82be6f9",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（桌面打开的软件做设计→desktop，前端 3015）"
+    },
     {
       "hash": "0e4ef65",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "a4cd9d6",
       "date": "2026-12-11",
       "subject": "docs(qa): 刷新质量底账（Git 1120，含桌面路由三入口覆盖 d9aa7eb）"
-    },
-    {
-      "hash": "d9aa7eb",
-      "date": "2026-12-11",
-      "subject": "fix(desktop): 开发者输入框补桌面路由——orchestrator.dispatch 入口加 desktop 检测"
-    },
-    {
-      "hash": "58d485f",
-      "date": "2026-12-11",
-      "subject": "fix(desktop): 网页输入框路径补上桌面路由——「操作桌面软件」不再误进代码流"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 11
+      "n": 13
     }
   ],
   "tags": [
