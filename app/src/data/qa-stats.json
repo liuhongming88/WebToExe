@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 14:31",
+  "generatedAt": "2026-12-11 16:48",
   "rustTests": 1378,
   "rustIgnored": 42,
   "frontendTests": 3019,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1135,
-  "commitsLast7d": 127,
-  "commitsToday": 18,
+  "gitCommits": 1138,
+  "commitsLast7d": 130,
+  "commitsToday": 21,
   "recentCommits": [
+    {
+      "hash": "0d2236e",
+      "date": "2026-12-11",
+      "subject": "docs(agents): cargo test --all-targets 需加 -j 1——并行编译内存峰值会崩 rustc（真机 12-11）"
+    },
+    {
+      "hash": "9923760",
+      "date": "2026-12-11",
+      "subject": "perf(ui): 项目文件树加 content-visibility 虚拟化等价物——上万文件不卡"
+    },
+    {
+      "hash": "6263bac",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（list_user_dir 素材定位工具，Rust 1336 / 工具 60）"
+    },
     {
       "hash": "7b6c8a4",
       "date": "2026-12-11",
@@ -56,27 +71,12 @@
       "hash": "82be6f9",
       "date": "2026-12-11",
       "subject": "docs(qa): 刷新底账（桌面打开的软件做设计→desktop，前端 3015）"
-    },
-    {
-      "hash": "0e4ef65",
-      "date": "2026-12-11",
-      "subject": "fix(brain): 「桌面打开的 X 软件做设计」判 desktop——副脑提示词强化 + 正则 A4b 兜底"
-    },
-    {
-      "hash": "b5ae91d",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（Windows FFI 边界约定 + 默认冒烟测试，Rust 测试数更新）"
-    },
-    {
-      "hash": "e53aad7",
-      "date": "2026-12-11",
-      "subject": "test(desktop): 注册表枚举真机冒烟默认跑 + AGENTS.md §2.5 Windows FFI 边界约定"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-28",
-      "n": 8
+      "n": 3
     },
     {
       "date": "11-29",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 18
+      "n": 21
     }
   ],
   "tags": [
