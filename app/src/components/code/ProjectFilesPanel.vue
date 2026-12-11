@@ -1344,6 +1344,9 @@ onUnmounted(() => {
   font-size: 12.5px;
   cursor: pointer;
   white-space: nowrap;
+  /* 虚拟化等价物（成本≈0）：浏览器只渲染视口附近的行，上万文件不卡（#4 性能模式） */
+  content-visibility: auto;
+  contain-intrinsic-size: 24px;
 }
 .fp-row:hover { background: var(--ink-1); color: var(--t1); }
 .fp-row.active { background: var(--surface-2); color: var(--t1); }
