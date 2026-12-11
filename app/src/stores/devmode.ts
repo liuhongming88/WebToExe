@@ -1380,6 +1380,9 @@ export const useDevmodeStore = defineStore("devmode", {
             "delete_entry",
             "software_find",
             "list_user_dir",
+            // 能力缺口补全：搜 GitHub/DSH 找软件特定自动化增强（COM/VBA 驱动 CDR 等），安装经黄卡确认器
+            "scavenge_skill",
+            "dsh_market_search",
           ],
           // 工具白名单：桌面闭环只给真实桌面操作工具，禁止 write_text/shell_exec 等代码工具
           // 绕开真实键鼠/窗口/应用操作（真机 12-11：模型写 make_thumbs.ps1 缩略图脚本 → no_progress）

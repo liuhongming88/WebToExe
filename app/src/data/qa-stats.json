@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 20:19",
+  "generatedAt": "2026-12-11 20:24",
   "rustTests": 1382,
   "rustIgnored": 42,
   "frontendTests": 3021,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1144,
-  "commitsLast7d": 136,
-  "commitsToday": 27,
+  "gitCommits": 1145,
+  "commitsLast7d": 137,
+  "commitsToday": 28,
   "recentCommits": [
+    {
+      "hash": "9867e47",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（desktop_look 视觉推理兜底 + 4 测试，Rust 1382）"
+    },
     {
       "hash": "60ae6bc",
       "date": "2026-12-11",
@@ -66,11 +71,6 @@
       "hash": "6263bac",
       "date": "2026-12-11",
       "subject": "docs(qa): 刷新底账（list_user_dir 素材定位工具，Rust 1336 / 工具 60）"
-    },
-    {
-      "hash": "7b6c8a4",
-      "date": "2026-12-11",
-      "subject": "feat(desktop): list_user_dir 素材定位工具——操作桌面软件找素材的可靠通道"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 27
+      "n": 28
     }
   ],
   "tags": [

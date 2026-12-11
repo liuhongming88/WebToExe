@@ -1726,104 +1726,60 @@ description: 从零自研一个产品级应用——需求→技术选型→架�
 
 pub(super) const CDR_DESIGN_MD: &str = r#"---
 name: cdr_design
-description: 直接控制本机 CorelDRAW 排版——模板换内容、从零建版、批量改文字图注、导入图片、导出预览图。用户要求「CDR 排版 / CorelDRAW / 改 .cdr 内容 / 照着参考图复刻 / 海报换期」时使用。触发词：CDR、CorelDRAW、cdr 模板、.cdr 文件、宣传栏、海报排版。
+description: 用本平台桌面操作链操作本机 CorelDRAW 排版——模板换内容、从零建版、改文字图注、导入图片、导出。用户要求「CDR 排版 / CorelDRAW / 改 .cdr 内容 / 照着参考图复刻 / 海报换期」时使用。触发词：CDR、CorelDRAW、cdr 模板、.cdr 文件、宣传栏、海报排版。
 ---
 
 # 技能：CorelDRAW 排版（cdr_design）
 
-通用操作（打开软件/点菜单/导出）用 desktop_* 工具；精细排版（精确改文字/放形状/导入图/导出预览）用本技能的 Python（pywin32）COM。
+**通用桌面操作链**：用平台 `desktop_*` 工具真实操作本机 CorelDRAW（任意软件通用，不写脚本、不桥接 COM）。软件名 CorelDRAW / cdr，从用户句子里提取。
 
-## 前置检查
-- 本机已装 CorelDRAW（COM ProgID `CorelDRAW.Application`，实测版本 27.0）。
-- `python -c "import win32com.client"`：缺则 `pip install pywin32`。
-- **必须用 Python pywin32，不能用 PowerShell**：CorelDRAW 的 COM 在 PowerShell 的 IDispatch 绑定下 SaveAs 报「string→string 转换错」，Python 早绑定正常。
+## 链路（严格按序）
+1. **装了没**：`software_find` 查 CorelDRAW 是否已装（displayName/安装路径/版本）。未装 → 如实告知停止。
+2. **开了没**：`wait_for_window(title)` 或 `desktop_find` 按窗口标题/进程查。未开 → `open_app` 打开。
+3. **开了直接操作，先看软件内素材/可操作元素**：`desktop_snapshot`（有 UIA 拿 ref → `desktop_act`）或 `desktop_look`（自绘画布看图拿坐标 → `desktop_pointer` + `desktop_input`）——看现有文档/画布/菜单/工具栏，据此操作。
+4. **素材**：`list_user_dir` 列 Desktop/Pictures 定位本地图片（让用户确认或直接引用）；找不到 → `ask_user` 问素材目录。
+5. **做任务**：用 `desktop_*` 键鼠按用户要求排版（新建/打开文档、导入图、加文字、改文字、摆放、导出）。每步观察后再操作，不盲点。
 
-## 执行方式
-写一个 Python 脚本（.py），用 `win32com.client.gencache.EnsureDispatch`（早绑定）驱动 CorelDRAW，跑完必须 Quit 释放进程。
-
-## Python 代码范式（实测可用）
-```python
-import win32com.client as w
-app = w.gencache.EnsureDispatch("CorelDRAW.Application")  # 早绑定；晚绑定读不到 Font/Size
-app.Visible = False
-doc = app.CreateDocument()              # 新建；打开已有用 app.OpenDocument("模板.cdr")
-page = doc.Pages.Item(1)                # 第 1 页；几何量是文档单位(英寸)，原点左下
-layer = page.ActiveLayer
-t = layer.CreateArtisticText(50, 50, "标题文字")   # 加美术字(x, y, 文字)
-# 遍历改文字：Type 6 = 文本，段落结尾必须带 \r
-for i in range(1, page.Shapes.Count + 1):
-    s = page.Shapes.Item(i)
-    if int(s.Type) == 6:
-        s.Text.Story.Paragraphs.Item(1).Text = "新文字\r"
-layer.Import("图.png", 0, None)         # 导入位图(Filter=0，Options 必须 None)
-doc.SaveAs(r"C:\输出\成品.cdr")          # 保存；已存在路径会静默跳过，先删目标
-doc.Close(); app.Quit()
-```
-
-## 命令路由表（按用户诉求）
-| 诉求 | 做法 |
-|---|---|
-| 新建文档 | `app.CreateDocument()` |
-| 打开模板 | `app.OpenDocument("模板.cdr")` |
-| 加美术字 | `layer.CreateArtisticText(x, y, "文字")` |
-| 改文字 | `shape.Text.Story.Paragraphs.Item(k).Text = "...\r"` |
-| 导入图片 | `layer.Import("图.png", 0, None)` |
-| 保存 | `doc.SaveAs("路径.cdr")`（先删已存在目标） |
-| 导出预览图 | `doc.Export(out, 802, 2, opts, None)`（802=PNG，2=选区） |
-| 关闭 | `doc.Close(); app.Quit()` |
+## 排版要点（通用知识，用键鼠实现）
+- 新建/打开文档：菜单 文件→新建/打开，或 `open_app` 后看已打开文档。
+- 导入图片：菜单 文件→导入，或用 `desktop_input` 拖文件到画布；素材先 `list_user_dir` 定位。
+- 加/改文字：工具栏选文本工具（T）→ 点画布 → `desktop_input` type 输入；选中已有文字改内容。
+- 摆放/缩放：`desktop_pointer` 拖拽，或选中后 `desktop_input` 方向键微调。
+- 导出：菜单 文件→导出（选格式/路径），完成用 `desktop_snapshot` 核验。
 
 ## 硬性约束
-1. 必须用 Python pywin32 早绑定（`gencache.EnsureDispatch`），不用 PowerShell、不用晚绑定 Dispatch。
-2. 完成后必须 `Quit()` 释放进程，不留僵尸 CorelDRW.exe。
-3. 源文件只读：有模板先 Copy 成工作副本，全程只改副本，原件一个字节不动。
-4. SaveAs 到已存在路径会静默跳过（不报错也不覆盖），必须先删目标文件。
-5. 导出预览用 `doc.Export`（ExportBitmap / PublishToPDF 不可用，实测死路）。
-6. 完成报输出绝对路径与页数。
+1. 全程只用 `desktop_*` 工具 + `software_find` + `list_user_dir` + `ask_user` + `finish`；**禁止**写 Python/PowerShell/JSX 脚本、禁止 COM/JSX 桥接。
+2. 源文件只读：有模板先复制成工作副本，全程只改副本，原件不动。
+3. 完成报输出绝对路径与页数（或导出预览图路径）。
 "#;
 
 pub(super) const AI_DESIGN_MD: &str = r#"---
 name: ai_design
-description: 直接控制本机 Adobe Illustrator 做矢量设计——新建画板、加文字/图形、批量生成、导出 AI/PDF。用户要求「AI 矢量 / Illustrator / 做 logo / 矢量海报 / 画矢量图」时使用。触发词：Illustrator、AI 矢量、ai、矢量图、logo。
+description: 用本平台桌面操作链操作本机 Adobe Illustrator 做矢量设计——新建画板、加文字/图形、批量生成、导出 AI/PDF。用户要求「AI 矢量 / Illustrator / 做 logo / 矢量海报 / 画矢量图」时使用。触发词：Illustrator、AI 矢量、ai、矢量图、logo。
 ---
 
 # 技能：Illustrator 矢量设计（ai_design）
 
-通用操作（打开软件/点菜单）用 desktop_* 工具；精细矢量设计用本技能的 PowerShell COM（COM ProgID `Illustrator.Application`，实测版本 30.0.0）。
+**通用桌面操作链**：用平台 `desktop_*` 工具真实操作本机 Illustrator（任意软件通用，不写脚本、不桥接 COM）。软件名 Illustrator / AI，从用户句子里提取。
 
-## 前置检查
-- 本机已装 Illustrator（COM ProgID `Illustrator.Application` 已实测可用）。
+## 链路（严格按序）
+1. **装了没**：`software_find` 查 Illustrator 是否已装（displayName/安装路径/版本）。未装 → 如实告知停止。
+2. **开了没**：`wait_for_window(title)` 或 `desktop_find` 按窗口标题/进程查。未开 → `open_app` 打开。
+3. **开了直接操作，先看软件内素材/可操作元素**：`desktop_snapshot`（有 UIA 拿 ref → `desktop_act`）或 `desktop_look`（自绘画板看图拿坐标 → `desktop_pointer` + `desktop_input`）——看现有画板/文字/图形/工具栏，据此操作。
+4. **素材**：`list_user_dir` 列 Desktop/Pictures 定位本地图片（让用户确认或直接引用）；找不到 → `ask_user` 问素材目录。
+5. **做任务**：用 `desktop_*` 键鼠按用户要求做矢量设计（新建画板、加文字、加图形、批量生成、导出）。每步观察后再操作，不盲点。
 
-## 执行方式
-写一个 PowerShell 脚本（.ps1），用 COM 驱动 Illustrator，跑完必须 Quit 释放进程。
-
-## PowerShell 代码范式（实测可用）
-```powershell
-$ai = New-Object -ComObject Illustrator.Application
-$ai.Visible = $false
-$doc = $ai.Documents.Add()          # 新建文档（默认一个画板）
-$tf = $doc.TextFrames.Add()         # 加文字框
-$tf.Contents = "标题文字"
-$tf.Top = 100; $tf.Left = 100       # 位置（单位：点）
-$doc.SaveAs("C:\输出\成品.ai")       # 保存 AI 源文件
-$doc.Close(2)                        # 关闭（2 = 不保存修改）
-$ai.Quit()
-```
-
-## 命令路由表（按用户诉求）
-| 诉求 | 做法 |
-|---|---|
-| 新建文档 | `$doc = $ai.Documents.Add()` |
-| 加文字 | `$tf = $doc.TextFrames.Add(); $tf.Contents = "..."` |
-| 定位文字 | `$tf.Top = 100; $tf.Left = 100` |
-| 保存 AI | `$doc.SaveAs("路径.ai")` |
-| 关闭 | `$doc.Close(2); $ai.Quit()` |
+## 排版要点（通用知识，用键鼠实现）
+- 新建画板：菜单 文件→新建，或 `open_app` 后看已打开画板。
+- 加文字：工具栏选文字工具（T）→ 点画板 → `desktop_input` type 输入。
+- 加图形：工具栏选形状/钢笔工具 → 点画板 → `desktop_pointer` 拖拽/点击。
+- 定位：`desktop_pointer` 拖拽，或选中后 `desktop_input` 方向键微调。
+- 导出：菜单 文件→导出（选格式/路径），完成用 `desktop_snapshot` 核验。
 
 ## 硬性约束
-1. COM 后台自动化设 `Visible = $false`，完成后必须 `Quit()` 释放进程。
-2. 中文路径用绝对路径，UTF-8 无乱码。
-3. 修改已有文件前先复制备份（COM 修改不可回滚）。
-4. 精细图形（路径/钢笔/复杂形状）的 COM 对象模型较复杂，简单排版用上面范式；复杂矢量图建议先生成 SVG 再导入。
-5. 完成报输出绝对路径。
+1. 全程只用 `desktop_*` 工具 + `software_find` + `list_user_dir` + `ask_user` + `finish`；**禁止**写 PowerShell/Python/JSX 脚本、禁止 COM/JSX 桥接。
+2. 修改已有文件前先复制备份（键鼠操作可撤销但先备份更稳）。
+3. 完成报输出绝对路径。
 "#;
 
 pub(super) const OPENMOTION_VIDEO_MD: &str = r#"---
@@ -1946,50 +1902,30 @@ description: 最小改动纪律——写代码前先划范围，再走六级阶�
 
 pub(super) const PS_DESIGN_MD: &str = r#"---
 name: ps_design
-description: 直接控制本机 Adobe Photoshop 做图像处理——批量缩放/导出、图层操作、格式转换。用户要求「PS / Photoshop / 修图 / 批量改图 / 分层导出」时使用。触发词：PS、Photoshop、修图、批处理、分层、psd、批量导出。
+description: 用本平台桌面操作链操作本机 Adobe Photoshop 做图像处理——批量缩放/导出、图层操作、格式转换。用户要求「PS / Photoshop / 修图 / 批量改图 / 分层导出」时使用。触发词：PS、Photoshop、修图、批处理、分层、psd、批量导出。
 ---
 
 # 技能：Photoshop 图像处理（ps_design）
 
-Photoshop 的 COM 接口很弱（只能开/关文件、跑预录动作），精细图层/像素操作用 **JSX 脚本**（PS 自带「文件→脚本」执行，零下载零依赖）。通用操作（打开软件/点菜单）用 desktop_* 工具，精细处理用 JSX。
+**通用桌面操作链**：用平台 `desktop_*` 工具真实操作本机 Photoshop（任意软件通用，不写脚本、不桥接 JSX/COM）。软件名 Photoshop / PS，从用户句子里提取。
 
-## 前置检查
-- 本机已装 Photoshop（`C:\Program Files\Adobe\Adobe Photoshop 2026`）。
+## 链路（严格按序）
+1. **装了没**：`software_find` 查 Photoshop 是否已装（displayName/安装路径/版本）。未装 → 如实告知停止。
+2. **开了没**：`wait_for_window(title)` 或 `desktop_find` 按窗口标题/进程查。未开 → `open_app` 打开。
+3. **开了直接操作，先看软件内素材/可操作元素**：`desktop_snapshot`（有 UIA 拿 ref → `desktop_act`）或 `desktop_look`（自绘画布看图拿坐标 → `desktop_pointer` + `desktop_input`）——看现有文档/图层/工具栏，据此操作。
+4. **素材**：`list_user_dir` 列 Desktop/Pictures 定位本地图片（让用户确认或直接引用）；找不到 → `ask_user` 问素材目录。
+5. **做任务**：用 `desktop_*` 键鼠按用户要求修图（批量打开、缩放、导出、图层重命名）。每步观察后再操作，不盲点。
 
-## 执行方式
-写一个 .jsx 脚本，通过 PS 的脚本引擎执行（PS COM 的 DoJavaScript 方法，或 desktop_* 打开 PS 后「文件→脚本→浏览」）。
-
-## JSX 代码范式
-```javascript
-// 批量缩放并导出 JPEG（JSX 是 ECMAScript 3，禁用 let/const/箭头函数/模板字符串）
-var src = Folder.selectDialog("选源文件夹");
-var dst = Folder.selectDialog("选目标文件夹");
-var files = src.getFiles(/\.(jpg|jpeg|png|tif)$/i);
-for (var i = 0; i < files.length; i++) {
-    var doc = app.open(files[i]);
-    doc.resizeImage(1200, null, null, ResampleMethod.BICUBIC);  // 宽 1200，等比
-    var out = new File(dst + "/" + doc.name.replace(/\.[^.]+$/, "") + ".jpg");
-    var opt = new JPEGSaveOptions(); opt.quality = 8;
-    doc.saveAs(out, opt, true);
-    doc.close(SaveOptions.DONOTSAVECHANGES);
-}
-alert("完成 " + files.length + " 张");
-```
-
-## 命令路由表（按用户诉求）
-| 诉求 | 做法 |
-|---|---|
-| 批量缩放 | `doc.resizeImage(w, h, null, ResampleMethod.BICUBIC)` |
-| 导出 JPEG | `doc.saveAs(f, new JPEGSaveOptions(), true)` |
-| 导出 PNG | `doc.saveAs(f, new PNGSaveOptions(), true)` |
-| 关闭文档 | `doc.close(SaveOptions.DONOTSAVECHANGES)` |
-| 遍历图层 | `doc.layers` |
+## 修图要点（通用知识，用键鼠实现）
+- 打开图：菜单 文件→打开，或 `open_app` 后拖文件到画布；素材先 `list_user_dir` 定位。
+- 批量：用 `desktop_input` 快捷键（Ctrl+O 打开、Ctrl+S 保存、Ctrl+Shift+S 另存），逐个文件处理。
+- 缩放/修图：菜单 图像→图像大小，或用 `desktop_input` 快捷键；图层在右侧面板点选。
+- 导出：菜单 文件→导出（选格式/路径），完成用 `desktop_snapshot` 核验。
 
 ## 硬性约束
-1. JSX 是 ECMAScript 3，禁用 let/const/箭头函数/模板字符串（会直接报语法错）。
-2. 处理前复制原图备份，批处理不可回滚。
-3. 大图批处理注意内存；PS 卡死时用 desktop_* 关进程。
-4. 完成报输出绝对路径与处理数量。
+1. 全程只用 `desktop_*` 工具 + `software_find` + `list_user_dir` + `ask_user` + `finish`；**禁止**写 JSX/PowerShell/Python 脚本、禁止 JSX/COM 桥接。
+2. 处理前先备份原图数据（可撤销但不赌）。
+3. 完成报输出绝对路径与处理张数。
 "#;
 
 pub(super) const SEEDANCE_DIRECTOR_MD: &str = r#"---
