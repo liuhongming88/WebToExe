@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-11 19:25",
-  "rustTests": 1378,
+  "generatedAt": "2026-12-11 20:19",
+  "rustTests": 1382,
   "rustIgnored": 42,
   "frontendTests": 3021,
   "specFiles": 277,
@@ -8,9 +8,9 @@
   "toolCount": 60,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242594,
+  "codeLines": 242641,
   "frontendLines": 118752,
-  "rustLines": 123842,
+  "rustLines": 123889,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1142,
-  "commitsLast7d": 134,
-  "commitsToday": 25,
+  "gitCommits": 1144,
+  "commitsLast7d": 136,
+  "commitsToday": 27,
   "recentCommits": [
+    {
+      "hash": "60ae6bc",
+      "date": "2026-12-11",
+      "subject": "fix(desktop): desktop_look 视觉路径对推理模型不通——reasoning_effort:none + max_tokens 4000 "
+    },
+    {
+      "hash": "ec872ea",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（桌面闭环工具白名单，前端 3021）"
+    },
     {
       "hash": "0083817",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "7b6c8a4",
       "date": "2026-12-11",
       "subject": "feat(desktop): list_user_dir 素材定位工具——操作桌面软件找素材的可靠通道"
-    },
-    {
-      "hash": "7593eda",
-      "date": "2026-12-11",
-      "subject": "docs(ffi): Win32 FFI 正确姿势参考笔记（rustyfiles 对照）+ AGENTS §2.6 异步 IO 约定"
-    },
-    {
-      "hash": "8936c22",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（dispatch 级副脑-first 派发测试，前端 3019）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 25
+      "n": 27
     }
   ],
   "tags": [
