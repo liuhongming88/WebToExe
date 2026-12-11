@@ -458,7 +458,33 @@ export const DESKTOP_OPERATE_SYSTEM = [
   "5. 用户拒绝授权时不要绕过或重复重试，改为说明原因并停止；",
   "6. 操作后用 desktop_snapshot 或再次定位核验结果，最后用 finish 收尾，用一两句话说明实际做了什么。",
   "铁律：本通道不写代码、不编译；用户要写程序请走代码任务。",
+  "工具边界（硬）：本轮**只允许** DESKTOP_OPERATE_TOOLS 里的真实桌面操作工具（desktop_pointer/snapshot/find/look/act/input、open_app、wait_for_window、move_file/delete_entry、software_find/list_user_dir、finish/ask_user/load_tool）；**严禁**用 write_text/write_file/shell_exec/everything_search/web_search 等代码/脚本/联网工具代替真实桌面操作——图片直接导入目标软件（CorelDRAW 等）排版，**无需**生成缩略图/预处理脚本。",
 ].join("\n");
+
+/** 桌面操作闭环的**工具白名单**：只给真实桌面操作工具，绝不含 write_text/shell_exec 等代码工具——
+ * 否则模型会退化成「写脚本代做」，绕开真实键鼠/窗口/应用操作（真机 12-11：模型用 write_text
+ * + shell_exec 生成 make_thumbs.ps1 缩略图脚本，被 GUARDIAN 拦截 + no_progress 中断）。 */
+export const DESKTOP_OPERATE_TOOLS = [
+  // 眼（只读）
+  "desktop_pointer",
+  "desktop_snapshot",
+  "desktop_find",
+  "desktop_look",
+  "wait_for_window",
+  // 手（写，走审批）
+  "desktop_act",
+  "desktop_input",
+  "open_app",
+  // 文件（只读/受控）
+  "move_file",
+  "delete_entry",
+  "software_find",
+  "list_user_dir",
+  // 控制（必须保留）
+  "finish",
+  "ask_user",
+  "load_tool",
+];
 
 /** 混合任务（代码 + OS 操作）时追加到代码闭环系统提示的能力说明 */
 export const DESKTOP_OPERATE_PROMPT = [

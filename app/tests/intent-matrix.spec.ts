@@ -18,6 +18,46 @@ import {
 import { classifyTask, MCP_INTENT_RE } from "../src/stores/orchestrator";
 import { classifyIntent } from "../src/utils/intentClassifier";
 import { resolveMention, stationHandlesOwn, STATION_DUTY, type EmployeeMeta } from "../src/stores/employee";
+import { DESKTOP_OPERATE_TOOLS } from "../src/stores/devmodePure";
+
+describe("DESKTOP_OPERATE_TOOLS 白名单（桌面闭环只给真实桌面操作工具）", () => {
+  it("含核心桌面工具（open_app/desktop_*/software_find/list_user_dir/控制工具）", () => {
+    for (const t of [
+      "open_app",
+      "desktop_act",
+      "desktop_input",
+      "desktop_snapshot",
+      "desktop_pointer",
+      "desktop_look",
+      "desktop_find",
+      "software_find",
+      "list_user_dir",
+      "move_file",
+      "delete_entry",
+      "finish",
+      "ask_user",
+      "load_tool",
+    ]) {
+      expect(DESKTOP_OPERATE_TOOLS).toContain(t);
+    }
+  });
+  it("绝不含代码/脚本/联网工具（模型不得用它们绕开真实桌面操作）", () => {
+    for (const t of [
+      "write_text",
+      "write_file",
+      "shell_exec",
+      "everything_search",
+      "web_search",
+      "read_file",
+      "grep",
+      "list_dir",
+      "apply_patch",
+      "compile",
+    ]) {
+      expect(DESKTOP_OPERATE_TOOLS).not.toContain(t);
+    }
+  });
+});
 
 const REGISTRY = resolve(__dirname, "../public/agent_registry.json");
 const EXPERTS = resolve(__dirname, "../public/experts.json");
