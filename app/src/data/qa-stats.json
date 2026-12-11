@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 16:48",
+  "generatedAt": "2026-12-11 17:30",
   "rustTests": 1378,
   "rustIgnored": 42,
   "frontendTests": 3019,
@@ -8,8 +8,8 @@
   "toolCount": 60,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242563,
-  "frontendLines": 118721,
+  "codeLines": 242565,
+  "frontendLines": 118723,
   "rustLines": 123842,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1138,
-  "commitsLast7d": 130,
-  "commitsToday": 21,
+  "gitCommits": 1140,
+  "commitsLast7d": 132,
+  "commitsToday": 23,
   "recentCommits": [
+    {
+      "hash": "0cd35fa",
+      "date": "2026-12-11",
+      "subject": "fix(desktop): everything_search 失败引导 list_user_dir + 素材定位提示词硬约束"
+    },
+    {
+      "hash": "70adfff",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（全量测试 -j1 固化 + 新提交）"
+    },
     {
       "hash": "0d2236e",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "2c8d94d",
       "date": "2026-12-11",
       "subject": "docs(qa): 刷新底账（用 X 桌面软件做 Y→desktop，前端 3017）"
-    },
-    {
-      "hash": "f469ab5",
-      "date": "2026-12-11",
-      "subject": "fix(brain): 「用 X 桌面软件做 Y」判 desktop——副脑规则 2 + 正则 A4c 兜底"
-    },
-    {
-      "hash": "82be6f9",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（桌面打开的软件做设计→desktop，前端 3015）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 21
+      "n": 23
     }
   ],
   "tags": [
