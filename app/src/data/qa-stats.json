@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 09:39",
+  "generatedAt": "2026-12-11 09:40",
   "rustTests": 1373,
   "rustIgnored": 41,
   "frontendTests": 3012,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1117,
-  "commitsLast7d": 109,
-  "commitsToday": 0,
+  "gitCommits": 1118,
+  "commitsLast7d": 110,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "ef9b52e",
+      "date": "2026-12-11",
+      "subject": "feat(desktop): 补齐「查已安装软件」能力——software_find 注册表 Uninstall 键遍历"
+    },
     {
       "hash": "feeb9d4",
       "date": "2026-12-10",
@@ -66,11 +71,6 @@
       "hash": "d6ba158",
       "date": "2026-12-09",
       "subject": "docs(qa): 校正质量底账提交计数（Git 1108，对齐 HEAD 59b9c37）"
-    },
-    {
-      "hash": "59b9c37",
-      "date": "2026-12-09",
-      "subject": "docs(qa): 刷新质量底账（技能大脑交付后：Rust 1366 / 前端 2998 / IPC 427 / 技能 40+80）\\n\\n怎么验证：npm r"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 0
+      "n": 1
     }
   ],
   "tags": [

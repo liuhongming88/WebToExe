@@ -584,6 +584,67 @@ export const useAgentStore = defineStore("agent", {
       void api.setWebTakeover(false).catch(() => {});
     },
 
+    /**
+     * 【桌面路由共用闸门】零 token 规则分类 + 副脑意图理解，判断「是否 OS 级桌面操作需求」。
+     * 返回 true 表示已接管（已切开发者模式并派发桌面闭环），调用方应 return；false 表示不是桌面需求。
+     * - desktop-only → 自动切开发者模式 + operate() 带过去执行（网页 AI 干不了真实键鼠）。
+     * - 正则漏判但副脑理解出 desktop（含对话上下文消歧义）→ 同样切过去。
+     * - hybrid（代码 + OS 混合）→ 弹确认框，用户同意才切；否则返回 false 走原代码流。
+     * 两个入口（onUserPrompt 主脑推理 / onWebSubmitIntent 网页输入框接管）必须都走这里，
+     * 否则网页输入框发的「操作桌面软件 xxx」会漏判、误进代码生成流水线（真机 12-11 复现）。
+     */
+    async maybeRouteDesktop(text: string): Promise<boolean> {
+      const execMode = classifyExecutionMode(text);
+      if (execMode === "desktop") {
+        const reason = explainExecutionMode("desktop", text);
+        useLogStore().push("SYS", `🔄 检测到 OS 级操作需求（网页 AI 无法执行），已自动切到开发者模式：${reason}`);
+        useToastStore().push(`已自动切换到开发者模式：${reason}`, 6000);
+        useDevmodeStore().setEnabled(true);
+        // 请求随切带过去执行（不再丢弃）：桌面闭环立即接手，用户无需重发
+        void useDevmodeStore().operate(text);
+        return true;
+      }
+      // 【意图理解优先】正则漏判（web）但副脑理解出 desktop（如桌面续话/补全句）→ 同样切开发者模式带过去。
+      // 副脑用对话上下文消歧义，能把「已经运行在桌面上」识别为桌面任务补全，而非孤立状态句。
+      if (execMode === "web" && !isPureChatTurn(text)) {
+        try {
+          const probed = await api.routeIntent(
+            text,
+            useRequirementStore().recentDialogue
+              .filter((x) => x.trim() !== text.trim())
+              .join("\n") || undefined,
+          );
+          if (probed && typeof probed === "object" && probed.intent_type === "desktop") {
+            useLogStore().push("SYS", "🔄 副脑意图=desktop（意图理解优先），已切到开发者模式并继续桌面操作");
+            useDevmodeStore().setEnabled(true);
+            void useDevmodeStore().operate(text);
+            return true;
+          }
+        } catch {
+          // 副脑不可用：保持正则结论，不阻断
+        }
+      }
+      if (execMode === "hybrid") {
+        const reason = explainExecutionMode("hybrid", text);
+        if (!useDevmodeStore().enabled) {
+          const confirmed = await dialogConfirm(
+            `这是「代码生成 + 操作系统操作」混合任务，网页 AI 只能写代码，无法操作真实键鼠。\n\n${reason}\n\n→ 切到开发者模式后，同一轮里既能写码编译，也能经审批操作桌面。`,
+            {
+              okLabel: "切到开发者模式",
+              cancelLabel: "只生成代码",
+            },
+          );
+          if (confirmed) {
+            useLogStore().push("SYS", "🔄 检测到混合任务，已自动切到开发者模式（用户确认）");
+            useDevmodeStore().setEnabled(true);
+            return true;
+          }
+        }
+        useLogStore().push("SYS", `⚠️ 既有代码又有 OS 操作 —— ${reason}（当前仅执行代码部分）`);
+      }
+      return false;
+    },
+
     /** 用户在网页里手动发送了需求：直接开始托管，不替用户再发一遍 */
     async onUserPrompt(p: WebAiUserPrompt) {
       let text = (p.text ?? "").trim();
@@ -630,58 +691,7 @@ export const useAgentStore = defineStore("agent", {
       // ⓪-P2：需求可执行性预检（零 token 规则分类，判断网页 AI 能不能干）
       //   desktop-only → 弹引导 + 自动切开发者模式（否则网页 AI 白跑一轮还以为系统坏了）
       //   hybrid（既有代码又有 OS 操作）→ 不阻断，提示主脑要同时用两边工具
-      {
-        const execMode = classifyExecutionMode(text);
-        if (execMode === "desktop") {
-          const reason = explainExecutionMode("desktop", text);
-          // 超出网页范围 → 平滑自动切开发者模式（不弹确认框）：网页 AI 干不了 OS 级操作，
-          // 让开发者模式（本地 SendInput 全链路）接管，给 toast + 日志即可。
-          useLogStore().push("SYS", `🔄 检测到 OS 级操作需求（网页 AI 无法执行），已自动切到开发者模式：${reason}`);
-          useToastStore().push(`已自动切换到开发者模式：${reason}`, 6000);
-          useDevmodeStore().setEnabled(true);
-          // 请求随切带过去执行（不再丢弃）：桌面闭环立即接手，用户无需重发
-          void useDevmodeStore().operate(text);
-          return;
-        }
-        // 【意图理解优先】正则漏判（web）但副脑理解出 desktop（如桌面续话/补全句）→ 同样切开发者模式带过去。
-        // 副脑用对话上下文消歧义，能把「已经运行在桌面上」识别为桌面任务补全，而非孤立状态句。
-        if (execMode === "web" && !isPureChatTurn(text)) {
-          try {
-            const probed = await api.routeIntent(
-              text,
-              useRequirementStore().recentDialogue
-                .filter((x) => x.trim() !== text.trim())
-                .join("\n") || undefined,
-            );
-            if (probed && typeof probed === "object" && probed.intent_type === "desktop") {
-              useLogStore().push("SYS", "🔄 副脑意图=desktop（意图理解优先），已切到开发者模式并继续桌面操作");
-              useDevmodeStore().setEnabled(true);
-              void useDevmodeStore().operate(text);
-              return;
-            }
-          } catch {
-            // 副脑不可用：保持正则结论，不阻断
-          }
-        }
-        if (execMode === "hybrid") {
-          const reason = explainExecutionMode("hybrid", text);
-          if (!useDevmodeStore().enabled) {
-            const confirmed = await dialogConfirm(
-              `这是「代码生成 + 操作系统操作」混合任务，网页 AI 只能写代码，无法操作真实键鼠。\n\n${reason}\n\n→ 切到开发者模式后，同一轮里既能写码编译，也能经审批操作桌面。`,
-              {
-                okLabel: "切到开发者模式",
-                cancelLabel: "只生成代码",
-              },
-            );
-            if (confirmed) {
-              useLogStore().push("SYS", "🔄 检测到混合任务，已自动切到开发者模式（用户确认）");
-              useDevmodeStore().setEnabled(true);
-              return;
-            }
-          }
-          useLogStore().push("SYS", `⚠️ 既有代码又有 OS 操作 —— ${reason}（当前仅执行代码部分）`);
-        }
-      }
+      if (await this.maybeRouteDesktop(text)) return;
       // 🚀 开发者模式物理隔离：网页需求事件一律忽略（所有请求只走外脑网关）
       if (useDevmodeStore().enabled) return;
       const log = useLogStore();
@@ -908,6 +918,10 @@ export const useAgentStore = defineStore("agent", {
       // 于是卡片「你的需求」永远显示「（未识别到文本）」，点选后组出
       // 「用 XXX 写个 YYY，需求：」空尾残句直接派发给网页（13:34 / 14:01 / 14:21 三次复现）。
       this.originalRequirement = text;
+      // 【桌面路由共用闸门】网页输入框接管路径同样走 desktop 检测：否则「操作桌面软件 xxx」
+      // 会漏判、误进 orchestrator 代码生成流水线（真机 12-11 复现：agent 反复自我怀疑生成 SVG/Python）。
+      // 已接管（切开发者模式 + operate）时本句不再进代码流，finally 仍会解锁网页发送。
+      if (await this.maybeRouteDesktop(text)) return;
       try {
         // 【真机 11-20 修复】先过澄清闸门、再派发。旧顺序是 dispatch 先跑完
         // （日志已打「代码生成中，已派发技能调度 Agent」），6 秒后才弹卡问交付形态，
