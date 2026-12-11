@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-11 11:08",
-  "rustTests": 1373,
-  "rustIgnored": 41,
+  "generatedAt": "2026-12-11 12:00",
+  "rustTests": 1374,
+  "rustIgnored": 42,
   "frontendTests": 3015,
   "specFiles": 277,
   "ipcCommands": 430,
   "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242339,
+  "codeLines": 242355,
   "frontendLines": 118675,
-  "rustLines": 123664,
+  "rustLines": 123680,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1122,
-  "commitsLast7d": 114,
-  "commitsToday": 5,
+  "gitCommits": 1124,
+  "commitsLast7d": 116,
+  "commitsToday": 7,
   "recentCommits": [
+    {
+      "hash": "f290e85",
+      "date": "2026-12-11",
+      "subject": "fix(desktop): software_find 注册表枚举 name_len 语义误用——明明装了却 found=false"
+    },
+    {
+      "hash": "cb18a34",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新质量底账（副脑-first 权威化后 Git 1121）"
+    },
     {
       "hash": "f2eb712",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "d26d036",
       "date": "2026-12-10",
       "subject": "docs(ui): 同步底账——前端 vitest 3011→3012（工具栏精简新增断言）"
-    },
-    {
-      "hash": "82b8529",
-      "date": "2026-12-10",
-      "subject": "feat(ui): 主界面工具栏精简——新手引导上移标题栏、删聊天切换与坞内引导按钮"
-    },
-    {
-      "hash": "4182a51",
-      "date": "2026-12-10",
-      "subject": "fix(kid): 物品拆解任意物品都拆成 3D 组件（不再只对闹钟/车/机器人出 3D）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 5
+      "n": 7
     }
   ],
   "tags": [
