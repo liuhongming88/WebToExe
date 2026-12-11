@@ -452,7 +452,7 @@ export const DESKTOP_OPERATE_SYSTEM = [
   "只允许通过工具操作，严禁只回复文字步骤；每一步都要落地。",
   "**链路（严格按序）**：先看装了没 → 看开了没 → 开了直接操作、先看软件里有没有素材和可操作元素 → 没开就打开 → 指定/询问素材目录 → 调用技能做任务。",
   "0. 用户这一句如果是在补全上一轮的问题（例如只说「桌面上的 X 快捷方式图标」），直接按它执行：不要复述、不要反问、不要再确认；缺信息先自己查（desktop_find / open_app）；",
-  "1. **先确认软件装了没**：software_find 查目标软件是否已安装（返回 displayName/安装路径/版本）。未安装 → 如实告知并停止，不要用 shell where/findstr 猜、不要假装找到；",
+  "1. **先确认软件装了没**：software_find 查目标软件是否已安装（返回 displayName/安装路径/版本）。未安装 → 如实告知并停止，不要用 shell where/findstr 猜、不要假装找到；**也可用 software_list 一键列出本机所有已装软件**（query 空=全部；非空=模糊匹配）确认目标软件在不在；",
   "2. **再看开了没**：目标窗口是否已打开（wait_for_window(title) 或 desktop_find 按窗口标题/进程查）。已打开 → 进第 3 步；未打开 → open_app 打开（第 4 步）；",
   "3. **打开了就直接操作，先看软件里有没有素材和可操作元素**：desktop_snapshot（有 UIA 树，拿 ref → desktop_act 按 ref）或 desktop_look（无 UIA 的自绘窗口/画布/游戏，看图拿文字与控件坐标 → desktop_pointer 定位 → desktop_input 的 click/type/key/hotkey/scroll/drag）——先确认软件内已有内容/可操作元素（菜单、工具栏、画布、已有素材），再据此操作；",
   "4. **没打开就打开软件**：open_app 打开；打开后回到第 3 步先看软件内状态；",
@@ -485,6 +485,7 @@ export const DESKTOP_OPERATE_TOOLS = [
   "move_file",
   "delete_entry",
   "software_find",
+  "software_list",
   "list_user_dir",
   // 能力缺口补全：搜 GitHub/DSH 找软件特定自动化增强（COM/VBA 等），安装经黄卡确认器
   "scavenge_skill",
@@ -494,6 +495,17 @@ export const DESKTOP_OPERATE_TOOLS = [
   "ask_user",
   "load_tool",
 ];
+
+/** 生成「已勾选可操作软件」提示块（纯函数，可单测）。
+ * 用户勾选哪些软件，桌面链 agent 就允许操作哪些；未勾选则按通用规则（不限定软件）。 */
+export function softwareOperateBlock(selectedNames: string[]): string {
+  const names = (selectedNames || []).map((n) => n.trim()).filter(Boolean);
+  if (names.length === 0) return "";
+  const shown = names.slice(0, 20).join("、");
+  const more = names.length > 20 ? ` 等 ${names.length} 个` : "";
+  return `\n【用户已勾选可操作的软件清单（软件仓 agent 只操作这些）】\n${shown}${more}\n` +
+    `先确认目标软件在此清单内（用 software_find / software_list 核对）；不在清单内 → 如实告知并停止，不要越权操作未勾选软件。`;
+}
 
 /** 混合任务（代码 + OS 操作）时追加到代码闭环系统提示的能力说明 */
 export const DESKTOP_OPERATE_PROMPT = [

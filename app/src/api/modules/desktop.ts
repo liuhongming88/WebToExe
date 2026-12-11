@@ -62,6 +62,18 @@ export const desktopApi = {
         uninstallKey: string;
       }>;
     }>("software_find", { name }),
+/** 枚举本机所有已安装软件（query 空=全部；非空=模糊匹配）——「一键列出已装软件 + 勾选」用，只读、不审批 */
+  softwareList: (query?: string, limit?: number) =>
+    invoke<{
+      found: boolean;
+      matches: Array<{
+        displayName: string;
+        displayVersion: string;
+        installLocation: string;
+        publisher: string;
+        uninstallKey: string;
+      }>;
+    }>("software_list", { query: query ?? null, limit: limit ?? null }),
 /** 列用户已知目录（Desktop/Pictures/Documents/Downloads）文件——素材定位用（只读、白名单限定，不受项目根沙箱限制） */
   listUserDir: (dir?: string, pattern?: string, limit?: number) =>
     invoke<{

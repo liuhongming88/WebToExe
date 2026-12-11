@@ -1793,6 +1793,27 @@ register(
 
 register(
   {
+    name: "software_list",
+    description:
+      "枚举本机所有已安装软件（注册表 Uninstall 键遍历，只读、不审批）。" +
+      "「一键列出已装软件 + 勾选」：query 空返回全部（截断到 limit，默认 300），" +
+      "非空走 software_find 的模糊匹配语义。用户勾选哪些软件，桌面链 agent 就能操作哪些。" +
+      "返回 displayName / displayVersion / installLocation / publisher。",
+    args: {
+      query: { type: "string", description: "过滤关键字（空=全部；非空=模糊匹配，如 CorelDRAW）", required: false },
+      limit: { type: "number", description: "最多返回条数（默认 300，上限 500）", required: false },
+    },
+    available: true,
+  },
+  async (args) => {
+    const q = typeof args.query === "string" && args.query.trim() ? args.query.trim() : "";
+    const lim = typeof args.limit === "number" ? args.limit : undefined;
+    return api.softwareList(q, lim);
+  },
+);
+
+register(
+  {
     name: "list_user_dir",
     description:
       "列用户已知目录（Desktop / Pictures / Documents / Downloads）的文件与子文件夹——「操作桌面软件找素材」的可靠通道。" +

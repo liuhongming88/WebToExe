@@ -29,6 +29,7 @@ import { useSkillsStore } from "../../stores/skills";
 import { usePluginStore } from "../../stores/pluginStore";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
+import SoftwareOperatePanel from "./SoftwareOperatePanel.vue";
 
 const discover = useDiscoverStore();
 const dev = useDevmodeStore();
@@ -73,8 +74,8 @@ const directErr = ref("");
 const sentinelEl = ref<HTMLElement | null>(null);
 
 // ---------- dshfind 面板：推荐 / 已安装 双 Tab ----------
-/** 当前面板 Tab：market=技能推荐（懒加载双源列表），installed=已安装（技能+插件管理） */
-const tab = ref<"market" | "installed">("market");
+/** 当前面板 Tab：market=技能推荐（懒加载双源列表），installed=已安装（技能+插件管理），software=已装软件勾选 */
+const tab = ref<"market" | "installed" | "software">("market");
 /** 正在卸载的 key（skill:name / plugin:id），防连点 */
 const uninstalling = ref("");
 
@@ -586,6 +587,9 @@ function installDshPlugin(p: DshPluginLite) {
           <div :class="['tab', { active: tab === 'installed' }]" @click="tab = 'installed'; refreshInstalled()">
             📦 已安装（{{ skills.list.length + pluginStore.plugins.length }}）
           </div>
+          <div :class="['tab', { active: tab === 'software' }]" @click="tab = 'software'">
+            🖥 已装软件
+          </div>
         </div>
 
         <!-- 推荐：AI 意愿搜索 + 精确搜索 + 手动直达 + 官方推荐 + 懒加载双源列表 -->
@@ -781,6 +785,11 @@ function installDshPlugin(p: DshPluginLite) {
         </template>
 
         </template>
+
+        <!-- 已装软件：一键列出 + 勾选（勾选后 agent 可操作） -->
+        <div v-else-if="tab === 'software'" class="software-pane">
+          <SoftwareOperatePanel />
+        </div>
 
         <!-- 已安装：角色技能 + 插件 管理面板 -->
         <div v-else class="installed-pane">

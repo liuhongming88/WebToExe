@@ -518,6 +518,82 @@ fn exec_software_find(_name: &str) -> Result<SoftwareFindResult, AppError> {
     Err(AppError::new("REG_UNSUPPORTED", "非 Windows 平台暂不支持软件安装查询"))
 }
 
+/// 枚举本机所有已安装软件（注册表 Uninstall 键遍历，只读、不审批）。
+/// 「一键列出已装软件」：用户勾选哪些，桌面链 agent 就能操作哪些。
+/// query 为空返回全部（截断到 limit，默认 300，上限 500）；非空走 software_find 模糊匹配语义。
+#[tauri::command]
+pub async fn software_list(
+    query: Option<String>,
+    limit: Option<u32>,
+) -> Result<SoftwareFindResult, AppError> {
+    exec_software_list(query.as_deref().unwrap_or(""), limit.unwrap_or(300))
+}
+
+#[cfg(windows)]
+fn exec_software_list(query: &str, limit: u32) -> Result<SoftwareFindResult, AppError> {
+    let needle = query.trim().to_lowercase();
+    let limit = limit.clamp(1, 500) as usize;
+    let roots = [
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    let mut matches: Vec<SoftwareMatch> = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for root in roots {
+        let Ok(subkeys) = enum_reg_subkeys(root) else { continue };
+        for sk in subkeys {
+            let full = format!("{root}\\{sk}");
+            let Ok(v) = exec_reg_read(&full) else { continue };
+            let get = |k: &str| -> String {
+                v.values
+                    .iter()
+                    .find(|x| x.name.eq_ignore_ascii_case(k))
+                    .map(|x| x.value.clone())
+                    .unwrap_or_default()
+            };
+            let display = get("DisplayName");
+            let version = get("DisplayVersion");
+            let location = get("InstallLocation");
+            let publisher = get("Publisher");
+            // 空 query = 列出全部；非空 = 复用模糊匹配语义
+            let hit = if needle.is_empty() {
+                !display.trim().is_empty() || !location.trim().is_empty()
+            } else {
+                software_entry_hits(&display, &location, &sk, &needle)
+            };
+            if !hit {
+                continue;
+            }
+            let dedup = (display.clone(), location.clone());
+            if !seen.contains(&dedup) {
+                seen.push(dedup);
+                matches.push(SoftwareMatch {
+                    display_name: display,
+                    display_version: version,
+                    install_location: location,
+                    publisher,
+                    uninstall_key: sk,
+                });
+            }
+            if matches.len() >= limit {
+                break;
+            }
+        }
+    }
+    // 有显示名的优先，按显示名排序（中文按码位，稳定可读）
+    matches.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    Ok(SoftwareFindResult {
+        found: !matches.is_empty(),
+        matches,
+    })
+}
+
+#[cfg(not(windows))]
+fn exec_software_list(_query: &str, _limit: u32) -> Result<SoftwareFindResult, AppError> {
+    Err(AppError::new("REG_UNSUPPORTED", "非 Windows 平台暂不支持软件安装查询"))
+}
+
 // ---------------------------------------------------------------------------
 // 用户已知目录列举（素材定位）：Desktop / Pictures / Documents / Downloads
 // 只读、不审批、白名单限定（不是「完全允许」）——「操作桌面软件找素材」的可靠通道。
@@ -979,6 +1055,27 @@ mod tests {
             with_display > 0,
             "注册表 Uninstall 键无任何可读 DisplayName（读值链路失效，name_len 语义误用类静默 bug）"
         );
+    }
+
+    /// software_list 枚举所有已装软件：正常装机必有条目，且每条的 display_name 可读。
+    /// 默认跑（不依赖特定软件）——「枚举链路失效」这类静默 bug 当场被测试抓住。
+    #[cfg(windows)]
+    #[test]
+    fn software_list_enumerates() {
+        let r = exec_software_list("", 300).expect("software_list 不应报错");
+        assert!(
+            r.found && r.matches.len() > 0,
+            "software_list 未枚举到任何已装软件（枚举链路失效）"
+        );
+        // 至少有若干条带 display_name（显示名是勾选 UI 的主展示字段）
+        let with_name = r.matches.iter().filter(|m| !m.display_name.trim().is_empty()).count();
+        assert!(
+            with_name > 0,
+            "software_list 枚举到的条目均无 display_name（读值链路失效）"
+        );
+        // 非空 query 走模糊匹配，且结果不超 limit
+        let q = exec_software_list("coreldraw", 50).expect("software_list 模糊匹配不应报错");
+        assert!(q.matches.len() <= 50, "software_list 超 limit");
     }
 
     /// 真机冒烟（#[ignore]，CI 不跑）：本机已装 CorelDRAW 时 software_find 必须命中。

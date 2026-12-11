@@ -79,6 +79,8 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
+import { softwareOperateBlock } from "./devmodePure";
+import { useSoftwareOperateStore } from "./softwareOperate";
 import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, DESKTOP_OPERATE_TOOLS, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, POSTER_SYSTEM, isPosterRequirement, sanitizePosterHtml, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest, projectSkeletonBlock } from "./devmodePure";
 import { extractHtml } from "./htmlDeck";
 import { useLivePreviewStore } from "./livePreview";
@@ -1360,7 +1362,7 @@ export const useDevmodeStore = defineStore("devmode", {
               : "当前权限：自动审批 —— 常规操作直接执行，高风险动作会弹确认框。";
         const envBlock = await envBlockFor(project.root || "", skills.language);
         const loop = await runModelToolLoop({
-          system: `${DESKTOP_OPERATE_SYSTEM}\n\n${permLine}\n\n${DESKTOP_LOOP_PROMPT}`,
+          system: `${DESKTOP_OPERATE_SYSTEM}\n\n${softwareOperateBlock(useSoftwareOperateStore().selectedNames)}\n\n${permLine}\n\n${DESKTOP_LOOP_PROMPT}`,
           user: `${req}\n\n${envBlock}`,
           history: this.history.map((m) => ({ ...m })),
           root: project.root || undefined,

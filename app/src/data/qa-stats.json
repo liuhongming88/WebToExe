@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 20:24",
+  "generatedAt": "2026-12-11 21:14",
   "rustTests": 1382,
   "rustIgnored": 42,
   "frontendTests": 3021,
@@ -8,9 +8,9 @@
   "toolCount": 60,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242641,
-  "frontendLines": 118752,
-  "rustLines": 123889,
+  "codeLines": 242589,
+  "frontendLines": 118764,
+  "rustLines": 123825,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1145,
-  "commitsLast7d": 137,
-  "commitsToday": 28,
+  "gitCommits": 1146,
+  "commitsLast7d": 138,
+  "commitsToday": 29,
   "recentCommits": [
+    {
+      "hash": "12cbe63",
+      "date": "2026-12-11",
+      "subject": "feat(desktop): 桌面操作链按用户6步链路重写 + 技能改通用 + 支持搜索安装软件特定增强"
+    },
     {
       "hash": "9867e47",
       "date": "2026-12-11",
@@ -66,11 +71,6 @@
       "hash": "9923760",
       "date": "2026-12-11",
       "subject": "perf(ui): 项目文件树加 content-visibility 虚拟化等价物——上万文件不卡"
-    },
-    {
-      "hash": "6263bac",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（list_user_dir 素材定位工具，Rust 1336 / 工具 60）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 28
+      "n": 29
     }
   ],
   "tags": [
