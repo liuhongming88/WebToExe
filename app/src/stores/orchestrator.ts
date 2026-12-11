@@ -14,6 +14,7 @@
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
 import { useLogStore } from "./log";
+import type { BrainActionHint } from "../utils/intentClassifier";
 import {
   classifyExecutionMode,
   classifyUserIntent,
@@ -855,23 +856,56 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       //    也绝不交给网页 AI（它没有本地权限，实测只会回"请在终端执行 codegraph status"）。
       if (MCP_INTENT_RE.test(body)) return await this.runMcpIntent(body);
 
-      // ⓪-P2 桌面操作需求：正则优先拦截（确定性，零 token），先于副脑 create 多步解析——
-      // 「操作桌面软件 xxx / 打开软件 / 点击屏幕」必须走 operate 桌面闭环，不写码不编译。
-      // 必须放在 classifyUserIntent / resolveIntent 之前：否则副脑把「设计一个传单模板」
-      // 解读成 2+ 步 CREATE 任务（drafts>=2 → startStructuredRun），绕过 generateWithTools
-      // 里的 desktop 检测，agent 在代码流里反复纠结用 SVG/Python 操作 CorelDRAW（真机 12-11）。
-      if (classifyExecutionMode(body) === "desktop") {
-        log.push(
-          "ORCHESTRATOR",
-          "👑 检测到桌面操作需求（OS 级，非代码）→ 桌面操作闭环：不写码、不编译",
-        );
-        const { useDevmodeStore } = await import("./devmode");
-        useDevmodeStore().setEnabled(true);
-        const pending = useDevmodeStore().operate(body);
-        if (wait) return await pending;
-        void pending;
-        this.running = false;
-        return true;
+      // ⓪-P2 桌面操作需求【副脑-first 权威化】：先问副脑（大模型语义理解），副脑判 desktop
+      // 且高置信（≥70）就直接接管；正则 classifyExecutionMode 只做「副脑不可用/低置信」兜底。
+      // 必须放在 classifyUserIntent / 下游 resolveIntent 之前：否则副脑把「设计一个传单模板」
+      // 解读成 2+ 步 CREATE（drafts>=2 → startStructuredRun），绕过桌面闭环（真机 12-11）。
+      // 这也让「已经运行在桌面上」「打开它」「用 CorelDRAW 搞张传单」这类正则漏判的
+      // 桌面续话/语义句，靠副脑上下文消歧义正确接管，不再进代码流绕圈。
+      {
+        let brainHint: BrainActionHint | null = null;
+        try {
+          const probed = await Promise.race([
+            api.routeIntent(
+              body,
+              useRequirementStore().recentDialogue
+                .filter((x) => x.trim() !== body.trim())
+                .join("\n") || undefined,
+            ),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+          ]);
+          if (probed && typeof probed === "object" && "intent_type" in probed) {
+            brainHint = {
+              intent_type: probed.intent_type,
+              action: probed.action || "",
+              target: probed.target || "",
+              confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
+              source: probed.source ?? "",
+              domain: probed.domain || "",
+              features: Array.isArray(probed.features) ? probed.features : [],
+              constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
+              goal: probed.goal || "",
+            };
+          }
+        } catch {
+          brainHint = null;
+        }
+        const execMode = classifyExecutionMode(body, brainHint);
+        if (execMode === "desktop") {
+          log.push(
+            "ORCHESTRATOR",
+            brainHint?.source === "brain" && brainHint.intent_type === "desktop"
+              ? "🧠 副脑意图=desktop（语义理解权威）→ 桌面操作闭环：不写码、不编译"
+              : "👑 检测到桌面操作需求（OS 级，非代码）→ 桌面操作闭环：不写码、不编译",
+          );
+          const { useDevmodeStore } = await import("./devmode");
+          useDevmodeStore().setEnabled(true);
+          const pending = useDevmodeStore().operate(body);
+          if (wait) return await pending;
+          void pending;
+          this.running = false;
+          return true;
+        }
       }
 
       log.push("ORCHESTRATOR", "👑 总控接管：正在为您拆解任务...", "info");

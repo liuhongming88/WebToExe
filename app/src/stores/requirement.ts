@@ -1275,9 +1275,22 @@ function head(text: string, n = 300): string {
  *   ③ 命中 CODE_ONLY_KEYWORDS 但未命中 DESKTOP_KEYWORDS → "web"
  *   ④ 两者都未命中 → "web"（保守：不阻断，让网页 AI 先试）
  */
-export function classifyExecutionMode(text: string): ExecutionMode {
+export function classifyExecutionMode(
+  text: string,
+  /** 副脑结果（可选）：副脑判 desktop（操作真实 OS/窗口/键鼠/已装软件）且高置信（≥70）时，
+   * 即使正则漏判也按桌面操作接管——「最大概率理解意图」：判断权交给大模型语义理解，
+   * 正则只做断网/低置信兜底，不再让关键词表抢跑。 */
+  brain?: BrainActionHint | null,
+): ExecutionMode {
   const h = head(String(text || ""));
   if (!h.trim()) return "web";
+
+  // 副脑-first：大模型明确理解是桌面操作且够自信 → 直接 desktop，正则降为兜底。
+  // 关键：覆盖「已经运行在桌面上」「打开它」「用 CorelDRAW 搞张传单」这类
+  // 正则漏判/无动词的桌面续话与语义句（真机 12-11 反复复现）。
+  if (brain?.intent_type === "desktop" && (brain.confidence ?? 0) >= 70) {
+    return "desktop";
+  }
 
   // 删除具体文件应走 delete_entry 工具闭环（.wte-quarantine 隔离区 + 审计），
   // 而不是被 A5 判成「打开桌面/文件管理器」的 OS 桌面操作——后者用 SendInput 模拟，

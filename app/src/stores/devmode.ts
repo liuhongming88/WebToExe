@@ -2259,10 +2259,9 @@ export const useDevmodeStore = defineStore("devmode", {
       if (isPosterRequirement(body) && !targetedRead && !destructiveFileIntent) {
         return this.posterOnly(req, failureBlock ?? undefined);
       }
-      const execMode = classifyExecutionMode(body);
       // 明确附加了项目目录/文件且要求分析：路径只是读取目标，不是「操作桌面」指令。
       // 必须直走源码分析通道，绝不能打开资源管理器、截图或点击窗口。
-      if (execMode === "desktop" && !targetedRead) return this.operate(req);
+      // （desktop 路由判定已下移到副脑查询之后，做副脑-first 权威化——见下方 brainHint 块）
       // 效率工具类诉求：不写代码，但要真实调用 everything_search / upscale_image /
       // tailscale_status 等工具。不能被 CHAT 短路成只回话。
       const utility = !WANTS_CODE_RE.test(body) && UTILITY_INTENT_RE.test(body);
@@ -2306,11 +2305,17 @@ export const useDevmodeStore = defineStore("devmode", {
           brainHint = null;
         }
       }
-      // 【意图理解优先】副脑判 desktop（操作真实桌面/窗口/键鼠/已装软件）→ 桌面操作闭环。
-      // 覆盖「已经运行在桌面上」这类正则漏判的桌面续话句——副脑用对话上下文消歧义后
-      // 能识别这是桌面任务补全，而不是孤立状态句。必须放在纯讨论/闲聊判定之前。
-      if (brainHint?.intent_type === "desktop" && !targetedRead && !destructiveFileIntent) {
-        this.log("sys", "[OS] 副脑意图=desktop（意图理解优先）→ 桌面操作闭环");
+      // 【副脑-first 权威化】desktop 路由：副脑（大模型语义理解）判 desktop 且高置信（≥70）
+      // 直接接管；正则 classifyExecutionMode 只做「副脑不可用/低置信」兜底。覆盖
+      // 「已经运行在桌面上」「打开它」「用 CorelDRAW 搞张传单」这类正则漏判的桌面续话/语义句。
+      const execMode = classifyExecutionMode(body, brainHint);
+      if (execMode === "desktop" && !targetedRead && !destructiveFileIntent) {
+        this.log(
+          "sys",
+          brainHint?.source === "brain" && brainHint.intent_type === "desktop"
+            ? "[OS] 副脑意图=desktop（语义理解权威）→ 桌面操作闭环"
+            : "[OS] 检测到桌面操作需求 → 桌面操作闭环",
+        );
         return this.operate(req);
       }
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。

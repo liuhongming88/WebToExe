@@ -354,6 +354,41 @@ describe("执行通道判定 V8.5：web / desktop / hybrid", () => {
   it("「点击屏幕上的按钮」反向语序也要认出是 OS 操作", () => {
     expect(classifyExecutionMode("点击屏幕上的登录按钮")).toBe("desktop");
   });
+  // 副脑-first 权威化：大模型判 desktop 且高置信（≥70）→ 直接 desktop，即使正则漏判
+  it("副脑判 desktop（高置信）覆盖正则漏判的桌面续话/语义句", () => {
+    expect(
+      classifyExecutionMode("已经运行在桌面上", {
+        intent_type: "desktop",
+        confidence: 88,
+        source: "brain",
+      }),
+    ).toBe("desktop");
+    expect(
+      classifyExecutionMode("打开它", {
+        intent_type: "desktop",
+        confidence: 90,
+        source: "brain",
+      }),
+    ).toBe("desktop");
+  });
+  it("副脑判 desktop 但低置信（<70）→ 不覆盖，交给正则（漏判则 web）", () => {
+    expect(
+      classifyExecutionMode("已经运行在桌面上", {
+        intent_type: "desktop",
+        confidence: 55,
+        source: "brain",
+      }),
+    ).toBe("web");
+  });
+  it("副脑判 code/chat 不误判成 desktop（语义权威不越界）", () => {
+    expect(
+      classifyExecutionMode("写个数据大屏", {
+        intent_type: "code",
+        confidence: 92,
+        source: "brain",
+      }),
+    ).toBe("web");
+  });
 });
 
 type DispatchedMode = "web" | "developer" | "hybrid";

@@ -133,7 +133,7 @@ import {
   lintSummary,
   WRITING_FOR_AGENTS_INJECTION,
 } from "../utils/skillsLint";
-import { classifyIntent, intentLogLine, shouldRunIntentClassifier } from "../utils/intentClassifier";
+import { classifyIntent, intentLogLine, shouldRunIntentClassifier, type BrainActionHint } from "../utils/intentClassifier";
 import {
   applyConversationDiscipline,
   CONVERSATION_MODE_LABEL,
@@ -594,35 +594,56 @@ export const useAgentStore = defineStore("agent", {
      * 否则网页输入框发的「操作桌面软件 xxx」会漏判、误进代码生成流水线（真机 12-11 复现）。
      */
     async maybeRouteDesktop(text: string): Promise<boolean> {
-      const execMode = classifyExecutionMode(text);
+      // 副脑-first 权威化：先问副脑（大模型语义理解，带对话上下文消歧义），
+      // 再交给 classifyExecutionMode(text, brainHint)——副脑判 desktop 且高置信（≥70）
+      // 直接接管；正则只做「副脑不可用/低置信」兜底。这样「已经运行在桌面上」「打开它」
+      // 「用 CorelDRAW 搞张传单」这类正则漏判的桌面续话/语义句也能正确走桌面闭环。
+      let brainHint: BrainActionHint | null = null;
+      if (!isPureChatTurn(text)) {
+        try {
+          const probed = await Promise.race([
+            api.routeIntent(
+              text,
+              useRequirementStore().recentDialogue
+                .filter((x) => x.trim() !== text.trim())
+                .join("\n") || undefined,
+            ),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+          ]);
+          if (probed && typeof probed === "object" && "intent_type" in probed) {
+            brainHint = {
+              intent_type: probed.intent_type,
+              action: probed.action || "",
+              target: probed.target || "",
+              confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
+              source: probed.source ?? "",
+              domain: probed.domain || "",
+              features: Array.isArray(probed.features) ? probed.features : [],
+              constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
+              goal: probed.goal || "",
+            };
+          }
+        } catch {
+          brainHint = null;
+        }
+      }
+      const execMode = classifyExecutionMode(text, brainHint);
       if (execMode === "desktop") {
-        const reason = explainExecutionMode("desktop", text);
-        useLogStore().push("SYS", `🔄 检测到 OS 级操作需求（网页 AI 无法执行），已自动切到开发者模式：${reason}`);
+        const byBrain = brainHint?.source === "brain" && brainHint.intent_type === "desktop";
+        const reason = byBrain
+          ? "副脑语义理解=desktop（操作真实桌面/窗口/键鼠/已装软件）"
+          : explainExecutionMode("desktop", text);
+        useLogStore().push(
+          "SYS",
+          byBrain
+            ? "🔄 副脑意图=desktop（语义理解权威），已切到开发者模式并继续桌面操作"
+            : `🔄 检测到 OS 级操作需求（网页 AI 无法执行），已自动切到开发者模式：${reason}`,
+        );
         useToastStore().push(`已自动切换到开发者模式：${reason}`, 6000);
         useDevmodeStore().setEnabled(true);
         // 请求随切带过去执行（不再丢弃）：桌面闭环立即接手，用户无需重发
         void useDevmodeStore().operate(text);
         return true;
-      }
-      // 【意图理解优先】正则漏判（web）但副脑理解出 desktop（如桌面续话/补全句）→ 同样切开发者模式带过去。
-      // 副脑用对话上下文消歧义，能把「已经运行在桌面上」识别为桌面任务补全，而非孤立状态句。
-      if (execMode === "web" && !isPureChatTurn(text)) {
-        try {
-          const probed = await api.routeIntent(
-            text,
-            useRequirementStore().recentDialogue
-              .filter((x) => x.trim() !== text.trim())
-              .join("\n") || undefined,
-          );
-          if (probed && typeof probed === "object" && probed.intent_type === "desktop") {
-            useLogStore().push("SYS", "🔄 副脑意图=desktop（意图理解优先），已切到开发者模式并继续桌面操作");
-            useDevmodeStore().setEnabled(true);
-            void useDevmodeStore().operate(text);
-            return true;
-          }
-        } catch {
-          // 副脑不可用：保持正则结论，不阻断
-        }
       }
       if (execMode === "hybrid") {
         const reason = explainExecutionMode("hybrid", text);
