@@ -33,6 +33,7 @@ vi.mock("../src/stores/log", () => ({
 }));
 
 vi.mock("../src/stores/requirement", () => ({
+  classifyExecutionMode: () => "web",
   classifyUserIntent: () => "CREATE",
   detectUnsupportedLanguage: () => null,
   isPureChatTurn: () => false,

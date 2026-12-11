@@ -16,6 +16,7 @@ vi.mock("../src/stores/trace", () => ({
 // 让总控看到"需求解析完成 + taskSpec 可用"，触发 Plan v1 播种
 vi.mock("../src/stores/requirement", () => ({
   // 总控会做统一意图判定；这里的用例都在「创建」语义下，固定返回 CREATE 即可
+  classifyExecutionMode: () => "web",
   classifyUserIntent: () => "CREATE",
   detectUnsupportedLanguage: () => null,
   isPureChatTurn: () => false,
@@ -106,6 +107,7 @@ describe("模块三 主链：orchestrator.dispatch 播种 Plan v1", () => {
       useDevmodeStore: () => ({ enabled: true, generate: vi.fn(), generateWithTools }),
     }));
     vi.doMock("../src/stores/requirement", () => ({
+      classifyExecutionMode: () => "web",
       classifyUserIntent: () => "CREATE",
       detectUnsupportedLanguage: () => null,
       isPureChatTurn: () => false,

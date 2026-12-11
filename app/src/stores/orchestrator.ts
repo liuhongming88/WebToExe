@@ -15,6 +15,7 @@ import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
 import { useLogStore } from "./log";
 import {
+  classifyExecutionMode,
   classifyUserIntent,
   detectUnsupportedLanguage,
   isPureChatTurn,
@@ -853,6 +854,25 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       // ⓪ 代码图谱 MCP 需求：**平台自己装、自己跑**，绝不进"写盘 + 编译"流水线，
       //    也绝不交给网页 AI（它没有本地权限，实测只会回"请在终端执行 codegraph status"）。
       if (MCP_INTENT_RE.test(body)) return await this.runMcpIntent(body);
+
+      // ⓪-P2 桌面操作需求：正则优先拦截（确定性，零 token），先于副脑 create 多步解析——
+      // 「操作桌面软件 xxx / 打开软件 / 点击屏幕」必须走 operate 桌面闭环，不写码不编译。
+      // 必须放在 classifyUserIntent / resolveIntent 之前：否则副脑把「设计一个传单模板」
+      // 解读成 2+ 步 CREATE 任务（drafts>=2 → startStructuredRun），绕过 generateWithTools
+      // 里的 desktop 检测，agent 在代码流里反复纠结用 SVG/Python 操作 CorelDRAW（真机 12-11）。
+      if (classifyExecutionMode(body) === "desktop") {
+        log.push(
+          "ORCHESTRATOR",
+          "👑 检测到桌面操作需求（OS 级，非代码）→ 桌面操作闭环：不写码、不编译",
+        );
+        const { useDevmodeStore } = await import("./devmode");
+        useDevmodeStore().setEnabled(true);
+        const pending = useDevmodeStore().operate(body);
+        if (wait) return await pending;
+        void pending;
+        this.running = false;
+        return true;
+      }
 
       log.push("ORCHESTRATOR", "👑 总控接管：正在为您拆解任务...", "info");
       // #22 统一优先级表：intent 是硬闸门，先判 intent 再决定要不要继续往下走。
