@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-11 10:37",
+  "generatedAt": "2026-12-11 11:08",
   "rustTests": 1373,
   "rustIgnored": 41,
-  "frontendTests": 3012,
+  "frontendTests": 3015,
   "specFiles": 277,
   "ipcCommands": 430,
   "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242266,
-  "frontendLines": 118602,
+  "codeLines": 242339,
+  "frontendLines": 118675,
   "rustLines": 123664,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1120,
-  "commitsLast7d": 112,
-  "commitsToday": 3,
+  "gitCommits": 1122,
+  "commitsLast7d": 114,
+  "commitsToday": 5,
   "recentCommits": [
+    {
+      "hash": "f2eb712",
+      "date": "2026-12-11",
+      "subject": "feat(brain): 副脑-first 权威化——大模型语义理解成为桌面意图唯一权威"
+    },
+    {
+      "hash": "a4cd9d6",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新质量底账（Git 1120，含桌面路由三入口覆盖 d9aa7eb）"
+    },
     {
       "hash": "d9aa7eb",
       "date": "2026-12-11",
@@ -61,22 +71,12 @@
       "hash": "4182a51",
       "date": "2026-12-10",
       "subject": "fix(kid): 物品拆解任意物品都拆成 3D 组件（不再只对闹钟/车/机器人出 3D）"
-    },
-    {
-      "hash": "150e3fa",
-      "date": "2026-12-10",
-      "subject": "feat(evolve): 平台启动后自动进化全链路——预检/自愈/last_auto/启动触发 + 沙箱产物修复"
-    },
-    {
-      "hash": "a70bc48",
-      "date": "2026-12-10",
-      "subject": "fix(tests): 3 个 IO 重测试文件改为文件级 60s 超时"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-28",
-      "n": 16
+      "n": 12
     },
     {
       "date": "11-29",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 3
+      "n": 5
     }
   ],
   "tags": [
