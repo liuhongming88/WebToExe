@@ -389,6 +389,16 @@ describe("执行通道判定 V8.5：web / desktop / hybrid", () => {
       }),
     ).toBe("web");
   });
+  // 正则 A4c 兜底：点名「用 X 桌面软件做 Y」→ desktop；编程语言不误伤
+  it("「用 cdr 排海报」点名桌面软件 → desktop（A4c 兜底）", () => {
+    expect(classifyExecutionMode("用cdr排一个海报高125cm宽80cm，要显目接地气")).toBe("desktop");
+    expect(classifyExecutionMode("用PS做张图")).toBe("desktop");
+    expect(classifyExecutionMode("用CorelDRAW设计个海报")).toBe("desktop");
+  });
+  it("「用 python 写爬虫」编程语言 → web，不误伤 A4c", () => {
+    expect(classifyExecutionMode("用python写个爬虫")).toBe("web");
+    expect(classifyExecutionMode("用C++写个游戏")).toBe("web");
+  });
 });
 
 type DispatchedMode = "web" | "developer" | "hybrid";

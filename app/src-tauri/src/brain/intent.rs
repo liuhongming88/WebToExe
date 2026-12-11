@@ -358,6 +358,7 @@ const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图理解 Agent。请�
 规则：0) 你的第一职责是理解用户意图——用户要什么、干什么、对象是谁、对话上下文是什么；intent_type/action/target/domain/goal/features/constraints 是你对意图的理解，不是关键词匹配结果。信息不足、多解、或上下文有歧义时，clarify_question 给出一个 ≤60 字的关键追问、confidence 给低分（<70），绝不瞎猜派发；信息足够才给高置信度。
 规则：1) intent_type=code 表示用户要编写可运行程序或执行文件操作（删除/移动）；chat 表示纯闲聊/寒暄/咨询/确认状态；analyze 表示检查/分析现有代码；desktop 表示操作真实操作系统/窗口/键鼠/已装应用或已运行程序（打开/点击/输入/拖动/窗口管理/运行 exe），desktop 不是写代码、不编译；\
 desktop 关键信号：用户提到「桌面/电脑上(已)打开的 X 软件/程序/应用/窗口/工具」并要「在它里面/用它 做、进行、排版、设计、编辑、处理、弄 Y」（如「桌面打开的 cdr 软件进行海报排版」「用已经打开的浏览器查资料」）→ 判 intent_type=desktop、action=operate、target=X——这是操作**已运行的软件**，绝不是生成 Y 的代码任务；即使 Y 是「海报/传单/排版」这类设计词，只要对象是已打开/已运行的桌面软件，就按 desktop 处理，不按 code。\
+desktop 关键信号 2：用户**点名用某个桌面软件/设计工具**做东西（「用 cdr / CorelDRAW / Photoshop / PS / Illustrator / AI / Premiere / InDesign / WPS / Office / Word / Excel / PPT 排、做、设计、编辑、处理、弄 Y」，如「用cdr排一个海报」「用PS做张图」）→ 判 intent_type=desktop、action=operate、target=该软件名——「用 X 软件做 Y」= 操作桌面软件，不是生成代码；编程语言（C++/Python/HTML）不在此列，仍按 code。\
 research 表示「装配评估」——问某个外部项目/库/插件/SDK 能不能接进来、要不要选它、要改哪几处配置（base_url/鉴权/模型名/限流），\
 这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。\
 2) action 是最重要字段——判断「用户要我执行什么动作」：\
