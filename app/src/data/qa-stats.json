@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11 09:40",
+  "generatedAt": "2026-12-11 10:37",
   "rustTests": 1373,
   "rustIgnored": 41,
   "frontendTests": 3012,
@@ -8,8 +8,8 @@
   "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242232,
-  "frontendLines": 118568,
+  "codeLines": 242266,
+  "frontendLines": 118602,
   "rustLines": 123664,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1118,
-  "commitsLast7d": 110,
-  "commitsToday": 1,
+  "gitCommits": 1120,
+  "commitsLast7d": 112,
+  "commitsToday": 3,
   "recentCommits": [
+    {
+      "hash": "d9aa7eb",
+      "date": "2026-12-11",
+      "subject": "fix(desktop): 开发者输入框补桌面路由——orchestrator.dispatch 入口加 desktop 检测"
+    },
+    {
+      "hash": "58d485f",
+      "date": "2026-12-11",
+      "subject": "fix(desktop): 网页输入框路径补上桌面路由——「操作桌面软件」不再误进代码流"
+    },
     {
       "hash": "ef9b52e",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "a70bc48",
       "date": "2026-12-10",
       "subject": "fix(tests): 3 个 IO 重测试文件改为文件级 60s 超时"
-    },
-    {
-      "hash": "14a49b5",
-      "date": "2026-12-09",
-      "subject": "fix(brain): 对照需求补齐差距——repo3 市场命中注入模型提示 + shortdrama 预留说明"
-    },
-    {
-      "hash": "d6ba158",
-      "date": "2026-12-09",
-      "subject": "docs(qa): 校正质量底账提交计数（Git 1108，对齐 HEAD 59b9c37）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 1
+      "n": 3
     }
   ],
   "tags": [
