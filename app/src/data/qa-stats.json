@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-11 12:00",
-  "rustTests": 1374,
+  "generatedAt": "2026-12-11 12:18",
+  "rustTests": 1375,
   "rustIgnored": 42,
   "frontendTests": 3015,
   "specFiles": 277,
@@ -8,9 +8,9 @@
   "toolCount": 59,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242355,
+  "codeLines": 242387,
   "frontendLines": 118675,
-  "rustLines": 123680,
+  "rustLines": 123712,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1124,
-  "commitsLast7d": 116,
-  "commitsToday": 7,
+  "gitCommits": 1126,
+  "commitsLast7d": 118,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "e53aad7",
+      "date": "2026-12-11",
+      "subject": "test(desktop): 注册表枚举真机冒烟默认跑 + AGENTS.md §2.5 Windows FFI 边界约定"
+    },
+    {
+      "hash": "0345377",
+      "date": "2026-12-11",
+      "subject": "docs(qa): 刷新底账（software_find name_len 修复，Rust ignored 41→42）"
+    },
     {
       "hash": "f290e85",
       "date": "2026-12-11",
@@ -61,16 +71,6 @@
       "hash": "feeb9d4",
       "date": "2026-12-10",
       "subject": "fix(desktop): 意图理解第一位——副脑理解 desktop 意图并派发桌面操作闭环"
-    },
-    {
-      "hash": "095c95d",
-      "date": "2026-12-10",
-      "subject": "feat(skills): 外部 5 仓库只取功能、不接入技能——并入 security-review/codebase-design"
-    },
-    {
-      "hash": "d26d036",
-      "date": "2026-12-10",
-      "subject": "docs(ui): 同步底账——前端 vitest 3011→3012（工具栏精简新增断言）"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 7
+      "n": 9
     }
   ],
   "tags": [
