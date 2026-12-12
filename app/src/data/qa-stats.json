@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-12 18:02",
+  "generatedAt": "2026-12-12 18:43",
   "rustTests": 1383,
   "rustIgnored": 42,
-  "frontendTests": 3059,
+  "frontendTests": 3065,
   "specFiles": 281,
   "ipcCommands": 432,
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 243996,
-  "frontendLines": 119542,
+  "codeLines": 244089,
+  "frontendLines": 119635,
   "rustLines": 124454,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1154,
-  "commitsLast7d": 129,
-  "commitsToday": 7,
+  "gitCommits": 1155,
+  "commitsLast7d": 130,
+  "commitsToday": 8,
   "recentCommits": [
+    {
+      "hash": "d86b309",
+      "date": "2026-12-12",
+      "subject": "feat(agent): 分析车道补齐证据纪律，让平台分析接近完整"
+    },
     {
       "hash": "7d0a6d6",
       "date": "2026-12-12",
@@ -66,17 +71,12 @@
       "hash": "12cbe63",
       "date": "2026-12-11",
       "subject": "feat(desktop): 桌面操作链按用户6步链路重写 + 技能改通用 + 支持搜索安装软件特定增强"
-    },
-    {
-      "hash": "9867e47",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（desktop_look 视觉推理兜底 + 4 测试，Rust 1382）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-29",
-      "n": 11
+      "n": 7
     },
     {
       "date": "11-30",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-12",
-      "n": 7
+      "n": 8
     }
   ],
   "tags": [

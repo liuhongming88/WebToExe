@@ -9,7 +9,7 @@ import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { markDevStreamBeat, resetDevStreamBeat } from "./devStreamBeat";
 // 报告数字出处审计：分析结论里的「行数/份数/测试数」必须有本轮工具证据
-import { auditReportNumbers, evidenceFooter, evidenceTextOf } from "../utils/evidenceGate";
+import { auditReportNumbers, evidenceFooter, evidenceTextOf, structuredNumbersOf } from "../utils/evidenceGate";
 import { isDashboardRequirement } from "./reqLastText";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
@@ -1797,7 +1797,9 @@ export const useDevmodeStore = defineStore("devmode", {
       const req = requirement.trim();
       const structured = options.structured === true;
       const allowedTools = structuredAllowedTools(options.allowedTools ?? [], STRUCTURED_ANALYSIS_TOOLS);
-      if (structured && (!allowedTools.has("finish") || !["list_dir", "read_file", "grep", "probe_command"].some((tool) => allowedTools.has(tool)))) {
+      // P1-4 最小授权：finish 必选 + 至少一个「真读」工具（list_dir/read_file/grep）；
+      // probe_command 只是可选增量，不能单独构成「能分析」的授权（否则 rg --files 就"完成"了）。
+      if (structured && (!allowedTools.has("finish") || !["list_dir", "read_file", "grep"].some((tool) => allowedTools.has(tool)))) {
         const error = "分析员工未获得只读工具与 finish 的最小授权，已停止且未调用模型";
         this.lastTaskOutcome = { ok: false, stopReason: "blocked", error, blockedReason: error };
         return false;
@@ -1864,36 +1866,48 @@ export const useDevmodeStore = defineStore("devmode", {
           : `本次只分析目录 ${analysisRoot}；所有 list_dir/read_file/grep 参数均使用相对该根的路径。`;
 
         // 阶段一 · 断言清单（独立一次无工具调用）：
-        // 分析报告「不完整」的根因不是读得少，而是没有待核实清单——读到什么就答什么。
+        // 分析报告「不完整的根因不是读得少，而是没有待核实清单——读到什么就答什么。
         // 先让模型把「这次要证实哪几条」写成断言，再带着清单进工具循环逐条取证。
-        // 失败/为空都直接跳过，绝不阻塞分析主流程。
+        // 失败/为空/超时/中止都直接跳过，绝不阻塞分析主流程（P1-1：15s 超时 + 中止检查）。
         let planBlock = "";
-        try {
-          this.beginStreamTurn();
-          const pr = await api.devChatWithTools(
-            [
-              {
-                role: "system",
-                content:
-                  "你是只读源码分析的规划员。只输出 4-10 行「待核实断言」，每行一个具体、可用工具证实或证伪的判断" +
-                  "（例如「README 声明的测试数是否与 package.json 脚本一致」「brain.rs 实际多少行」「updater 是否已实现」）。" +
-                  "不要输出分析结论、不要编造数字、不要输出代码；每行不超过 60 字。",
-              },
-              {
-                role: "user",
-                content: `分析请求：${req}\n\n分析根：${analysisRoot}${skeletonBlock ? `\n\n${skeletonBlock}` : ""}`,
-              },
-            ],
-            [],
-            1200,
-          );
-          const planText = String(pr.content ?? "").trim();
-          if (planText.length >= 20) {
-            planBlock = `【待核实断言（本次必须逐条取证；写在结论里的每条判断都要能对上其中一条）】\n${planText.slice(0, 1600)}`;
-            this.log("sys", `[ANALYZE] 断言清单：${planText.split(/\r?\n/).filter((l) => l.trim()).length} 条`);
+        if (options.signal?.aborted !== true) {
+          try {
+            const planCall = (async () => {
+              this.beginStreamTurn();
+              const pr = await api.devChatWithTools(
+                [
+                  {
+                    role: "system",
+                    content:
+                      "你是只读源码分析的规划员。只输出 4-10 行「待核实断言」，每行一个具体、可用工具证实或证伪的判断" +
+                      "（例如「README 声明的测试数是否与 package.json 脚本一致」「brain.rs 实际多少行」「updater 是否已实现」）。" +
+                      "不要输出分析结论、不要编造数字、不要输出代码；每行不超过 60 字。",
+                  },
+                  {
+                    role: "user",
+                    content: `分析请求：${req}\n\n分析根：${analysisRoot}${skeletonBlock ? `\n\n${skeletonBlock}` : ""}`,
+                  },
+                ],
+                [],
+                1200,
+              );
+              return String(pr.content ?? "").trim();
+            })();
+            // 断言是可选增益：网关挂起 180s×2 会拖死分析主流程，这里 15s 就放弃
+            const withTimeout = Promise.race([
+              planCall,
+              new Promise<"__timeout__">((resolve) => setTimeout(() => resolve("__timeout__"), 15_000)),
+            ]);
+            const planText = await withTimeout;
+            if (planText !== "__timeout__" && planText.length >= 20) {
+              planBlock = `【待核实断言（本次必须逐条取证；写在结论里的每条判断都要能对上其中一条）】\n${planText.slice(0, 1600)}`;
+              this.log("sys", `[ANALYZE] 断言清单：${planText.split(/\r?\n/).filter((l) => l.trim()).length} 条`);
+            } else if (planText === "__timeout__") {
+              this.log("warn", "[ANALYZE] 断言清单生成超时（15s），跳过直接取证");
+            }
+          } catch (e) {
+            this.log("warn", `[ANALYZE] 断言清单生成失败（继续直接取证）：${errMsg(e)}`);
           }
-        } catch (e) {
-          this.log("warn", `[ANALYZE] 断言清单生成失败（继续直接取证）：${errMsg(e)}`);
         }
 
         this.log("sys", `[ANALYZE] 只读工具闭环：${analysisRoot}（根已锁定，不修改左侧构建项目）`);
@@ -1997,7 +2011,11 @@ export const useDevmodeStore = defineStore("devmode", {
               const t = String(rr.content ?? "").trim();
               if (t.length >= 40 && !isPrefaceOnlyConclusion(t)) {
                 // 收口结论同样过一遍数字出处审计（弱模型最容易在收口时凭印象写数字）
-                const ra = auditReportNumbers(t, evidenceTextOf(loop.steps.map((s) => s.result)));
+                const ra = auditReportNumbers(
+                  t,
+                  evidenceTextOf(loop.steps.map((s) => s.result)),
+                  loop.steps.flatMap((s) => (s.result.ok ? structuredNumbersOf(s.result.data) : [])),
+                );
                 rescued = `${t}${evidenceFooter(ra)}`;
               }
             } catch (e2) {
@@ -2040,9 +2058,13 @@ export const useDevmodeStore = defineStore("devmode", {
         }
 
         const rawText = (loop.content ?? "").trim();
-        // 数字出处审计：结论里的计数类数字必须能在本轮工具输出中找到；
-        // 找不到的以页脚列出（不阻断交付，但把「没出处的数字」明确暴露给用户）。
-        const audit = auditReportNumbers(rawText, evidenceTextOf(loop.steps.map((s) => s.result)));
+        // 数字出处审计：结论里的计数类数字必须能在本轮证据中找到（结构化计数优先，
+        // 文本兜底只收「紧邻计数键/单位」的数字）；找不到的以页脚列出，不阻断交付。
+        const audit = auditReportNumbers(
+          rawText,
+          evidenceTextOf(loop.steps.map((s) => s.result)),
+          loop.steps.flatMap((s) => (s.result.ok ? structuredNumbersOf(s.result.data) : [])),
+        );
         const text = `${rawText}${evidenceFooter(audit)}`.trim();
         if (audit.total) {
           this.log(

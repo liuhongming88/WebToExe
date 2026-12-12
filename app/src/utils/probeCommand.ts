@@ -5,10 +5,15 @@
 //   测试通过数），模型只能凭记忆估，于是出现「298 行报成 305、48 个测试报成 27」这类错。
 //   本模块把「能跑但只读」的最小命令集放给模型，让数字由命令产出。
 //
-// 安全边界（三道）：
-//   1) 不经过 shell：直接 spawn 可执行文件 + argv，管道/重定向/命令串联一律拒；
-//   2) 可执行文件白名单：rg / findstr / where / git（只读子命令）/ npm（版本与 ls）；
-//   3) 危险参数拒绝：如 rg --pre（可执行外部程序）、git -c / --exec-path / --output。
+// 安全边界（2026-12-12 代码审查 P0-1 修正）：
+//   后端 multiend.rs 对 .cmd/.bat 走 `cmd.exe /C <resolved> <args>`（参数裸拼），
+//   对 .exe 走 `Command::new`（argv 直传，无 shell 解释）。因此：
+//     1) 白名单只允许 .exe 可执行（rg / findstr / where / git）；
+//     2) 任何 .cmd/.bat/.ps1/.com 及 npm/npx/yarn/pnpm/corepack 等垫片名一律拒绝——
+//        npm 解析到 npm.cmd → cmd.exe /C → 参数里的 `|` 会被当管道（已复现注入链）；
+//     3) 引号外的 `| & ; < > ^` 视为「管道/重定向意图」拒绝；引号内允许（exe argv 安全，
+//        且 rg 的 pattern 常含 `|` 交替、findstr 的 pattern 常含 `^`）；
+//     4) 任何位置禁 `\r\n`、反引号、`$(`（命令替换/换行注入）。
 
 export interface ProbeCommand {
   /** 可执行文件名（不含路径与 .exe） */
@@ -24,11 +29,22 @@ export type ProbeParseResult =
 /** 命令行总长上限：只读探针不需要长命令，超长直接拒，避免把整段脚本塞进来 */
 const MAX_COMMAND_CHARS = 500;
 
-/** shell 元字符：出现即拒（我们不走 shell，这些字符只会意味着用户/模型想串联命令） */
-const SHELL_META = /[|&;<>^%!`$\r\n]/;
+/** 引号外的 shell 元字符：出现即视为「管道/重定向/串联意图」→ 拒绝（我们不走 shell） */
+const PIPE_META = /[|&;<>^]/;
 
-/** 允许的可执行文件（展示用，也是白名单的唯一事实来源） */
-export const PROBE_BINARIES = ["rg", "findstr", "where", "git", "npm"] as const;
+/** 任何位置都禁止的控制/命令替换字符（换行注入、`$( )`、反引号） */
+const ALWAYS_BAN = /[\r\n\u0000]|`|\$\(/;
+
+/** 垫片名：解析到 PATH 里通常是 .cmd/.bat，会走 cmd.exe /C（参数裸拼 → 注入） */
+const SHIM_NAMES = new Set([
+  "npm", "npx", "yarn", "pnpm", "corepack", "cmd", "powershell", "pwsh", "bash", "sh",
+]);
+
+/** 垫片/脚本扩展名：直接拒绝 */
+const SHIM_EXT_RE = /\.(cmd|bat|ps1|com|vbs|js|mjs|sh)$/i;
+
+/** 允许的可执行文件（展示用，也是白名单的唯一事实来源）。必须是 .exe！ */
+export const PROBE_BINARIES = ["rg", "findstr", "where", "git"] as const;
 
 const GIT_READ_ONLY_SUBCOMMANDS = new Set([
   "status",
@@ -37,7 +53,6 @@ const GIT_READ_ONLY_SUBCOMMANDS = new Set([
   "show",
   "rev-parse",
   "ls-files",
-  "grep",
   "blame",
   "shortlog",
   "describe",
@@ -47,28 +62,30 @@ const GIT_READ_ONLY_SUBCOMMANDS = new Set([
   "diff-tree",
   "diff-index",
   "diff-files",
-  "config",
+  // 注意：grep / config 已移除——
+  //   git grep 支持 --open-files-in-pager / --ext-diff，可拉起外部进程（P1-5）；
+  //   git config 可写（--global/--add/--unset/--edit），非严格只读（P2-9）。
+  //   计数用 rg -c / git ls-files 已足够。
 ]);
 
-/** git 里会改变执行环境或写文件的参数 */
-const GIT_DENY_FLAG = /^(-c$|-c.+|-C$|-C.+|--exec-path(=|$)|--upload-pack(=|$)|--git-dir(=|$)|--work-tree(=|$)|--output(=|$))/;
+/** git 里会改变执行环境、写文件或拉起外部程序的参数 */
+const GIT_DENY_FLAG = /^(-c$|-c.+|-C$|-C.+|--exec-path(=|$)|--upload-pack(=|$)|--git-dir(=|$)|--work-tree(=|$)|--output(=|$)|--open-files-in-pager(=|$)|--ext-diff(=|$)|--no-ext-diff$|--file(=|$)|--paginate$)/;
 
 /** rg 里能执行外部程序 / 解压执行 / 换调用程序的参数 */
 const RG_DENY_FLAG = /^(--pre(=|$)|--pre-glob(=|$)|--search-zip$|-z$|--hostname-bin(=|$))/;
 
-/** npm 只允许版本查询与依赖列表 */
-const NPM_ALLOW = new Set(["-v", "--version", "ls", "list", "ll", "la"]);
-const NPM_LS_FLAG = /^(--depth(=|$)|--json$|--all$|--long$|--parseable$|--prod$|--omit(=|$)|-g$|--global$|--silent$)/;
-
 /**
  * 把命令字符串切成 argv：支持双引号/单引号包裹含空格参数；
- * 引号外出现 shell 元字符一律拒绝（我们不做 shell 解释）。
+ * 引号外出现管道/重定向类元字符一律拒绝（引号内允许：exe argv 直传是安全的）。
  */
 export function splitProbeArgs(input: string): { ok: true; tokens: string[] } | { ok: false; reason: string } {
   const tokens: string[] = [];
   let cur = "";
   let quote: '"' | "'" | null = null;
   for (const ch of input) {
+    if (ALWAYS_BAN.test(ch)) {
+      return { ok: false, reason: `含有禁止字符「${ch === "\n" ? "换行" : ch === "\r" ? "回车" : ch}」` };
+    }
     if (quote) {
       if (ch === quote) quote = null;
       else cur += ch;
@@ -78,10 +95,10 @@ export function splitProbeArgs(input: string): { ok: true; tokens: string[] } | 
       quote = ch;
       continue;
     }
-    if (SHELL_META.test(ch)) {
+    if (PIPE_META.test(ch)) {
       return {
         ok: false,
-        reason: `含有 shell 元字符「${ch}」：只读探针只接受单条命令，不支持管道 / 重定向 / 串联`,
+        reason: `引号外出现「${ch}」：只读探针只接受单条命令，不支持管道 / 重定向 / 串联`,
       };
     }
     if (/\s/.test(ch)) {
@@ -98,10 +115,10 @@ export function splitProbeArgs(input: string): { ok: true; tokens: string[] } | 
   return { ok: true, tokens };
 }
 
-/** 取可执行文件名：去目录、去 .exe/.cmd/.bat、小写 */
+/** 取可执行文件名：去目录、去扩展名、小写 */
 export function probeBinaryName(raw: string): string {
   const base = raw.replace(/\\/g, "/").split("/").pop() ?? "";
-  return base.toLowerCase().replace(/\.(exe|cmd|bat|com)$/, "");
+  return base.toLowerCase().replace(/\.(exe|cmd|bat|ps1|com|vbs|js|mjs|sh)$/, "");
 }
 
 /** 校验单个二进制的参数；返回拒绝原因，通过返回 null */
@@ -110,17 +127,11 @@ function checkArgs(file: string, args: string[]): string | null {
     const sub = args.find((a) => !a.startsWith("-"));
     if (!sub) return "git 需要只读子命令，如 `git status --short`、`git ls-files`";
     if (!GIT_READ_ONLY_SUBCOMMANDS.has(sub)) {
-      return `git 子命令「${sub}」不在只读白名单内（允许：status/log/diff/show/ls-files/rev-parse/grep 等）`;
+      return `git 子命令「${sub}」不在只读白名单内（允许：status/log/diff/show/ls-files/rev-parse/blame 等；grep/config 已禁用）`;
     }
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
+    for (const a of args) {
       if (a === sub) continue;
-      if (GIT_DENY_FLAG.test(a)) return `git 参数「${a}」会改变执行环境或写输出文件，已拒绝`;
-      // git config 只有查询是只读的
-      if (sub === "config" && (a === "--get" || a.startsWith("--get=") || a === "--list" || a === "-l")) continue;
-    }
-    if (sub === "config" && !args.some((a) => a === "--get" || a.startsWith("--get=") || a === "--list" || a === "-l")) {
-      return "git config 只允许查询：请用 `git config --get <key>` 或 `git config --list`";
+      if (GIT_DENY_FLAG.test(a)) return `git 参数「${a}」会改变执行环境、写文件或拉起外部程序，已拒绝`;
     }
     return null;
   }
@@ -131,17 +142,6 @@ function checkArgs(file: string, args: string[]): string | null {
     return null;
   }
   if (file === "findstr" || file === "where") return null;
-  if (file === "npm") {
-    const sub = args[0];
-    if (!sub || !NPM_ALLOW.has(sub)) return "npm 只允许 `npm ls`（依赖列表）或 `npm -v`";
-    if (sub !== "ls" && sub !== "list" && sub !== "ll" && sub !== "la") {
-      return args.length > 1 ? "npm 只读模式只允许 `npm -v`" : null;
-    }
-    for (const a of args.slice(1)) {
-      if (!NPM_LS_FLAG.test(a)) return `npm ls 参数「${a}」不在只读白名单内`;
-    }
-    return null;
-  }
   return `「${file}」不在只读探针白名单内`;
 }
 
@@ -149,10 +149,9 @@ function checkArgs(file: string, args: string[]): string | null {
  * 解析并校验一条只读探针命令。
  * 用法示例（都会通过）：
  *   rg --files src                  → 列文件，stdoutLines 即文件数
- *   rg -c "export function" src     → 每个命中文件计数
- *   findstr /R /N "^" src/main.rs   → 打印行号，stdoutLines 即行数
+ *   rg -c "export function" src     → 每个命中文件计数（pattern 里可含 `|` 交替）
+ *   findstr /R /N "^" src/main.rs   → 打印行号，stdoutLines 即行数（`^` 在引号内）
  *   git status --short / git ls-files
- *   npm ls --depth=0
  */
 export function parseProbeCommand(input: string): ProbeParseResult {
   const text = String(input ?? "").trim();
@@ -164,7 +163,15 @@ export function parseProbeCommand(input: string): ProbeParseResult {
   if (!split.ok) return { ok: false, reason: split.reason };
   const tokens = split.tokens;
   if (!tokens.length) return { ok: false, reason: "命令为空" };
-  const file = probeBinaryName(tokens[0]);
+  const raw0 = tokens[0];
+  const file = probeBinaryName(raw0);
+  // 垫片防线：.cmd/.bat/.ps1/.com 及 npm 等垫片名，解析到的是 shim → 后端走 cmd.exe /C。
+  if (SHIM_EXT_RE.test(raw0)) {
+    return { ok: false, reason: `「${raw0}」是脚本/垫片扩展名：会经 cmd.exe /C 执行（参数可注入），已拒绝` };
+  }
+  if (SHIM_NAMES.has(file)) {
+    return { ok: false, reason: `「${file}」是垫片命令（.cmd/.bat），会经 cmd.exe /C 执行（参数可注入），已拒绝` };
+  }
   if (!(PROBE_BINARIES as readonly string[]).includes(file)) {
     return {
       ok: false,

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   TOOL_OUTPUT_BUDGET_DEFAULT,
   diagnosticDigest,
-  jsonDiagnosticDigest,
   requeryHint,
   toolOutputKind,
   truncateToolOutput,
@@ -70,10 +69,16 @@ describe("outputHygiene（capture 全 / filter 晚 / 可检索）", () => {
     expect(diagnosticDigest("all good, nothing to report")).toBe("");
   });
 
-  it("jsonDiagnosticDigest 先还原转义换行再抽诊断（工具结果是 JSON 单行）", () => {
-    const json = JSON.stringify({ ok: false, error: "构建失败\nline1\nsrc/main.rs:9:3: error[E0308]: mismatched types\nnote" });
-    const digest = jsonDiagnosticDigest(json);
-    expect(digest).toContain("E0308");
-    expect(digest.split("\n").length).toBeLessThanOrEqual(3);
+  it("诊断摘要覆盖 Rust panic / 测试失败 / 断言错误（P2-4）", () => {
+    expect(diagnosticDigest("thread 'main' panicked at src/main.rs:10:5, index out of bounds")).toContain("panicked at");
+    expect(diagnosticDigest("test result: FAILED. 1 failed")).toContain("FAILED");
+    expect(diagnosticDigest("AssertionError: expected 1 to be 2")).toContain("AssertionError");
+  });
+
+  it("预算过小时折叠标记放不下 → 退回仅头部（P3-2 契约兜底）", () => {
+    const r = truncateToolOutput("x".repeat(500), 50, "generic", "compile");
+    expect(r.truncated).toBe(true);
+    expect(r.display.length).toBeLessThanOrEqual(50);
+    expect(r.display).not.toContain("中段已省略");
   });
 });

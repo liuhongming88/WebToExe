@@ -72,17 +72,20 @@ export function truncateToolOutput(
   }
   // 非文件类：编译器/测试/命令的「结论」几乎总在末尾（error 汇总在最后几行），
   // 只留头部等于把最该看的部分砍掉（真机：cargo 报错全在 tail，模型只看到进度行）。
-  // 因此保留头 + 尾，中间折叠。
+  // 因此保留头 + 尾，中间折叠。预算太小放不下折叠标记时退回仅头部（P3-2 契约兜底）。
   const marker = "\n…（中段已省略，末尾保留错误/诊断）…\n";
+  if (maxChars < marker.length + 80) {
+    return { display: text.slice(0, maxChars), truncated: true, totalChars: total, note };
+  }
   const tailChars = Math.max(40, Math.min(Math.floor(maxChars * 0.4), maxChars - marker.length - 40));
   const headChars = Math.max(1, maxChars - marker.length - tailChars);
   const display = `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
   return { display, truncated: true, totalChars: total, note };
 }
 
-/** 诊断行特征：编译器 / 测试 / 运行时错误（跨语言：gcc/clang、rustc、tsc、pytest、npm） */
+/** 诊断行特征：编译器 / 测试 / 运行时错误（跨语言：gcc/clang、rustc、tsc、pytest、npm、cargo test） */
 const DIAG_LINE_RE =
-  /(^|\s)(error(\[[A-Za-z0-9]+\])?:|error TS\d+|fatal error:|\bERROR\b|panic:|: error\b|failed to compile|SyntaxError|TypeError)/;
+  /(^|\s)(error(\[[A-Za-z0-9]+\])?:|error TS\d+|fatal error:|\bERROR\b|panic:|panicked at|: error\b|failed to compile|FAILED|AssertionError|SyntaxError|TypeError)/i;
 
 /**
  * 从完整输出里抽出「错误行」摘要。截断发生在捕获之后，
@@ -96,12 +99,4 @@ export function diagnosticDigest(text: string, maxLines = 12): string {
   if (!lines.length) return "";
   const uniq = [...new Set(lines)].slice(0, maxLines);
   return `【关键诊断 · 自动提取】\n${uniq.join("\n")}`;
-}
-
-/**
- * JSON 载荷专用的诊断摘要：工具结果先 JSON.stringify，换行变成字面 `\n`，
- * 直接按行切会把整段 JSON 当成一行。这里先还原换行再抽错误行。
- */
-export function jsonDiagnosticDigest(jsonText: string, maxLines = 12): string {
-  return diagnosticDigest(String(jsonText ?? "").replace(/\\r/g, "").replace(/\\n/g, "\n"), maxLines);
 }

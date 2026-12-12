@@ -36,7 +36,7 @@ import { isModernWebTarget, judgeModernWeb } from "../utils/modernWeb";
 import { auditSummary, designGate } from "../utils/designAudit";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
-import { jsonDiagnosticDigest, toolOutputKind, truncateToolOutput } from "../utils/outputHygiene";
+import { diagnosticDigest, toolOutputKind, truncateToolOutput } from "../utils/outputHygiene";
 // A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
 import { hasChanges, takeChangeSummary } from "./writeGuard";
 // L7：同目标多路径择优 + 路径历史成败（compile/build、三种抓取通道）
@@ -600,14 +600,28 @@ function resultPayload(result: ToolResult, maxChars: number, toolName = ""): str
     ? { ok: true, data: result.data }
     : { ok: false, error: result.error };
   const text = JSON.stringify(payload);
-  // 输出卫生：capture 全 / filter 晚 / 可检索。文件类源数据在磁盘，截断不丢，附找回提示。
   const kind = toolOutputKind(toolName);
-  const { display, truncated, note } = truncateToolOutput(text, maxChars, kind, toolName);
-  if (!truncated || kind === "file") return truncated ? `${display}${note}` : display;
-  // 截断前先把错误行提到最前面：编译器/测试的结论常在尾部，模型只看到头部会误判「已通过」。
-  // 注意 payload 是 JSON，换行被转义成 \n，先还原再逐行匹配，否则整段 JSON 会被当成一行。
-  const digest = jsonDiagnosticDigest(text);
+  // 诊断源用「真实字符串字段」而非 JSON 序列化：避免 `\\n` 被误还原成换行（P3-3），
+  // 且只取 stdout/stderr/message，不含整段 JSON 包装噪声；文件类不做（源数据在磁盘，缩小粒度重查）。
+  const diagSource = kind === "file"
+    ? ""
+    : result.ok
+      ? (() => {
+          const d = result.data as { stdout?: string; stderr?: string } | undefined;
+          return [d?.stdout, d?.stderr].filter(Boolean).join("\n");
+        })()
+      : result.error?.message ?? "";
+  const digest = truncatedToolDigest(diagSource);
+  // 摘要计入预算（P2-5）：先把 digest 占用的字符从 display 里扣掉，保证总长不超契约。
+  const budget = digest ? Math.max(500, maxChars - digest.length - 60) : maxChars;
+  const { display, truncated, note } = truncateToolOutput(text, budget, kind, toolName);
+  if (!truncated) return display;
   return `${digest ? `${digest}\n\n` : ""}${display}${note}`;
+}
+
+/** 只在「非文件类」输出里提错误行：文件类源数据在磁盘，模型应缩小粒度重查而非看诊断 */
+function truncatedToolDigest(source: string): string {
+  return source.trim() ? diagnosticDigest(source) : "";
 }
 
 /**

@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   auditReportNumbers,
+  collectVerifiedNumbers,
   evidenceFooter,
   evidenceTextOf,
   numberMentioned,
+  structuredNumbersOf,
 } from "../src/utils/evidenceGate";
 
-describe("evidenceGate（报告数字必须有本轮工具出处）", () => {
-  it("有出处的数字判为已验证", () => {
+describe("evidenceGate（报告数字必须有本轮证据出处）", () => {
+  it("有出处的数字判为已验证（结构化计数键 + 单位）", () => {
     const a = auditReportNumbers("brain.rs 共 298 行，包含 48 个测试。", '{"stdoutLines":298,"tests":48}');
     expect(a.total).toBe(2);
     expect(a.verified).toBe(2);
@@ -24,26 +26,40 @@ describe("evidenceGate（报告数字必须有本轮工具出处）", () => {
     expect(footer).toContain("1/2");
   });
 
-  it("不把 3050 当成 305 的出处（边界不能误判）", () => {
-    expect(numberMentioned("305", "total 3050")).toBe(false);
-    expect(numberMentioned("305", "行数: 305")).toBe(true);
+  it("结构化计数作为权威出处（stdoutLines / rg -c 行尾计数）", () => {
+    const structured = structuredNumbersOf({ stdoutLines: 3408, stdout: "src/main.rs:305\nsrc/a.rs:27" });
+    const a = auditReportNumbers("共 3408 行、305 处、27 个文件。", "", structured);
+    expect(a.verified).toBe(3);
   });
 
-  it("版本号 / 列表序号 / 单字符数字不参与审计", () => {
-    const a = auditReportNumbers("V9.2.0 版本，1. 先读文件 2. 再总结", "");
-    expect(a.total).toBe(0);
-    expect(evidenceFooter(a)).toBe("");
+  it("不把 port 305 / exitCode 48 当成出处（P1-2 修正：必须紧邻计数键/单位）", () => {
+    expect(numberMentioned("305", "port 305")).toBe(false);
+    expect(numberMentioned("48", "exitCode 48")).toBe(false);
+    expect(numberMentioned("305", "行数: 305")).toBe(true);
+    expect(numberMentioned("48", "48 个测试")).toBe(true);
+  });
+
+  it("不把 3050 当成 305 的出处（边界不能误判）", () => {
+    expect(numberMentioned("305", "total 3050")).toBe(false);
+  });
+
+  it("版本号 / 列表序号 / 百分比与耗时不参与审计（P2-6）", () => {
+    const a = auditReportNumbers("V9.2.0 版本，成功率 95%，延迟 200ms，共 92 份文档", "docCount: 92");
+    expect(a.total).toBe(1);
+    expect(a.unverified).toEqual([]); // 92 有出处
+    expect(evidenceFooter(a)).not.toContain("95");
+    expect(evidenceFooter(a)).not.toContain("200");
   });
 
   it("页脚在全部有出处时也明确说明", () => {
     const a = auditReportNumbers("共 92 份文档", "docCount: 92");
-    expect(evidenceFooter(a)).toContain("全部在本轮工具输出中找到出处");
+    expect(evidenceFooter(a)).toContain("全部在本轮证据中找到出处");
   });
 
   it("evidenceTextOf 跳过失败结果，并把对象压成文本", () => {
     const text = evidenceTextOf([
       { ok: true, data: { stdoutLines: 12 } },
-      { ok: false, error: "boom 999" },
+      { ok: false, data: "boom 999" },
       { ok: true, data: "plain 7" },
     ]);
     expect(text).toContain("12");
@@ -55,5 +71,13 @@ describe("evidenceGate（报告数字必须有本轮工具出处）", () => {
     const report = Array.from({ length: 20 }, (_, i) => `第 ${i + 10} 行`).join("、");
     const a = auditReportNumbers(report, "");
     expect(a.unverified.length).toBe(12);
+  });
+
+  it("collectVerifiedNumbers 一次扫出集合（P2-7 复用，O(1) 查询）", () => {
+    const set = collectVerifiedNumbers('{"stdoutLines":298,"tests":48}\n行数: 305');
+    expect(set.has("298")).toBe(true);
+    expect(set.has("48")).toBe(true);
+    expect(set.has("305")).toBe(true);
+    expect(set.has("777")).toBe(false);
   });
 });

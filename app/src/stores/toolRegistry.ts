@@ -775,10 +775,9 @@ register(
     name: "probe_command",
     description:
       "只读探针：执行一条只读命令，返回 stdout/stderr/退出码/stdoutLines（行数可直接当计数）。" +
-      `允许的可执行文件：${PROBE_BINARIES.join(" / ")}（git 仅只读子命令，npm 仅 ls/-v）。` +
-      "把「文件行数 / 源码份数 / 命中数」变成真实数字：`rg --files src`（stdoutLines = 文件数）、" +
-      "`rg -c \"export function\" src`（每文件命中数）、`findstr /R /N \"^\" src/main.rs`（stdoutLines = 行数）、" +
-      "`git status --short`、`git ls-files`。不走 shell：禁止管道 / 重定向 / 命令串联；写盘、编译、安装用 shell_exec。",
+      `白名单（仅 .exe）：${PROBE_BINARIES.join(" / ")}；git 仅只读子命令（grep/config 已禁用）。` +
+      "`rg --files src`（stdoutLines=文件数）、`rg -c \"a|b\" src`（每文件命中数）、" +
+      "`findstr /R /N \"^\" src/main.rs`（stdoutLines=行数）、`git status --short`。不走 shell；写盘/编译/安装用 shell_exec。",
     args: {
       command: { type: "string", description: "单条只读命令，如 `rg --files src` 或 `git ls-files`", required: true },
       timeoutMs: { type: "number", description: "超时毫秒，默认 30000，上限 120000" },
@@ -792,8 +791,8 @@ register(
     if (!parsed.ok) {
       throw toolError("BAD_ARGS", `只读探针拒绝执行：${parsed.reason}`, {
         suggestion:
-          `允许的可执行文件：${PROBE_BINARIES.join(" / ")}；探针不走 shell，禁止 | > & ; 等元字符。` +
-          "需要写盘 / 编译 / 安装时改用 shell_exec。",
+          `白名单：${PROBE_BINARIES.join(" / ")}（仅 .exe，禁 npm/.cmd/.bat）；探针不走 shell，` +
+          "引号外禁止 | & ; < > ^；需要写盘 / 编译 / 安装时改用 shell_exec。",
         raw: raw.slice(0, 200),
       });
     }
@@ -809,17 +808,18 @@ register(
     if (!r.ok && !out.trim()) {
       // 进程没起来（PATH 里没有该命令），给出可替代方案，别让模型反复重试同一个不存在的命令
       throw toolError("EXEC_FAILED", `只读探针不可用：${parsed.cmd.file}（${err.trim() || "未安装或不在 PATH"}）`, {
-        suggestion: "改用内置能力：list_dir / read_file / grep；Windows 自带 findstr、git、npm 通常可用。",
+        suggestion: "改用内置能力：list_dir / read_file / grep；Windows 自带 findstr、git 通常可用。",
       });
     }
+    const trimmedOut = out.trim();
     return {
       command: raw,
       exitCode: r.exitCode ?? (r.ok ? 0 : null),
-      stdout: out.trim().slice(0, 6000),
+      stdout: trimmedOut.slice(0, 6000),
       stderr: err.trim().slice(0, 1200),
       // 关键：行数由平台数，不靠模型目测 —— 分析报告里的「份数/行数」从此有真出处
-      stdoutLines: out.trim() ? out.trim().split(/\r?\n/).length : 0,
-      truncated: out.length > 6000,
+      stdoutLines: trimmedOut ? trimmedOut.split(/\r?\n/).length : 0,
+      truncated: trimmedOut.length > 6000,
       timedOut: false,
     };
   },
