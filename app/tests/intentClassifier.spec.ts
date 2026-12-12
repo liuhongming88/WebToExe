@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyIntent,
   intentLogLine,
+  mergeBrainAction,
   pickBrainActionHint,
   shouldRunIntentClassifier,
   type IntentClassifyResult,
@@ -355,6 +356,81 @@ describe("intentClassifier · 模型链裁决（补漏）", () => {
         undefined,
       ]),
     ).toBeNull();
+  });
+});
+
+describe("intentClassifier · 置信度张冠李戴修复（P1-4 反例）", () => {
+  const base = (action: IntentClassifyResult["action"], confidence: number): IntentClassifyResult => ({
+    action,
+    confidence,
+    signals: ["正则信号"],
+    needsClarify: confidence < 70,
+    clarifyHint: "请说明要做个什么",
+    exclusions: [],
+  });
+
+  it("副脑 55 分弱判 create 不再继承正则 chat(85) 的高分，必须 needsClarify", () => {
+    const r = mergeBrainAction(base("chat", 85), {
+      intent_type: "code",
+      action: "create",
+      confidence: 55,
+      source: "free-pool",
+    });
+    expect(r.action).toBe("create");
+    expect(r.confidence).toBe(55); // 只采信副脑自己的分，不是 85
+    expect(r.needsClarify).toBe(true); // 弱判必须弹 Grill-Me
+    expect(r.clarifyHint).toBe("请说明要做个什么");
+  });
+
+  it("副脑 58 分弱判 build 不再继承正则 analyze(88) 的高分", () => {
+    const r = mergeBrainAction(base("analyze", 88), {
+      intent_type: "code",
+      action: "build",
+      confidence: 58,
+      source: "brain",
+    });
+    expect(r.action).toBe("build");
+    expect(r.confidence).toBe(58);
+    expect(r.needsClarify).toBe(true);
+  });
+
+  it("source=local 在非冲突路径也不改 action（只透传语义）", () => {
+    const r = mergeBrainAction(base("chat", 60), {
+      intent_type: "code",
+      action: "create",
+      target: "贪吃蛇",
+      domain: "game",
+      confidence: 56,
+      source: "local",
+    });
+    expect(r.action).toBe("chat"); // local 不当语义权威
+    expect(r.confidence).toBe(60);
+    expect(r.domain).toBe("game"); // 语义仍透传
+    expect(r.target).toBe("贪吃蛇");
+  });
+
+  it("动作一致时取两者高分（互相印证，不算张冠李戴）", () => {
+    const r = mergeBrainAction(base("create", 92), {
+      intent_type: "code",
+      action: "create",
+      confidence: 60,
+      source: "brain",
+    });
+    expect(r.action).toBe("create");
+    expect(r.confidence).toBe(92);
+    expect(r.needsClarify).toBe(false);
+  });
+
+  it("真实模型高置信改动作仍正常采信（回归保护）", () => {
+    const r = mergeBrainAction(base("chat", 60), {
+      intent_type: "code",
+      action: "create",
+      confidence: 88,
+      source: "brain",
+    });
+    expect(r.action).toBe("create");
+    expect(r.confidence).toBe(88);
+    expect(r.needsClarify).toBe(false);
   });
 });
 

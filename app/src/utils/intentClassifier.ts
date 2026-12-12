@@ -276,12 +276,11 @@ export function mergeBrainAction(
     goal: brain.goal || r.goal,
     target: brain.target || r.target,
   });
-  // 只有真实模型命中（副脑 / 免费池 / 网页 AI）才算「用模型判意图」；
-  // source=local 是 Rust 端断网时退的本地关键词，本质仍是正则，不能当语义权威。
-  const realModel =
-    brain.source === "brain" ||
-    brain.source === "free-pool" ||
-    brain.source === "web-ai";
+  // 只有非「local」来源才算「用模型判意图」；source=local 是 Rust 端断网时退的
+  // 本地关键词，本质仍是正则，不能当语义权威（P1-4：此前 local 也走采信路径，
+  // 导致「永不当语义权威」的注释与实现不符）。undefined/""（副脑未标注来源）
+  // 视为真实模型回复，生产调用方总是设置 source（brain/free-pool/web-ai）。
+  const realModel = brain.source !== "local";
   // 核心：副脑给出有效动作语义且够自信（≥55）→ 直接采用副脑动作，正则退为兜底。
   // 这是「懂用户意图」的关键——副脑理解了要做什么动作，就不再靠正则猜词。
   const brainAction = normalizeBrainAction(brain.action);
@@ -311,9 +310,17 @@ export function mergeBrainAction(
       // 模型弱判（55-69）或非真实来源：不硬压，保留正则结论，但透传语义（target/domain 仍可用）
       return withSemantics({ ...base, signals: [...base.signals, `副脑:${brainAction}`] });
     }
-    // 非冲突路径：模型有效动作直接采信（真实模型 ≥60 为主；55-59 弱判也采信并透传语义，
-    // 但置信度按两者取高，避免弱判把高置信正则拉低）
-    const confidence = Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)));
+    // 非冲突路径：source=local 是断网关键词降级（本质仍是正则），永不当语义权威——
+    // 只透传 domain/features 等语义，不改 action / confidence，避免关键词改动作方向。
+    if (!realModel) {
+      return withSemantics({ ...base, signals: [...base.signals, `副脑:${brainAction}`] });
+    }
+    // action 改了就只采信副脑「自己对这个动作」的分，绝不继承正则对另一动作的高分
+    // （旧写法 Math.max(base, brain) 是「置信度张冠李戴」的病根：55 分弱判被 85 分背书，
+    //  越过 ≥70 澄清闸门、不弹 Grill-Me 直接生成代码）。两者动作一致时才取高分（互相印证）。
+    const brainScore = Math.min(100, Math.round(brain.confidence));
+    const confidence =
+      brainAction === base.action ? Math.max(base.confidence, brainScore) : brainScore;
     return withSemantics({
       ...base,
       action: brainAction,
@@ -327,18 +334,21 @@ export function mergeBrainAction(
   if (brain.confidence < 70) return withSemantics(base);
   const tag = `副脑:${brain.intent_type}`;
   const signals = base.signals.includes(tag) ? base.signals : [...base.signals, tag];
-  const bump = (action: IntentAction): IntentClassifyResult =>
-    withSemantics({
+  const bump = (action: IntentAction): IntentClassifyResult => {
+    // intent_type 映射同样改了 action → 只采信副脑分，不继承 base 对另一动作的分
+    const confidence =
+      action === base.action
+        ? Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)))
+        : Math.min(100, Math.round(brain.confidence));
+    return withSemantics({
       ...base,
       action,
-      confidence: Math.max(base.confidence, Math.min(100, Math.round(brain.confidence))),
+      confidence,
       signals,
-      needsClarify: Math.max(base.confidence, Math.min(100, Math.round(brain.confidence))) < 70,
-      clarifyHint:
-        Math.max(base.confidence, Math.min(100, Math.round(brain.confidence))) < 70
-          ? base.clarifyHint
-          : undefined,
+      needsClarify: confidence < 70,
+      clarifyHint: confidence < 70 ? base.clarifyHint : undefined,
     });
+  };
   const settled =
     base.action === "create" || base.action === "modify" || base.action === "build";
   switch (brain.intent_type) {

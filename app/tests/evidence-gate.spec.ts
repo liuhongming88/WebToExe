@@ -80,4 +80,28 @@ describe("evidenceGate（报告数字必须有本轮证据出处）", () => {
     expect(set.has("305")).toBe(true);
     expect(set.has("777")).toBe(false);
   });
+
+  it("P2-8 COUNT_KEY_RE 不收通用单字单位（键侧），数字+单位方向仍合法", () => {
+    // "文件 5" 是「单位+数字」键侧：COUNT_KEY_RE 已移除通用单字单位 → 不收
+    const set = collectVerifiedNumbers("文件 5 说明");
+    expect(set.has("5")).toBe(false);
+    // "第 3 行" 是「数字+单位」侧：COUNT_UNIT_RE 合法收（3 行 是有计数的）
+    const s = collectVerifiedNumbers("第 3 行");
+    expect(s.has("3")).toBe(true);
+    // 结构化键 + 冒号/等号紧邻仍收
+    const s2 = collectVerifiedNumbers("hits: 12, total=99");
+    expect(s2.has("12")).toBe(true);
+    expect(s2.has("99")).toBe(true);
+  });
+
+  it("P2-8 structuredNumbersOf 不把时间戳尾数当 rg -c 计数", () => {
+    const nums = structuredNumbersOf({ stdout: "时间戳 12:30:45\npath:7\nsrc/main.cpp:12" });
+    expect(nums).toContain("7"); // 无扩展名路径名也是 rg -c 输出
+    expect(nums).toContain("12"); // 带路径/扩展名
+    expect(nums).not.toContain("45"); // 时间戳尾数不收
+    // 无路径前缀的裸 :数字 也不收
+    const bare = structuredNumbersOf({ stdout: "45\nonly 12" });
+    expect(bare).not.toContain("45");
+    expect(bare).not.toContain("12");
+  });
 });

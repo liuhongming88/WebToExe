@@ -94,9 +94,10 @@ export const buildApi = {
 /** ccache 编译缓存偏好：读取 / 保存（默认关）。构建侧据此做确定性分派。 */
   ccacheGetPref: () => invoke<CcachePref>("ccache_get_pref"),
   ccacheSetPref: (pref: CcachePref) => invoke<{ ok: boolean }>("ccache_set_pref", { pref }),
-/** M2 语法预检门禁：g++ -fsyntax-only 逐文件快检（<1s），只拦确定语法错误，工具链异常一律放行 */
-  syntaxCheck: (root: string) =>
-    invoke<SyntaxReport>("syntax_check", { root }),
+/** M2 语法预检门禁：g++ -fsyntax-only 逐文件快检（<1s），只拦确定语法错误，工具链异常一律放行。
+ *  file（可选）：相对项目根的单文件路径，写后增量验证只查这一个文件，避免全项目 8 并发 g++。 */
+  syntaxCheck: (root: string, file?: string) =>
+    invoke<SyntaxReport>("syntax_check", { root, file: file ?? null }),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
 /** 开发者自举：读取/保存配置（开关 + 绑定源码根） */
   getBootstrapConfig: () => invoke<BootstrapConfig>("get_bootstrap_config"),

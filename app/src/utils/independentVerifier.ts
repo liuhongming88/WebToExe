@@ -32,10 +32,14 @@ export interface VerifyResult {
 
 export type VerifierLlm = (
   messages: Array<{ role: string; content: string }>,
+  signal?: AbortSignal,
 ) => Promise<{ ok: boolean; content: string }>;
 
 /** 连续 FAIL 熔断阈值：撞到即停，改走诚实失败，不再「再试一次」 */
 export const VERIFY_FAIL_LIMIT = 2;
+
+/** 独立校验员 LLM 调用超时：挂起不是异常，try/catch 接不住，必须自己兜底收敛 UNKNOWN */
+export const VERIFY_LLM_TIMEOUT_MS = 20_000;
 
 /** 独立校验员的系统提示：只判不改，且明确禁止「作者说完成就放行」 */
 export const VERIFIER_SYSTEM = [
@@ -49,7 +53,9 @@ export const VERIFIER_SYSTEM = [
   '只输出 JSON：{"verdict":"PASS"|"FAIL","missing":["..."],"reasons":["..."]}，不要任何解释文字。',
 ].join("\n");
 
-/** 产物摘要：给校验员看要点，不喂全文（省 token 且防被代码淹没） */
+/** 产物摘要：给校验员看要点，不喂全文（省 token 且防被代码淹没）。
+ *  P2-4：大文件补「尾部 + 省略量」——校验结论往往依赖末尾的 main/return/导出，
+ *  只喂前 600 字会让「只认证据、不许脑补」的校验员因证据不全误判。 */
 export function artifactBrief(snap: ArtifactSnapshot, maxPerFile = 600): string {
   const files = snap.files ?? [];
   const lines: string[] = [
@@ -61,20 +67,60 @@ export function artifactBrief(snap: ArtifactSnapshot, maxPerFile = 600): string 
   if (snap.lastError) lines.push(`末次错误：${snap.lastError.slice(0, 300)}`);
   for (const f of files) {
     if (typeof f.content !== "string" || !f.content) continue;
-    const head = f.content.slice(0, maxPerFile);
-    lines.push(`\n—— ${f.path} 前 ${Math.min(maxPerFile, f.content.length)} 字 ——\n${head}`);
+    const content = f.content;
+    if (content.length <= maxPerFile) {
+      lines.push(`\n—— ${f.path} 全文 ${content.length} 字 ——\n${content}`);
+      continue;
+    }
+    const headChars = Math.ceil(maxPerFile * 0.7);
+    const tailChars = maxPerFile - headChars;
+    const omitted = content.length - maxPerFile;
+    lines.push(
+      `\n—— ${f.path} 摘要（共 ${content.length} 字，仅展示头 ${headChars} + 尾 ${tailChars}，中段省略 ${omitted} 字） ——\n` +
+        `${content.slice(0, headChars)}\n…（中段省略 ${omitted} 字）…\n${content.slice(-tailChars)}`,
+    );
   }
   return lines.join("\n");
+}
+
+/**
+ * 提取第一个「括号平衡」的 JSON 对象子串（P3）。
+ * 旧写法 `/\{[\s\S]*\}/` 贪婪到最后一个 `}`，模型多输出一段解释/第二个 JSON 就把两者
+ * 一起吞进来导致解析失败 → UNKNOWN。这里逐字符扫描，跟踪字符串与转义，深度归零即返回，
+ * 既能处理 JSON 内含嵌套对象/字符串里的 `}`，也不会被后缀文本污染。
+ */
+function firstJsonObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
 }
 
 /** 解析校验员 JSON（容忍围栏与前后缀；解析失败 → UNKNOWN，绝不默认 PASS） */
 export function parseVerdict(raw: string): { verdict: Verdict; missing: string[]; reasons: string[] } | null {
   const text = (raw || "").trim();
   if (!text) return null;
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) return null;
+  const json = firstJsonObject(text);
+  if (!json) return null;
   try {
-    const obj = JSON.parse(m[0]) as {
+    const obj = JSON.parse(json) as {
       verdict?: string;
       missing?: unknown;
       reasons?: unknown;
@@ -98,6 +144,8 @@ export async function verifyDeliverable(input: {
   artifacts: ArtifactSnapshot;
   userNeed: string;
   llm?: VerifierLlm;
+  /** 语义层 LLM 调用超时（ms）；缺省 VERIFY_LLM_TIMEOUT_MS。单测可传小值验证挂起收敛 */
+  timeoutMs?: number;
 }): Promise<VerifyResult> {
   const mechanical = mechanicalCheck(input.contract, input.artifacts);
 
@@ -139,12 +187,37 @@ export async function verifyDeliverable(input: {
     "机械检查已全部通过。请只判语义：产物是否真的实现了契约里的「必须做到」，有没有触犯禁止项。",
   ].join("\n");
 
+  // P1-5：LLM 挂起不是异常，try/catch 接不住。用 AbortController + Promise.race 兜底，
+  // 超时 → 抛错 → 由下方 catch 收敛 UNKNOWN（不冒充 PASS），signal 透传给支持中止的 llm 实现。
+  const timeoutMs = input.timeoutMs ?? VERIFY_LLM_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  const timeout = new Promise<{ ok: boolean; content: string }>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`独立校验员超时（${timeoutMs}ms）`));
+    }, timeoutMs);
+  });
+
   try {
-    const r = await input.llm([
-      { role: "system", content: VERIFIER_SYSTEM },
-      { role: "user", content: prompt },
+    const r = await Promise.race([
+      input.llm(
+        [
+          { role: "system", content: VERIFIER_SYSTEM },
+          { role: "user", content: prompt },
+        ],
+        controller.signal,
+      ),
+      timeout,
     ]);
     if (!r?.ok || !r.content?.trim()) {
+      clearTimer();
       return {
         verdict: "UNKNOWN",
         mechanical,
@@ -155,6 +228,7 @@ export async function verifyDeliverable(input: {
     }
     const parsed = parseVerdict(r.content);
     if (!parsed) {
+      clearTimer();
       return {
         verdict: "UNKNOWN",
         mechanical,
@@ -163,6 +237,7 @@ export async function verifyDeliverable(input: {
         usedLlm: true,
       };
     }
+    clearTimer();
     return {
       verdict: parsed.verdict,
       mechanical,
@@ -171,6 +246,7 @@ export async function verifyDeliverable(input: {
       usedLlm: true,
     };
   } catch (e) {
+    clearTimer();
     return {
       verdict: "UNKNOWN",
       mechanical,

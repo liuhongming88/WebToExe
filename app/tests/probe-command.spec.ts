@@ -79,4 +79,15 @@ describe("probeCommand（只读探针：仅 .exe、无垫片、不走 shell）",
     expect(s.ok).toBe(true);
     if (s.ok) expect(s.tokens).toEqual(["rg", "-c", "a b", "src"]);
   });
+
+  it("P2-9 `$(` 命令替换与反引号在任何位置都被整串预检拦截", () => {
+    // 原实现逐字符 test，`$(` 是双字符模式永远测不到——现在整串预检必须命中
+    expect(splitProbeArgs("rg `$(whoami)` src").ok).toBe(false);
+    expect(splitProbeArgs("rg foo `id`").ok).toBe(false);
+    expect(splitProbeArgs("rg a$()b").ok).toBe(false);
+    // 合法命令不受影响
+    const ok = splitProbeArgs("rg -c 'a|b' src/main.cpp");
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.tokens).toEqual(["rg", "-c", "a|b", "src/main.cpp"]);
+  });
 });

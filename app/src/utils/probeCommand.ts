@@ -79,13 +79,19 @@ const RG_DENY_FLAG = /^(--pre(=|$)|--pre-glob(=|$)|--search-zip$|-z$|--hostname-
  * 引号外出现管道/重定向类元字符一律拒绝（引号内允许：exe argv 直传是安全的）。
  */
 export function splitProbeArgs(input: string): { ok: true; tokens: string[] } | { ok: false; reason: string } {
+  // 整串预检（P2-9）：任何位置禁控制字符、反引号、`$(` 命令替换。
+  // 原实现是逐字符 `ALWAYS_BAN.test(ch)`——`\$\(` 是双字符模式，单字符 `$`/`(` 都测不到，
+  // 于是 `$(cmd)` 永远漏过这道防线。改成对整串 exec 一次，严格覆盖所有模式。
+  const banHit = ALWAYS_BAN.exec(input);
+  if (banHit) {
+    const hit = banHit[0];
+    const label = hit === "\n" ? "换行" : hit === "\r" ? "回车" : hit === "\u0000" ? "NUL" : hit;
+    return { ok: false, reason: `含有禁止字符「${label}」` };
+  }
   const tokens: string[] = [];
   let cur = "";
   let quote: '"' | "'" | null = null;
   for (const ch of input) {
-    if (ALWAYS_BAN.test(ch)) {
-      return { ok: false, reason: `含有禁止字符「${ch === "\n" ? "换行" : ch === "\r" ? "回车" : ch}」` };
-    }
     if (quote) {
       if (ch === quote) quote = null;
       else cur += ch;

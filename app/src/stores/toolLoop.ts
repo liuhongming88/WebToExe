@@ -177,7 +177,6 @@ const READ_ONLY_TOOLS = new Set([
   "list_dir",
   "read_file",
   "grep",
-  "syntax_check",
   "probe_command",
   "read_self_source",
   "read_skill",
@@ -1681,18 +1680,24 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         if (wp && /\.(cpp|cc|cxx|c|h|hpp)$/i.test(wp)) {
           try {
             const check = await executeTool(
-              { name: "syntax_check", args: {} },
+              { name: "syntax_check", args: { file: wp } },
               { ...toolCtx, requirement: opts.user },
             );
             if (check.ok) {
-              const d = check.data as { errors?: unknown[] } | undefined;
-              const errCount = Array.isArray(d?.errors) ? d.errors.length : 0;
+              // syntax_check 返回 SyntaxReport{ok,files:[{file,ok,errors}]}，无顶层 errors——
+              // 从 files 聚合未通过文件的错误行（P1-6 根因：读 data.errors 恒为 undefined，
+              // 提示永远「通过」）。单文件模式下 files 只有当前写入的那个文件。
+              const d = check.data as
+                | { files?: Array<{ ok?: boolean; errors?: unknown[] }> }
+                | undefined;
+              const allErrors = (d?.files ?? []).flatMap((f) => (f.ok ? [] : (f.errors ?? [])));
+              const errCount = allErrors.length;
               const hint = errCount > 0
                 ? `⚠ 增量验证：syntax_check 发现 ${errCount} 个错误，请根据错误信息修复`
                 : "✓ 增量验证：syntax_check 通过，无语法错误";
               if (result.data && typeof result.data === "object") {
                 (result.data as Record<string, unknown>)._incrementalVerify = hint;
-                (result.data as Record<string, unknown>)._syntaxErrors = d?.errors ?? [];
+                (result.data as Record<string, unknown>)._syntaxErrors = allErrors;
               }
             }
           } catch {

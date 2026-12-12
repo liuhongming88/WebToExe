@@ -47,18 +47,22 @@ pub struct SyntaxReport {
     pub checked: u32,
 }
 
-/// syntax_check({ root }) -> SyntaxReport
+/// syntax_check({ root, file? }) -> SyntaxReport
 ///
 /// AI 代码落盘后的第一道门禁：逐文件 `g++ -fsyntax-only` 快检（10s 超时/文件，
 /// 8 并发），拦截明显语法错误，避免浪费整轮完整构建。门禁自身任何异常都放行。
+///
+/// `file`（可选）为相对项目根的单文件路径：传入时只检查这一个文件（写后增量验证用，
+/// 避免每次落盘都触发全项目 8 并发 g++）。缺省则扫全部源文件。
 #[tauri::command]
 pub async fn syntax_check(
     state: tauri::State<'_, AppState>,
     root: String,
+    file: Option<String>,
 ) -> Result<SyntaxReport, AppError> {
     let root = security::validate_project_root(&root)?;
     let gpp = find_gpp(&state.manifest);
-    Ok(run_syntax_check(&root, gpp).await)
+    Ok(run_syntax_check(&root, gpp, file).await)
 }
 
 /// 解析 g++.exe：与构建流水线同源（ToolchainManager），外加两级兜底。
@@ -94,7 +98,8 @@ fn find_gpp(manifest: &Manifest) -> Option<PathBuf> {
 }
 
 /// 门禁主体：收集 src/ 全部 .cpp，8 并发逐文件语法检查。
-pub async fn run_syntax_check(root: &Path, gpp: Option<PathBuf>) -> SyntaxReport {
+/// `file`（可选）传入时只检查该单文件（写后增量验证），并做目录逃逸防护。
+pub async fn run_syntax_check(root: &Path, gpp: Option<PathBuf>, file: Option<String>) -> SyntaxReport {
     let started = std::time::Instant::now();
     let pass_all = |files: Vec<SyntaxFileReport>, checked: u32| SyntaxReport {
         ok: true,
@@ -107,10 +112,33 @@ pub async fn run_syntax_check(root: &Path, gpp: Option<PathBuf>) -> SyntaxReport
     let Some(gpp) = gpp else {
         return pass_all(Vec::new(), 0);
     };
-    let sources = security::collect_sources(root);
-    if sources.is_empty() {
-        return pass_all(Vec::new(), 0);
-    }
+
+    // 单文件模式：只检查指定文件。路径规范化后必须仍落在 root 内，否则放行（不拦）。
+    let sources = match file {
+        Some(f) => {
+            let rel = Path::new(&f);
+            if rel.is_absolute() {
+                return pass_all(Vec::new(), 0);
+            }
+            let joined = root.join(rel);
+            // 规范化根与目标，防 `../` 逃逸；任何失败都按工具链异常放行
+            let (Ok(root_c), Ok(target_c)) = (dunce::canonicalize(root), dunce::canonicalize(&joined))
+            else {
+                return pass_all(Vec::new(), 0);
+            };
+            if !target_c.starts_with(&root_c) || !target_c.is_file() {
+                return pass_all(Vec::new(), 0);
+            }
+            vec![joined]
+        }
+        None => {
+            let s = security::collect_sources(root);
+            if s.is_empty() {
+                return pass_all(Vec::new(), 0);
+            }
+            s
+        }
+    };
 
     let includes = security::collect_include_dirs(root);
     let path_env = mingw_path_env(&gpp);
@@ -239,7 +267,7 @@ mod tests {
         )
         .unwrap();
 
-        let report = run_syntax_check(&dir, Some(test_gpp())).await;
+        let report = run_syntax_check(&dir, Some(test_gpp()), None).await;
         assert!(report.ok, "files={:?}", report.files);
         assert_eq!(report.checked, 1);
         assert_eq!(report.files.len(), 1);
@@ -256,7 +284,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src").join("main.cpp"), "int main( {\n").unwrap();
 
-        let report = run_syntax_check(&dir, Some(test_gpp())).await;
+        let report = run_syntax_check(&dir, Some(test_gpp()), None).await;
         assert!(!report.ok);
         assert!(!report.files[0].errors.is_empty(), "必须带回 error: 行");
         assert!(
@@ -279,7 +307,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("src").join("bad.cpp"), "int main( {\n").unwrap();
 
-        let report = run_syntax_check(&dir, Some(test_gpp())).await;
+        let report = run_syntax_check(&dir, Some(test_gpp()), None).await;
         assert!(!report.ok);
         assert_eq!(report.checked, 2);
         let good = report
@@ -299,13 +327,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// 单文件模式（P1-6）：file=Some 只检查该文件，不扫全项目；逃逸路径放行
+    #[tokio::test]
+    async fn single_file_mode_checks_only_that_file() {
+        let dir = tmp_dir("single");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src").join("good.cpp"), "#include <iostream>\nint main() { std::cout << 1; }\n").unwrap();
+        std::fs::write(dir.join("src").join("bad.cpp"), "int main( {\n").unwrap();
+
+        // 只查 good.cpp → ok=true，checked=1
+        let report = run_syntax_check(&dir, Some(test_gpp()), Some("src/good.cpp".into())).await;
+        assert!(report.ok);
+        assert_eq!(report.checked, 1);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].file, "src/good.cpp");
+        assert!(report.files[0].ok);
+
+        // 只查 bad.cpp → ok=false，且只报 bad.cpp
+        let report = run_syntax_check(&dir, Some(test_gpp()), Some("src/bad.cpp".into())).await;
+        assert!(!report.ok);
+        assert_eq!(report.checked, 1);
+        assert_eq!(report.files[0].file, "src/bad.cpp");
+
+        // 逃逸路径（../outside.cpp）→ 放行 checked=0，不越界
+        let report = run_syntax_check(&dir, Some(test_gpp()), Some("../outside.cpp".into())).await;
+        assert!(report.ok);
+        assert_eq!(report.checked, 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// src 为空 → ok=true, checked=0
     #[tokio::test]
-    async fn empty_src_is_ok_with_zero_checked() {
-        let dir = tmp_dir("empty");
+    async fn empty_src_is_ok_with_zero_checked() {        let dir = tmp_dir("empty");
         std::fs::create_dir_all(&dir).unwrap();
 
-        let report = run_syntax_check(&dir, Some(test_gpp())).await;
+        let report = run_syntax_check(&dir, Some(test_gpp()), None).await;
         assert!(report.ok);
         assert_eq!(report.checked, 0);
         assert!(report.files.is_empty());
@@ -319,7 +376,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src").join("main.cpp"), "int main( {\n").unwrap();
 
-        let report = run_syntax_check(&dir, None).await;
+        let report = run_syntax_check(&dir, None, None).await;
         assert!(report.ok);
         assert_eq!(report.checked, 0);
         assert!(report.files.is_empty());
@@ -337,7 +394,7 @@ mod tests {
         )
         .unwrap();
 
-        let report = run_syntax_check(&dir, Some(test_gpp())).await;
+        let report = run_syntax_check(&dir, Some(test_gpp()), None).await;
         assert!(report.ok, "files={:?}", report.files);
         assert!(report.files[0].ok, "errors={:?}", report.files[0].errors);
         std::fs::remove_dir_all(&dir).ok();

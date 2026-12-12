@@ -81,3 +81,81 @@ describe("scanSources · 边界与报告", () => {
     expect(text).toContain("修复：");
   });
 });
+
+describe("scanSources · 审查修复回归（P1-1/P1-2/P2-5/P2-6/P2-11）", () => {
+  it("P1-1 同行出现 process.env 不再把真密钥洗白（占位反证只判命中值）", () => {
+    const r = scanSources([
+      { path: "src/config.ts", code: 'const apiKey = "SK_REAL_1234567890abcdef"; const host = process.env.HOST;' },
+    ]);
+    const hit = r.findings.find((f) => f.rule === "hardcoded-secret");
+    expect(hit?.verdict).toBe("confirmed");
+    expect(r.blocked).toBe(true);
+  });
+
+  it("P1-1 同行出现 JSX <div> 不再把 eval 洗白", () => {
+    const r = scanSources([
+      { path: "src/view.tsx", code: "eval(userInput); const el = <div>hi</div>;" },
+    ]);
+    const hit = r.findings.find((f) => f.rule === "dynamic-eval");
+    expect(hit?.verdict).toBe("confirmed");
+    expect(r.blocked).toBe(true);
+  });
+
+  it("P1-1 同行出现模板插值 ${...} 不再把真密钥洗白", () => {
+    const r = scanSources([
+      { path: "src/config.ts", code: 'const apiKey = "SK_REAL_1234567890abcdef"; const label = `${USER_NAME}`;' },
+    ]);
+    expect(r.findings.find((f) => f.rule === "hardcoded-secret")?.verdict).toBe("confirmed");
+    expect(r.blocked).toBe(true);
+  });
+
+  it("P1-2 Node 模板字符串命令注入必须命中 shell-injection", () => {
+    const r = scanSources([
+      { path: "src/run.ts", code: "child_process.exec(`cmd ${userInput}`);" },
+    ]);
+    expect(r.findings.some((f) => f.rule === "shell-injection")).toBe(true);
+  });
+
+  it("P1-2 Python f-string 命令注入必须命中 shell-injection", () => {
+    const r = scanSources([
+      { path: "src/run.py", code: 'os.system(f"rm -rf {user_dir}")' },
+    ]);
+    expect(r.findings.some((f) => f.rule === "shell-injection")).toBe(true);
+  });
+
+  it("P1-2 Python %-格式化命令注入必须命中 shell-injection", () => {
+    const r = scanSources([
+      { path: "src/run.py", code: 'os.system("rm -rf %s" % user_dir)' },
+    ]);
+    expect(r.findings.some((f) => f.rule === "shell-injection")).toBe(true);
+  });
+
+  it("P2-5 带点的 JWT 凭据命中 hardcoded-secret（旧字符集不含 . 会漏检）", () => {
+    const r = scanSources([
+      { path: "src/auth.ts", code: 'const apiKey = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123signature";' },
+    ]);
+    expect(r.findings.some((f) => f.rule === "hardcoded-secret")).toBe(true);
+  });
+
+  it("P2-6 scannedFiles 只数实际扫描（跳过空 code）", () => {
+    const r = scanSources([
+      { path: "src/a.ts", code: "const a = 1;" },
+      { path: "src/empty.ts", code: "" },
+      { path: "src/b.ts", code: "const b = 2;" },
+    ]);
+    expect(r.scannedFiles).toBe(2);
+    expect(r.scannedLines).toBe(2);
+  });
+
+  it("P2-11 报告的「已反证排除」只数 refuted，不混入被截断的待复核项", () => {
+    const code = [
+      '// 这里不能写 eval(input)', // 注释 → refuted
+      'const api_key = "sk-abcdefghijklmnop123456";', // confirmed
+      'const api_key = "sk-another-real-value-987654321";', // confirmed
+    ].join("\n");
+    const r = scanSources([{ path: "src/mix.ts", code }]);
+    const text = formatScanReport(r, 1);
+    expect(text).toContain("另有 1 条已反证排除");
+    expect(text).toContain("因条数上限未列出");
+  });
+});

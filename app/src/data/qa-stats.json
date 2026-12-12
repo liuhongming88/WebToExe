@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-12 19:15",
-  "rustTests": 1383,
+  "generatedAt": "2026-12-12 22:59",
+  "rustTests": 1386,
   "rustIgnored": 42,
-  "frontendTests": 3075,
+  "frontendTests": 3095,
   "specFiles": 282,
   "ipcCommands": 432,
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 244206,
-  "frontendLines": 119752,
-  "rustLines": 124454,
+  "codeLines": 244458,
+  "frontendLines": 119882,
+  "rustLines": 124576,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1156,
-  "commitsLast7d": 131,
-  "commitsToday": 9,
+  "gitCommits": 1157,
+  "commitsLast7d": 132,
+  "commitsToday": 10,
   "recentCommits": [
+    {
+      "hash": "70fea51",
+      "date": "2026-12-12",
+      "subject": "feat(agent): 分析/桌面车道与总控大脑同源一个模型，对话不再白等副脑探针"
+    },
     {
       "hash": "ed08a9b",
       "date": "2026-12-12",
@@ -66,17 +71,12 @@
       "hash": "6ffc806",
       "date": "2026-12-12",
       "subject": "fix(brain): local_intent 本地兜底接住设计软件句（用cdr排海报等），审查发现缺口"
-    },
-    {
-      "hash": "ef02772",
-      "date": "2026-12-11",
-      "subject": "feat(software): 技能库一键列出已装软件+勾选，勾选后agent可操作"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-29",
-      "n": 7
+      "n": 1
     },
     {
       "date": "11-30",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-12",
-      "n": 9
+      "n": 10
     }
   ],
   "tags": [

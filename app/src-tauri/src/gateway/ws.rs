@@ -118,9 +118,11 @@ impl WsShared {
 
     /// 作废所有「尚未使用」的配对码（用户点「刷新」时调用）：
     /// 旧码立即失效，界面上不会再出现一个永远连不上的 historical code。
+    /// P2-3：原先 `clear()` 把已使用的码也一起清了——已用码本应保留在防重放
+    /// 哈希里撑过窗口，这里改为只删未使用的（retain 已用），与注释语义一致。
     pub fn revoke_unused_pair_tokens(&self) {
         if let Ok(mut tokens) = self.pair_tokens.lock() {
-            tokens.clear();
+            tokens.retain(|_, t| t.used);
         }
     }
 
@@ -213,13 +215,27 @@ impl WsShared {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|s| s.tx.subscribe())
     }
 
-    /// 清理过期会话（回收）。
+    /// 清理过期会话（回收），并顺带回收已过期配对 token 与过期防重放哈希。
+    /// P2-1：pair_tokens / consumed 原先无 GC，长跑服务器会无限增长（每次配对
+    /// 都在两张表各留一条，直到进程退出）。
     fn gc_sessions(&self) {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.retain(|_, s| {
-            now_secs().saturating_sub(s.created) <= SESSION_TTL_SECS
-                && s.last_active.elapsed().as_secs() < HEARTBEAT_TIMEOUT_SECS
-        });
+        let now = now_secs();
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions.retain(|_, s| {
+                now.saturating_sub(s.created) <= SESSION_TTL_SECS
+                    && s.last_active.elapsed().as_secs() < HEARTBEAT_TIMEOUT_SECS
+            });
+        }
+        {
+            // 只保留「未使用且未过期」的有效码；已使用/已过期的一律回收（防重放走 consumed）
+            let mut tokens = self.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            tokens.retain(|_, t| !t.used && now <= t.expiry);
+        }
+        {
+            let mut consumed = self.consumed.lock().unwrap_or_else(|e| e.into_inner());
+            consumed.retain(|_, ts| now.saturating_sub(*ts) < ANTI_REPLAY_WINDOW_SECS);
+        }
     }
 }
 
@@ -1053,6 +1069,55 @@ mod tests {
             assert!(shared.rate_ok(&sid));
         }
         assert!(!shared.rate_ok(&sid)); // 第 6 次超限
+    }
+
+    #[test]
+    fn test_gc_reclaims_expired_pair_and_consumed() {
+        let shared = WsShared::new();
+        {
+            let mut t = shared.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            t.insert("EXPIRED1".into(), PairToken { expiry: now_secs() - 10, used: false });
+            t.insert("FRESH1".into(), PairToken { expiry: now_secs() + 300, used: false });
+        }
+        {
+            let mut c = shared.consumed.lock().unwrap_or_else(|e| e.into_inner());
+            c.insert("OLDHASH".into(), now_secs() - 300); // 超过防重放窗口
+            c.insert("NEWHASH".into(), now_secs());
+        }
+        shared.gc_sessions();
+        {
+            let t = shared.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!t.contains_key("EXPIRED1"), "过期配对码应被 GC");
+            assert!(t.contains_key("FRESH1"), "未过期配对码应保留");
+        }
+        {
+            let c = shared.consumed.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!c.contains_key("OLDHASH"), "超窗口防重放哈希应被 GC");
+            assert!(c.contains_key("NEWHASH"), "窗口内哈希应保留");
+        }
+    }
+
+    #[test]
+    fn test_revoke_keeps_used_but_drops_unused() {
+        let shared = WsShared::new();
+        let (token, _) = shared.gen_pair_token();
+        let sid = shared.consume_pair_token(&token).unwrap();
+        assert!(sid.starts_with("s-"));
+        // 再放一个未使用的
+        let (unused, _) = shared.gen_pair_token();
+        shared.revoke_unused_pair_tokens();
+        {
+            let t = shared.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!t.contains_key(&unused), "未使用的配对码应被作废");
+            // 已使用的码要么保留在 pair_tokens，要么已在 consumed 防重放窗口内
+            let in_tokens = t.contains_key(&token);
+            let in_consumed = shared
+                .consumed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&token);
+            assert!(in_tokens || in_consumed, "已使用码必须仍受防重放保护");
+        }
     }
 
     #[test]

@@ -1,12 +1,11 @@
 /**
  * @Security 安全审查扫描器（出包前源码扫描）
  *
- * **多 Agent 证伪**逻辑，不是「命中正则就报警」：
- *   ① 攻击者（Attacker）：每条规则命中先给出可复现路径的主张 —— 从哪个输入进来、落到哪个危险 sink；
- *   ② 防守者（Defender）：对该主张做反证 —— 是否只是注释/文档、是否测试文件、值是否来自环境变量或占位常量、
- *      是否根本没被调用（死代码）；
- *   ③ 仲裁（Judge）：只有「反证失败」的才判为 confirmed；反证不完整（拿不准）判 needs_review；
- *      明确反证成功判 refuted，不计入风险。
+ * **行级启发式证伪**逻辑（注意：无跨文件调用点/数据流分析，不做死代码反证）：
+ *   ① 攻击者（Attacker）：规则表逐行匹配，命中给出该类风险的固定主张（claim 是规则级文案，非真实路径追踪）；
+ *   ② 防守者（Defender）：三个行级谓词反证 —— 是否只是注释/文档、是否测试/示例文件、
+ *      hardcoded-secret 命中的「值片段」是否为占位符（只对值判，不看整行其它内容）；
+ *   ③ 仲裁（Judge）：无反证 → confirmed；一条弱反证 → needs_review；注释或两条以上反证 → refuted。
  * 只有 critical 且 confirmed 的才置 blocked=true（出包前拦截）。
  *
  * 纯函数、零依赖，便于单测与在任意链路（写盘后 / 编译前 / 打包前）调用。
@@ -50,16 +49,23 @@ interface Rule {
   test: RegExp;
   claim: string;
   fix: string;
+  /** 若该规则能从命中里捕获「被怀疑的值」（捕获组序号），占位符反证只对该值片段判定 */
+  valueGroup?: number;
 }
+
+/** 拼接/格式化/插值特征：字符串 `+` 拼接、Python `%`/f-string、JS 模板字符串 `${}` */
+const CONCAT_OR_INTERP = String.raw`(?:\+\s*(?:["'\x60]|\w)|["'\x60]\s*\+|%\s*(?:\w|\()|%[sdf]|f["']|\bf["']|\$\{)`;
 
 /** 规则表：只放「明显注入」类，避免误报满天飞 */
 const RULES: Rule[] = [
   {
     id: "hardcoded-secret",
     level: "critical",
-    test: /(api[_-]?key|secret|access[_-]?token|private[_-]?key|password|passwd)\s*[:=]\s*["'`][A-Za-z0-9_\-+/=]{16,}["'`]/i,
+    // 值字符集补 `.`（JWT / 带点 base64 凭据，P2-5）；捕获组 2 = 被怀疑的值，供占位符反证精确判定
+    test: /(api[_-]?key|secret|access[_-]?token|private[_-]?key|password|passwd)\s*[:=]\s*["'`]([A-Za-z0-9_\-+/=.]{16,})["'`]/i,
     claim: "源码里硬编码了密钥/口令，任何拿到源码或构建产物的人都能直接复用凭据",
     fix: "改为从环境变量或平台保险箱读取（如 process.env.X / os.environ.get），并把已泄露的凭据立刻轮换",
+    valueGroup: 2,
   },
   {
     id: "dynamic-eval",
@@ -71,7 +77,8 @@ const RULES: Rule[] = [
   {
     id: "shell-injection",
     level: "critical",
-    test: /(os\.system\s*\(|subprocess\.\w+\([^)]*shell\s*=\s*True|Runtime\.getRuntime\(\)\.exec\s*\(|child_process\.exec\s*\()[^\n]*[+%f]\s*(?:\w+|input|request|args)/i,
+    // 旧写法 [+%f] 是字符类（+ / % / 字母 f），漏掉模板字符串 ${} 与 f-string；改为明确的拼接/格式化/插值特征
+    test: new RegExp(String.raw`(os\.system\s*\(|subprocess\.\w+\([^)]*shell\s*=\s*True|Runtime\.getRuntime\(\)\.exec\s*\(|child_process\.exec\s*\()[^\n]*` + CONCAT_OR_INTERP, "i"),
     claim: "命令字符串由变量/插值拼接而成，攻击者可注入 ; | && 等分隔符执行任意命令",
     fix: "改用参数数组形式调用（execFile / spawn / subprocess list 形式），并对参数做白名单校验",
   },
@@ -92,7 +99,7 @@ const RULES: Rule[] = [
   {
     id: "path-traversal",
     level: "high",
-    test: /(path\.join|Path\(|readFile|writeFile|sendFile|open\s*\()[^\n]*[+%f]\s*(?:input|request|args|params|query|filename)/i,
+    test: new RegExp(String.raw`(path\.join|Path\(|readFile|writeFile|sendFile|open\s*\()[^\n]*` + CONCAT_OR_INTERP + String.raw`[^\n]{0,40}(?:input|request|args|params|query|filename)`, "i"),
     claim: "文件路径由外部输入拼接，攻击者可用 ../ 跳出目录读写任意文件",
     fix: "对拼出的路径做 realpath / 目录前缀校验，拒绝越出允许根目录的路径",
   },
@@ -125,10 +132,16 @@ function isCommentLike(line: string): boolean {
   );
 }
 
-/** 值是否来自环境变量/占位符（防守者反证第二层：不是真凭据） */
-function looksLikePlaceholder(line: string): boolean {
-  return /(process\.env|os\.environ|import\.meta\.env|\$\{?[A-Z_]+\}|getenv|<[^>]+>|xxx|your[_-]?key|example|placeholder|dummy|\bTODO\b)/i.test(
-    line,
+/**
+ * 命中的「值片段」是否为占位符（防守者反证第二层：不是真凭据）。
+ * 根因修复（P1-1）：只对 valueGroup 捕获到的值判定，不看整行其它内容。
+ * 旧实现对整行 test()，同行出现 process.env / <div> / ${...} / TODO 就把真密钥洗白；
+ * 而 JSX、模板插值、环境变量引用恰恰是危险代码常见形态，本不该当反证。
+ */
+function looksLikePlaceholderValue(value: string): boolean {
+  if (!value) return false;
+  return /(your[_-]?(?:key|api|token|secret|password)|placeholder|dummy|changeme|redacted|sample|example|xxx+|\bTODO\b)/i.test(
+    value,
   );
 }
 
@@ -149,9 +162,11 @@ function truncate(s: string, n = 160): string {
 export function scanSources(files: Array<{ path: string; code: string }>): SecurityScanResult {
   const findings: SecurityFinding[] = [];
   let scannedLines = 0;
+  let scannedFiles = 0;
 
   for (const f of files) {
     if (!f?.code) continue;
+    scannedFiles += 1; // P2-6：统计实际扫描的文件（跳过空 code），与 scannedLines 口径一致
     const path = String(f.path || "(unknown)");
     const lines = f.code.split(/\r?\n/);
     scannedLines += lines.length;
@@ -160,19 +175,25 @@ export function scanSources(files: Array<{ path: string; code: string }>): Secur
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       for (const rule of RULES) {
-        if (!rule.test.test(line)) continue;
+        // 用 exec 取捕获组（valueGroup 用于精确判定占位符值）
+        rule.test.lastIndex = 0;
+        const hit = rule.test.exec(line);
+        if (!hit) continue;
 
         // ① 攻击者主张
         const claim = rule.claim;
-        // ② 防守者反证
+        // ② 防守者反证（只认「明确且充分」的反证，弱反证不再轻易降级 critical）
         const refutes: string[] = [];
-        if (isCommentLike(line)) refutes.push("该行只是注释/文档，不参与运行");
-        if (looksLikePlaceholder(line)) refutes.push("值来自环境变量或占位符，不是真实凭据");
+        const comment = isCommentLike(line);
+        if (comment) refutes.push("该行只是注释/文档，不参与运行");
+        const value = rule.valueGroup ? hit[rule.valueGroup] ?? "" : "";
+        if (value && looksLikePlaceholderValue(value)) refutes.push("命中的值是占位常量，不是真实凭据");
         if (testLike) refutes.push("位于测试/示例文件，不进入发布产物");
 
-        // ③ 仲裁
+        // ③ 仲裁：注释行直接 refuted（明确反证）；其余需 ≥2 条独立反证才 refuted，
+        // 恰好 1 条弱反证（占位值 / 测试文件）降 needs_review，0 条 → confirmed。
         let verdict: SecurityVerdict = "confirmed";
-        if (refutes.length >= 2 || isCommentLike(line)) verdict = "refuted";
+        if (comment || refutes.length >= 2) verdict = "refuted";
         else if (refutes.length === 1) verdict = "needs_review";
 
         findings.push({
@@ -206,9 +227,9 @@ export function scanSources(files: Array<{ path: string; code: string }>): Secur
     ? `安全扫描：${deduped.length} 处命中，证伪后确认 ${confirmed.length} 处（critical ${confirmed.filter((x) => x.level === "critical").length}）${blocked ? "，出包前拦截" : ""}`
     : deduped.length
       ? `安全扫描：${deduped.length} 处命中，均被反证排除或降级为待复核`
-      : `安全扫描：${files.length} 个文件未发现明显注入风险`;
+      : `安全扫描：${scannedFiles} 个文件未发现明显注入风险`;
 
-  return { scannedFiles: files.length, scannedLines, findings: deduped, blocked, summary };
+  return { scannedFiles, scannedLines, findings: deduped, blocked, summary };
 }
 
 /** 供 UI/日志展示：把结论压成几行纯文本（只列 confirmed / needs_review） */
@@ -220,6 +241,9 @@ export function formatScanReport(r: SecurityScanResult, maxItems = 8): string {
       `· [${f.level}${f.verdict === "needs_review" ? "/待复核" : ""}] ${f.file}:${f.line} ${f.rule} — ${f.claim}｜修复：${f.fix}`,
     );
   }
-  if (r.findings.length > actionable.length) lines.push(`（另有 ${r.findings.length - actionable.length} 条已反证排除）`);
+  // P2-11：「已反证排除」只数真正 refuted 的条目；被 maxItems 截断的 actionable 单独说明
+  const refuted = r.findings.filter((x) => x.verdict === "refuted").length;
+  const truncated = r.findings.filter((x) => x.verdict !== "refuted").length - actionable.length;
+  if (refuted) lines.push(`（另有 ${refuted} 条已反证排除${truncated > 0 ? `，还有 ${truncated} 条待复核项因条数上限未列出` : ""}）`);
   return lines.join("\n");
 }

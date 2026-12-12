@@ -862,12 +862,15 @@ register(
   {
     name: "syntax_check",
     description: "对项目 C++ 源文件执行 g++ -fsyntax-only 快检，返回每文件错误行",
-    args: {},
+    args: {
+      file: { type: "string", description: "要检查的单文件相对路径；缺省则扫全部源文件" },
+    },
     available: true,
   },
-  async (_args, ctx) => {
+  async (args, ctx) => {
     const root = needRoot(ctx);
-    return api.syntaxCheck(root);
+    const file = typeof args?.file === "string" && args.file ? String(args.file) : undefined;
+    return api.syntaxCheck(root, file);
   },
 );
 

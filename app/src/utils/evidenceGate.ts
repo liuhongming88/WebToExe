@@ -26,9 +26,12 @@ export interface ClaimAudit {
 const CLAIM_RE =
   /(?<![\w.\-/])(\d{2,6})\s*(行|个|份|处|条|次|项|种|张|字|字节|KB|MB|GB|测试|文件|命中|passed|failed|ignored|tests?|files?|lines?|cases?)/gi;
 
-/** 证据里「计数键 + 数字」：stdoutLines、grep 命中数、list_dir 条数等结构化字段 */
+/** 证据里「计数键 + 数字」：只收结构化键（stdoutLines、grep 命中数、list_dir 条数等）。
+ *  P2-8：去掉通用单字单位（行|个|份|处|条|次|项|种|测试|文件|命中）作键——那会把
+ *  「文件 5」「行 3」这类非计数文本收进 verifiedSet；保留结构化键 + `[^\d]{0,5}` 桥接
+ *  （JSON `"stdoutLines":298`、`docCount: 92` 都靠它，且这些键本身足够特异，误报罕见）。 */
 const COUNT_KEY_RE =
-  /(?:stdoutLines|lines?|tests?|files?|counts?|hits|passed|failed|ignored|total|行数|行|个|份|处|条|次|项|种|测试|文件|命中)[^\d]{0,5}(\d+)(?![0-9])/gi;
+  /(?:stdoutLines|tests?|files?|counts?|hits|passed|failed|ignored|total|行数|命中数|文件数|测试数|条数)[^\d]{0,5}(\d+)(?![0-9])/gi;
 
 /** 证据里「数字 + 计数单位」：`298 行`、`48 个测试`、`12 files` */
 const COUNT_UNIT_RE =
@@ -63,11 +66,13 @@ export function structuredNumbersOf(data: unknown): string[] {
   push(d.stdoutLines);
   if (Array.isArray(d.files)) push(d.files.length);
   if (Array.isArray(d.hits)) push(d.hits.length);
-  // rg -c 输出形如 `path:12`：把每行行尾数字收进来
+  // rg -c 输出形如 `路径:12`（如 `src/main.cpp:12`、`path:7`）。
+  // 判别：行尾 `:数字` 的前缀必须含 ASCII 字母 / 路径分隔符 / 点号（路径特征），
+  // 纯数字时钟 `12:30:45`（前缀只有数字与冒号）与任意非路径行尾一律不收（P2-8）。
   if (typeof d.stdout === "string") {
     for (const line of d.stdout.split(/\r?\n/)) {
-      const m = /:(\d+)\s*$/.exec(line.trim());
-      if (m) push(m[1]);
+      const m = /^(.+):(\d+)\s*$/.exec(line.trim());
+      if (m && /[A-Za-z]|[\\/]|\./.test(m[1])) push(m[2]);
     }
   }
   return out;

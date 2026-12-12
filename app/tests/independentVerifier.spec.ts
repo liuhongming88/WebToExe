@@ -34,6 +34,16 @@ describe("parseVerdict", () => {
     expect(parseVerdict("")).toBeNull();
     expect(parseVerdict('{"verdict":"?"}')?.verdict).toBe("UNKNOWN");
   });
+
+  it("P3 模型多输出一个 JSON/后缀文本 → 只取第一个括号平衡对象，不被污染", () => {
+    // 旧贪婪 /{[\s\S]*}/ 会吞到最后一个 }（把解释文字和第二个对象都带进来）→ 解析失败
+    const dirty =
+      '好的，结论如下：{"verdict":"PASS","missing":[],"reasons":["与契约一致"]} 补充说明：以上仅参考。{"verdict":"FAIL"}';
+    expect(parseVerdict(dirty)?.verdict).toBe("PASS");
+    // 字符串里含 } 不应提前截断
+    const withBrace = '{"verdict":"FAIL","missing":["函数名含 } 括号"],"reasons":["x"]}';
+    expect(parseVerdict(withBrace)?.missing).toEqual(["函数名含 } 括号"]);
+  });
 });
 
 describe("artifactBrief", () => {
@@ -42,6 +52,14 @@ describe("artifactBrief", () => {
     expect(brief).toContain("snake/main.cpp");
     expect(brief).toContain("编译：失败");
     expect(brief).toContain("末次错误：boom");
+  });
+
+  it("P2-4 大文件补尾部 + 省略量，校验员能读到 main/return 等末尾证据", () => {
+    const big = "A".repeat(2000) + "\nint main(){ return 0; } // 末尾出口";
+    const brief = artifactBrief({ files: [{ path: "snake/main.cpp", size: big.length, content: big }] }, 600);
+    expect(brief).toContain("中段省略");
+    expect(brief).toContain("末尾出口"); // 尾部证据必须可见
+    expect(brief.length).toBeLessThan(800); // 仍是摘要，不喂全文
   });
 });
 
@@ -132,6 +150,17 @@ describe("verifyDeliverable", () => {
     expect(seen[0].content).toContain("不许因为作者声称");
     expect(seen[1].content).toContain("意图契约");
     expect(seen[1].content).toContain("撞墙或撞自身后结束");
+  });
+  it("校验员挂起 → 超时收敛 UNKNOWN（不冒充通过）", async () => {
+    const r = await verifyDeliverable({
+      contract,
+      artifacts: goodSnap,
+      userNeed: "x",
+      timeoutMs: 30,
+      llm: () => new Promise<{ ok: boolean; content: string }>(() => {}), // 永不 resolve
+    });
+    expect(r.verdict).toBe("UNKNOWN");
+    expect(r.reasons[0]).toContain("超时");
   });
 });
 
