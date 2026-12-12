@@ -1,27 +1,32 @@
 {
-  "generatedAt": "2026-12-11 22:04",
+  "generatedAt": "2026-12-12 12:36",
   "rustTests": 1383,
   "rustIgnored": 42,
-  "frontendTests": 3028,
+  "frontendTests": 3035,
   "specFiles": 278,
   "ipcCommands": 432,
   "toolCount": 61,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 243114,
+  "codeLines": 243644,
   "frontendLines": 119190,
-  "rustLines": 123924,
-  "builtinSkills": 40,
-  "builtinSkillVersion": 22,
+  "rustLines": 124454,
+  "builtinSkills": 50,
+  "builtinSkillVersion": 23,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1147,
-  "commitsLast7d": 139,
-  "commitsToday": 30,
+  "gitCommits": 1148,
+  "commitsLast7d": 123,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "6ffc806",
+      "date": "2026-12-12",
+      "subject": "fix(brain): local_intent 本地兜底接住设计软件句（用cdr排海报等），审查发现缺口"
+    },
     {
       "hash": "ef02772",
       "date": "2026-12-11",
@@ -66,21 +71,12 @@
       "hash": "70adfff",
       "date": "2026-12-11",
       "subject": "docs(qa): 刷新底账（全量测试 -j1 固化 + 新提交）"
-    },
-    {
-      "hash": "0d2236e",
-      "date": "2026-12-11",
-      "subject": "docs(agents): cargo test --all-targets 需加 -j 1——并行编译内存峰值会崩 rustc（真机 12-11）"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-28",
-      "n": 1
-    },
-    {
       "date": "11-29",
-      "n": 40
+      "n": 34
     },
     {
       "date": "11-30",
@@ -129,6 +125,10 @@
     {
       "date": "12-11",
       "n": 30
+    },
+    {
+      "date": "12-12",
+      "n": 1
     }
   ],
   "tags": [

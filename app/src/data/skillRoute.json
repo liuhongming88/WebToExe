@@ -325,6 +325,126 @@
         "strong": ["端到端修", "定位根因", "根因分析", "深度重构", "代码库级", "看懂这个库", "自主索引", "十万行", "该改哪", "端到端解决"],
         "weak": ["重构", "工程 issue", "遗留代码", "技术债", "调用链"]
       }
+    },
+    {
+      "id": "thinking_partner",
+      "title": "思维搭档",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 62,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["思维搭档", "帮我想清楚", "我到底要什么", "厘清需求", "分析一下这个"],
+        "weak": ["帮我分析", "想清楚", "我的需求"]
+      }
+    },
+    {
+      "id": "brutal_critic",
+      "title": "毒舌批评家",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 61,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["毒舌", "找漏洞", "挑毛病", "这想法靠谱吗", "挑战假设"],
+        "weak": ["我的想法", "方案漏洞", "可行性"]
+      }
+    },
+    {
+      "id": "reverse_engineer",
+      "title": "逆向拆解专家",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 60,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["逆向拆解", "从结果倒推", "实现路径", "怎么实现", "倒推"],
+        "weak": ["拆解", "路径规划", "分步骤"]
+      }
+    },
+    {
+      "id": "expert_simulator",
+      "title": "顶级专家模拟器",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 59,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["专家模拟", "顶尖专家", "领域专家", "新手错误", "专业人怎么做"],
+        "weak": ["专家视角", "高手怎么做"]
+      }
+    },
+    {
+      "id": "decision_analyst",
+      "title": "决策分析师",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 58,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["决策", "选哪个", "方案对比", "犹豫", "机会成本", "决策框架"],
+        "weak": ["怎么选", "权衡", "比较方案"]
+      }
+    },
+    {
+      "id": "opportunity_finder",
+      "title": "机会挖掘机",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 57,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["机会挖掘", "潜在机会", "哪里有机会", "怎么切入", "行业机会"],
+        "weak": ["机会", "市场机会", "缝隙"]
+      }
+    },
+    {
+      "id": "learning_accelerator",
+      "title": "超级学习教练",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 56,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["学习加速", "怎么学会", "高效学习", "刻意练习", "多久掌握"],
+        "weak": ["快速学会", "学习计划", "掌握技能"]
+      }
+    },
+    {
+      "id": "systems_builder",
+      "title": "个人系统搭建师",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 55,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["系统搭建", "长期坚持", "可重复执行", "每日行动", "反馈循环"],
+        "weak": ["习惯系统", "建立系统", "量化指标"]
+      }
+    },
+    {
+      "id": "knowledge_extractor",
+      "title": "知识提炼专家",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 54,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["知识提炼", "核心洞察", "提炼要点", "反直觉观点"],
+        "weak": ["提炼", "这篇文章", "深度解读"]
+      }
+    },
+    {
+      "id": "strategic_advisor",
+      "title": "战略顾问",
+      "kind": "builtin",
+      "mode": "prompt-mount",
+      "priority": 53,
+      "budget": 6000,
+      "triggers": {
+        "strong": ["战略顾问", "杠杆点", "优先级", "该停止什么", "最值得做"],
+        "weak": ["战略", "排优先级", "聚焦"]
+      }
     }
   ]
 }

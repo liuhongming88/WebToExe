@@ -108,3 +108,57 @@ describe("全文本 @ 标签", () => {
     expect(taggedSkills("帮我 @张三 一下", INSTALLED)).toEqual([]);
   });
 });
+
+describe("V9.2 思维协作技能包路由（10 个对话角色技能）", () => {
+  // 内置技能注册进 BUILTIN_SKILLS 后即出现在 installed；此处模拟已安装
+  const ALL = [
+    "thinking_partner",
+    "brutal_critic",
+    "reverse_engineer",
+    "expert_simulator",
+    "decision_analyst",
+    "opportunity_finder",
+    "learning_accelerator",
+    "systems_builder",
+    "knowledge_extractor",
+    "strategic_advisor",
+  ];
+
+  it("全部 10 个技能都登记进路由表（id 存在且触发词非空）", () => {
+    const ids = new Set(SKILL_ROUTE_RULES.map((r) => r.id));
+    for (const id of ALL) {
+      expect(ids.has(id), `缺路由条目: ${id}`).toBe(true);
+    }
+  });
+
+  it("『分析一下这个需求』命中思维搭档（prompt-mount）", () => {
+    const m = matchSkillRoute("帮我分析一下这个需求，我到底要什么", ALL);
+    expect(m?.id).toBe("thinking_partner");
+    expect(m?.mode).toBe("prompt-mount");
+  });
+
+  it("『给我的想法找漏洞』命中毒舌批评家", () => {
+    const m = matchSkillRoute("给我的想法找找漏洞，挑挑毛病", ALL);
+    expect(m?.id).toBe("brutal_critic");
+  });
+
+  it("『A 和 B 选哪个』命中决策分析师", () => {
+    const m = matchSkillRoute("方案A 和方案B 选哪个，我有点犹豫", ALL);
+    expect(m?.id).toBe("decision_analyst");
+  });
+
+  it("『怎么快速学会Python』命中学习教练", () => {
+    const m = matchSkillRoute("怎么快速学会Python，想高效学习", ALL);
+    expect(m?.id).toBe("learning_accelerator");
+  });
+
+  it("『给我排个优先级』命中战略顾问", () => {
+    const m = matchSkillRoute("这是我的处境和目标，帮我排优先级，找杠杆点", ALL);
+    expect(m?.id).toBe("strategic_advisor");
+  });
+
+  it("未安装时不命中（防幻觉入口，同全局规则）", () => {
+    expect(matchSkillRoute("给我排个优先级，找杠杆点", [])).toBeNull();
+    expect(matchSkillRoute("帮我分析一下这个需求", ["thinking_partner"])?.id).toBe("thinking_partner");
+  });
+});

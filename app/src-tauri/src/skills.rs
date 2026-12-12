@@ -146,7 +146,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 40] = [
+const BUILTIN_SKILLS: [&str; 50] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -210,6 +210,17 @@ const BUILTIN_SKILLS: [&str; 40] = [
     "frontend_skill",
     // V9.4 PDF 公式保留翻译（pdf2zh 蒸馏工具技能：AGPL 只子进程调用，接本机网关）
     "pdf_math_translate",
+    // V9.2 思维协作技能包：10 个「让 AI 从实习生变合伙人」对话角色/思考框架技能
+    "thinking_partner",
+    "brutal_critic",
+    "reverse_engineer",
+    "expert_simulator",
+    "decision_analyst",
+    "opportunity_finder",
+    "learning_accelerator",
+    "systems_builder",
+    "knowledge_extractor",
+    "strategic_advisor",
 ];
 
 
@@ -643,7 +654,7 @@ fn external_skills() -> Vec<SkillMeta> {
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 22;
+const BUILTIN_SKILL_VERSION: u32 = 23;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -714,6 +725,17 @@ pub fn ensure_default_skills() {
         ("ps_design.md", PS_DESIGN_MD),
         // V9.4 最小改动纪律（ponytail 改写成平台可执行版）
         ("ponytail_lazy.md", PONYTAIL_LAZY_MD),
+        // V9.2 思维协作技能包：10 个「让 AI 从实习生变合伙人」对话角色/思考框架技能
+        ("thinking_partner.md", THINKING_PARTNER_MD),
+        ("brutal_critic.md", BRUTAL_CRITIC_MD),
+        ("reverse_engineer.md", REVERSE_ENGINEER_MD),
+        ("expert_simulator.md", EXPERT_SIMULATOR_MD),
+        ("decision_analyst.md", DECISION_ANALYST_MD),
+        ("opportunity_finder.md", OPPORTUNITY_FINDER_MD),
+        ("learning_accelerator.md", LEARNING_ACCELERATOR_MD),
+        ("systems_builder.md", SYSTEMS_BUILDER_MD),
+        ("knowledge_extractor.md", KNOWLEDGE_EXTRACTOR_MD),
+        ("strategic_advisor.md", STRATEGIC_ADVISOR_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -2661,6 +2683,28 @@ mod tests {
         assert!(POSTER_DESIGN_MD.contains("留白占位"));
         assert!(POSTER_DESIGN_MD.contains("禁止编造"));
         assert!(POSTER_DESIGN_MD.contains("禁止外链字体"));
+        // V9.2 思维协作技能包：10 个技能必须登记进内置清单、带 frontmatter name、
+        // 角色设定 / 规则约束 / 精简通用版+高阶顶配版 / 适配说明 五段结构。
+        for (id, md) in [
+            ("thinking_partner", THINKING_PARTNER_MD),
+            ("brutal_critic", BRUTAL_CRITIC_MD),
+            ("reverse_engineer", REVERSE_ENGINEER_MD),
+            ("expert_simulator", EXPERT_SIMULATOR_MD),
+            ("decision_analyst", DECISION_ANALYST_MD),
+            ("opportunity_finder", OPPORTUNITY_FINDER_MD),
+            ("learning_accelerator", LEARNING_ACCELERATOR_MD),
+            ("systems_builder", SYSTEMS_BUILDER_MD),
+            ("knowledge_extractor", KNOWLEDGE_EXTRACTOR_MD),
+            ("strategic_advisor", STRATEGIC_ADVISOR_MD),
+        ] {
+            assert!(BUILTIN_SKILLS.contains(&id), "未登记进内置清单: {id}");
+            assert!(md.starts_with(&format!("---\nname: {id}\n")), "frontmatter 缺失: {id}");
+            assert!(md.contains("## 一、角色设定"), "缺角色设定: {id}");
+            assert!(md.contains("## 二、规则约束"), "缺规则约束: {id}");
+            assert!(md.contains("精简通用版"), "缺精简通用版: {id}");
+            assert!(md.contains("高阶顶配版"), "缺高阶顶配版: {id}");
+            assert!(md.contains("## 五、适配说明"), "缺适配说明: {id}");
+        }
         assert!(HTML_MATERIAL_DESIGN_MD.contains("一个界面只用一种主材质") || HTML_MATERIAL_DESIGN_MD.contains("只选一种主材质"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("conic-gradient"));
         assert!(CSS_ANIMATION_MD.contains("零网络") || CSS_ANIMATION_MD.contains("零 CDN"));
