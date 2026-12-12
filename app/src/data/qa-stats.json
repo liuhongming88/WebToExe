@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-12 12:36",
+  "generatedAt": "2026-12-12 15:24",
   "rustTests": 1383,
   "rustIgnored": 42,
-  "frontendTests": 3035,
+  "frontendTests": 3033,
   "specFiles": 278,
   "ipcCommands": 432,
   "toolCount": 61,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 243644,
-  "frontendLines": 119190,
+  "codeLines": 243508,
+  "frontendLines": 119054,
   "rustLines": 124454,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1148,
-  "commitsLast7d": 123,
-  "commitsToday": 1,
+  "gitCommits": 1151,
+  "commitsLast7d": 126,
+  "commitsToday": 4,
   "recentCommits": [
+    {
+      "hash": "ece039c",
+      "date": "2026-12-12",
+      "subject": "fix(intent): 「做个软件/工具+桌面双击」不再被误判纯 desktop（编译不干活真因）"
+    },
+    {
+      "hash": "8a37055",
+      "date": "2026-12-12",
+      "subject": "feat(dev): 删除对话框上方「正在极速生成中…可随时停止」提示条"
+    },
+    {
+      "hash": "f0e2b1d",
+      "date": "2026-12-12",
+      "subject": "feat(skills): 落地 10 个「让 AI 从实习生变合伙人」思维协作内置技能"
+    },
     {
       "hash": "6ffc806",
       "date": "2026-12-12",
@@ -56,27 +71,12 @@
       "hash": "0083817",
       "date": "2026-12-11",
       "subject": "fix(desktop): 桌面闭环工具白名单 DESKTOP_OPERATE_TOOLS——禁止模型用写脚本绕开真实桌面操作"
-    },
-    {
-      "hash": "e1b1a85",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（everything_search 引导 list_user_dir）"
-    },
-    {
-      "hash": "0cd35fa",
-      "date": "2026-12-11",
-      "subject": "fix(desktop): everything_search 失败引导 list_user_dir + 素材定位提示词硬约束"
-    },
-    {
-      "hash": "70adfff",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（全量测试 -j1 固化 + 新提交）"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-29",
-      "n": 34
+      "n": 22
     },
     {
       "date": "11-30",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-12",
-      "n": 1
+      "n": 4
     }
   ],
   "tags": [
