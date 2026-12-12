@@ -864,31 +864,37 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       // 桌面续话/语义句，靠副脑上下文消歧义正确接管，不再进代码流绕圈。
       {
         let brainHint: BrainActionHint | null = null;
-        try {
-          const probed = await Promise.race([
-            api.routeIntent(
-              body,
-              useRequirementStore().recentDialogue
-                .filter((x) => x.trim() !== body.trim())
-                .join("\n") || undefined,
-            ),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-          ]);
-          if (probed && typeof probed === "object" && "intent_type" in probed) {
-            brainHint = {
-              intent_type: probed.intent_type,
-              action: probed.action || "",
-              target: probed.target || "",
-              confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
-              source: probed.source ?? "",
-              domain: probed.domain || "",
-              features: Array.isArray(probed.features) ? probed.features : [],
-              constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
-              goal: probed.goal || "",
-            };
+        // 纯闲聊不探副脑：路由探针是「串行一次副脑 LLM 调用」，纯聊天也会白等它 3s
+        // （真机 12-12：「你好」也要隔 5 秒才回）。desktop 请求永远 isPureChatTurn=false
+        // （已单测：让她搜索桌面软件/打开 Excel/用 CorelDRAW 搞传单 全为 false），
+        // 所以按 agent.maybeRouteDesktop 同款闸门跳过是安全的，desktop 检测不受影响。
+        if (!isPureChatTurn(body)) {
+          try {
+            const probed = await Promise.race([
+              api.routeIntent(
+                body,
+                useRequirementStore().recentDialogue
+                  .filter((x) => x.trim() !== body.trim())
+                  .join("\n") || undefined,
+              ),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+            ]);
+            if (probed && typeof probed === "object" && "intent_type" in probed) {
+              brainHint = {
+                intent_type: probed.intent_type,
+                action: probed.action || "",
+                target: probed.target || "",
+                confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
+                source: probed.source ?? "",
+                domain: probed.domain || "",
+                features: Array.isArray(probed.features) ? probed.features : [],
+                constraints: Array.isArray(probed.constraints) ? probed.constraints : [],
+                goal: probed.goal || "",
+              };
+            }
+          } catch {
+            brainHint = null;
           }
-        } catch {
-          brainHint = null;
         }
         const execMode = classifyExecutionMode(body, brainHint);
         if (execMode === "desktop") {

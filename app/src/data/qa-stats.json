@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-12 18:43",
+  "generatedAt": "2026-12-12 19:15",
   "rustTests": 1383,
   "rustIgnored": 42,
-  "frontendTests": 3065,
-  "specFiles": 281,
+  "frontendTests": 3075,
+  "specFiles": 282,
   "ipcCommands": 432,
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 244089,
-  "frontendLines": 119635,
+  "codeLines": 244206,
+  "frontendLines": 119752,
   "rustLines": 124454,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1155,
-  "commitsLast7d": 130,
-  "commitsToday": 8,
+  "gitCommits": 1156,
+  "commitsLast7d": 131,
+  "commitsToday": 9,
   "recentCommits": [
+    {
+      "hash": "ed08a9b",
+      "date": "2026-12-12",
+      "subject": "fix(agent): 只读探针封堵命令注入，审计改为「数字+出处」强绑定"
+    },
     {
       "hash": "d86b309",
       "date": "2026-12-12",
@@ -66,11 +71,6 @@
       "hash": "ef02772",
       "date": "2026-12-11",
       "subject": "feat(software): 技能库一键列出已装软件+勾选，勾选后agent可操作"
-    },
-    {
-      "hash": "12cbe63",
-      "date": "2026-12-11",
-      "subject": "feat(desktop): 桌面操作链按用户6步链路重写 + 技能改通用 + 支持搜索安装软件特定增强"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-12",
-      "n": 8
+      "n": 9
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（281 个 spec）",
+    "frontend": "vitest list --json（282 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

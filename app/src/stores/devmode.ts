@@ -1387,7 +1387,7 @@ export const useDevmodeStore = defineStore("devmode", {
           // 工具白名单：桌面闭环只给真实桌面操作工具，禁止 write_text/shell_exec 等代码工具
           // 绕开真实键鼠/窗口/应用操作（真机 12-11：模型写 make_thumbs.ps1 缩略图脚本 → no_progress）
           allowedTools: new Set(DESKTOP_OPERATE_TOOLS),
-          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens, this.laneModel("os")),
           askUser: (q, opts) => this.askUser(q, opts),
           shouldStop: () => useTaskQueueStore().shouldStop(),
           onProgress: (m) => this.log("sys", m),
@@ -1527,7 +1527,7 @@ export const useDevmodeStore = defineStore("devmode", {
           maxTokens: 8192,
           // 知识工具开局即展开，避免模型先 load_tool
           initialDisclosed: ["book_extract", "write_text"],
-          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens, this.laneModel("research")),
           askUser: (q, opts) => this.askUser(q, opts),
           shouldStop: () => useTaskQueueStore().shouldStop(),
           onProgress: (m) => this.log("sys", m),
@@ -1890,6 +1890,7 @@ export const useDevmodeStore = defineStore("devmode", {
                 ],
                 [],
                 1200,
+                this.laneModel("research"),
               );
               return String(pr.content ?? "").trim();
             })();
@@ -1949,7 +1950,7 @@ export const useDevmodeStore = defineStore("devmode", {
           shouldStop: () => options.signal?.aborted === true || useTaskQueueStore().shouldStop(),
           chat: (messages, tools, maxTokens) => {
             this.beginStreamTurn();
-            return api.devChatWithTools(messages, tools, maxTokens);
+            return api.devChatWithTools(messages, tools, maxTokens, this.laneModel("research"));
           },
           onProgress: (m) => this.log("sys", m),
         });
@@ -2007,6 +2008,7 @@ export const useDevmodeStore = defineStore("devmode", {
                 ],
                 [],
                 4096,
+                this.laneModel("research"),
               );
               const t = String(rr.content ?? "").trim();
               if (t.length >= 40 && !isPrefaceOnlyConclusion(t)) {
@@ -2231,7 +2233,7 @@ export const useDevmodeStore = defineStore("devmode", {
           shouldStop: () => context.signal?.aborted === true || useTaskQueueStore().shouldStop(),
           chat: (messages, tools, maxTokens) => {
             this.beginStreamTurn();
-            return api.devChatWithTools(messages, tools, maxTokens);
+            return api.devChatWithTools(messages, tools, maxTokens, this.laneModel("coder"));
           },
           onProgress: (m) => this.log("sys", m),
         });
@@ -2844,7 +2846,7 @@ export const useDevmodeStore = defineStore("devmode", {
             // 工具循环每轮开新流式行：上一轮的正文已经收尾，不能和这一轮粘成一坨
             chat: (messages, tools, maxTokens) => {
               this.beginStreamTurn();
-              return api.devChatWithTools(messages, tools, maxTokens);
+              return api.devChatWithTools(messages, tools, maxTokens, this.laneModel("coder"));
             },
           waitForBuild: (buildRoot, _type, outputDir) => this.runTrackedBuild(buildRoot, outputDir),
           askUser: (q, opts) => this.askUser(q, opts),
@@ -3201,6 +3203,19 @@ export const useDevmodeStore = defineStore("devmode", {
      * 任何一步都不触碰网页桥接。
      */
     /**
+     * 工具闭环 / 分析 / 桌面车道使用的模型：与「总控大脑」同源，绝不引入第二个模型。
+     * - 免费池（健康度分派）：用 research / os 岗位分到的强模型（与 coder/fixer 同池）；
+     * - API 直连：用用户配的具体模型（auto 则交网关），与主脑默认一致。
+     * 返回 undefined = 沿用网关 auto（与主脑默认一致，零风险）。
+     */
+    laneModel(jobId: "coder" | "research" | "os"): string | undefined {
+      const d = (this.dispatchModels as Record<string, string> | undefined)?.[jobId];
+      if (d) return d;
+      const m = (this.gateway?.model ?? "").trim();
+      return m && m !== "auto" ? m : undefined;
+    },
+
+    /**
      * V8.6 按健康度给岗位分派模型（只填空缺，绝不覆盖用户手动指定）。
      * 数据源是网关 ProviderHealthPool（EMA 延迟 + 成功率 + 降级/频控状态），
      * 分派规则由 scout.dispatchJobModels 统一决定：质量权重高的岗位优先拿高分模型，
@@ -3251,6 +3266,10 @@ export const useDevmodeStore = defineStore("devmode", {
       const jobs: Array<{ id: string; qualityWeight: number; tier: JobTier }> = [
         { id: DEV_JOBS.coder.id, qualityWeight: 1.6, tier: "strong" },
         { id: DEV_JOBS.fixer.id, qualityWeight: 1.4, tier: "strong" },
+        // 分析 / 桌面车道与总控同源：research（强池）与 os（普通池）纳入分派，
+        // 不再让它们落回网关 auto 的廉价默认（曾把分析/桌面派给 flash-lite）。
+        { id: "research", qualityWeight: 1.2, tier: "strong" },
+        { id: "os", qualityWeight: 1.0, tier: "normal" },
         { id: DEV_JOBS.reviewer.id, qualityWeight: 0.7, tier: "normal" },
         { id: DEV_JOBS.chat.id, qualityWeight: 0.15, tier: "economy" },
       ];

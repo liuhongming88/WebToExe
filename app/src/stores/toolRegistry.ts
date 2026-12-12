@@ -37,6 +37,8 @@ import {
 import { toolsForRole, type AgentRole } from "../utils/managerAgent";
 // 只读探针命令：白名单解析（不走 shell），给分析车道提供「真实计数」能力
 import { parseProbeCommand, PROBE_BINARIES } from "../utils/probeCommand";
+// read_file 按行分段：大文件一次读不全，模型用 startLine/endLine 读任意区域
+import { lineCount, sliceByLines } from "../utils/readRange";
 // ponytail 反冗余门禁：写盘后按「新增文件数 / 新增行数 / 单文件行数」预警
 import { auditRedundancy } from "../utils/antiRedundancy";
 // @Security 出包前源码扫描：多 Agent 证伪，critical 且确认的拦截编译
@@ -641,13 +643,21 @@ register(
 register(
   {
     name: "read_file",
-    description: "读取项目内单个文件的完整源码（后端白名单校验，越界拒绝）",
-    args: { path: { type: "string", description: "项目内相对路径，如 src/main.cpp", required: true } },
+    description:
+      "读取项目内单个文件的源码（后端白名单校验，越界拒绝）。可用 startLine/endLine 按行分段读，" +
+      "大文件（>16k）一次读不全，先用 probe_command 取行数（findstr /R /N \"^\" <file>）再分段读，禁止靠猜。",
+    args: {
+      path: { type: "string", description: "项目内相对路径，如 src/main.cpp", required: true },
+      startLine: { type: "number", description: "起始行（1 基含），缺省 1" },
+      endLine: { type: "number", description: "结束行（1 基含），缺省文件末尾" },
+    },
     available: true,
   },
   async (args, ctx) => {
     const raw = str(args, "path").trim();
     const full = useDevmodeStore().runPermission === "full";
+    const startLine = num(args, "startLine", NaN);
+    const endLine = num(args, "endLine", NaN);
     if (!raw) {
       throw Object.assign(new Error("read_file 缺少必填参数 path（相对项目根的路径或完全允许下的绝对路径）"), {
         code: "BAD_ARGS",
@@ -678,7 +688,7 @@ register(
         );
       }
       noteRead(file.path, file.sha);
-      return { path: raw, code: file.code, bytes: file.bytes, truncated: bundle.truncated, sha: file.sha };
+      return withRange({ path: raw, code: file.code, bytes: file.bytes, sha: file.sha }, startLine, endLine, bundle.truncated);
     }
     const root = needRoot(ctx);
     const bundle = await api.readProjectFiles(root, [raw]);
@@ -692,15 +702,38 @@ register(
     // A 级守卫记账：本轮确实读过它，后续覆盖命门文件才会被放行；
     // 同时记下这份内容的 sha256，写回时作为 CAS 期望值（别人先改了会被拒绝）
     noteRead(file.path, file.sha);
-    return {
-      path: file.path,
-      code: file.code,
-      bytes: file.bytes,
-      truncated: bundle.truncated,
-      sha: file.sha,
-    };
+    return withRange(
+      { path: file.path, code: file.code, bytes: file.bytes, sha: file.sha },
+      startLine,
+      endLine,
+      bundle.truncated,
+    );
   },
 );
+
+/** read_file 返回值 + 按行分段（P1-3）：后端已给全量，前端按 startLine/endLine 切片再交给模型 */
+function withRange(
+  base: { path: string; code: string; bytes: number; sha?: string },
+  startLine: number,
+  endLine: number,
+  backendTruncated?: boolean,
+) {
+  const useRange = Number.isFinite(startLine) || Number.isFinite(endLine);
+  if (!useRange) {
+    return { ...base, truncated: backendTruncated ?? false, startLine: 1, endLine: undefined, totalLines: lineCount(base.code) };
+  }
+  const slice = sliceByLines(base.code, Number.isFinite(startLine) ? startLine : undefined, Number.isFinite(endLine) ? endLine : undefined);
+  return {
+    ...base,
+    code: slice.code,
+    bytes: slice.code.length,
+    startLine: slice.start,
+    endLine: slice.end,
+    totalLines: slice.total,
+    rangeNote: slice.note,
+    truncated: backendTruncated ?? false,
+  };
+}
 
 register(
   {

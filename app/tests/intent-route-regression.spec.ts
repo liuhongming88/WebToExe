@@ -15,6 +15,8 @@ import {
   decideIntent,
   type IntentCtx,
   type IntentDecision,
+  classifyExecutionMode,
+  isPureChatTurn,
 } from "../src/stores/requirement";
 
 const noCtx = (over: Partial<IntentCtx> = {}): IntentCtx => ({
@@ -137,5 +139,35 @@ describe("D. 强信号入口的确定性路由（锁定防漂移）", () => {
     expect(d.language).toBe("html");
     expect(d.ui_type).toBe("web");
     expect(d.confidence).toBeGreaterThanOrEqual(HIGH);
+  });
+});
+
+describe("E. 副脑路由探针闸门（对话秒回）：desktop 请求永不误判为纯闲聊", () => {
+  // 12-12 真机「你好」也要隔 5 秒才回：orchestrator.dispatch 的 routeIntent 探针
+  // 串行打一次副脑 LLM（3s 超时），纯闲聊也白等。修法是按 agent.maybeRouteDesktop
+  // 同款闸门 `if (!isPureChatTurn(body))` 跳过。安全前提是下面这条不变式：
+  //   任何 desktop 操作请求 must NOT be isPureChatTurn —— 否则闸门会跳过探针漏掉桌面闭环。
+  it("desktop 操作请求永远不是纯闲聊（探针不会被跳过）", () => {
+    for (const p of [
+      "让她搜索桌面软件",
+      "打开 Excel",
+      "用 CorelDRAW 搞张传单",
+      "打开控制面板",
+      "帮我卸载这个程序",
+    ]) {
+      expect(isPureChatTurn(p), `${p} 被误判为纯闲聊，desktop 探针会被跳过`).toBe(false);
+    }
+  });
+
+  it("纯闲聊永远不是 desktop 执行模式（跳过探针后不会误入桌面闭环）", () => {
+    for (const p of ["你好", "你是谁", "你能进化吗", "今天天气不错"]) {
+      expect(classifyExecutionMode(p, null), `${p} 不应被 regex 判成 desktop`).not.toBe("desktop");
+    }
+  });
+
+  it("desktop 请求在无副脑（探针超时→null）时 regex 仍能兜底判出 desktop", () => {
+    for (const p of ["让她搜索桌面软件", "打开 Excel", "用 CorelDRAW 搞张传单"]) {
+      expect(classifyExecutionMode(p, null), `${p} regex 兜底应判 desktop`).toBe("desktop");
+    }
   });
 });
