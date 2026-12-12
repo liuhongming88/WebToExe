@@ -439,6 +439,22 @@ describe("执行通道判定 V8.5：web / desktop / hybrid", () => {
     expect(classifyExecutionMode("用python写个爬虫")).toBe("web");
     expect(classifyExecutionMode("用C++写个游戏")).toBe("web");
   });
+  // 真机 bug 回归（V9.2）：用户要「做软件/工具并编译」，句子里顺带提到「桌面/双击/运行」
+  // 时，不能被 A6「桌面快捷方式/图标」+ G「桌面」单独压成纯 desktop（→ 走桌面闭环
+  // 「不写码、不编译」，表现为 AI 让人自己去搜桌面快捷方式）。必须仍带 code 意图。
+  it("做软件/工具 + 提到桌面/双击 → 不能判成纯 desktop（应含 code）", () => {
+    for (const t of [
+      "做个软件，桌面上能双击运行",
+      "帮我做一个可以在桌面运行的程序",
+      "做个工具放到桌面上用",
+      "生成一个视频下载工具并编译成exe",
+    ]) {
+      expect(classifyExecutionMode(t), t).not.toBe("desktop");
+    }
+    // A4c 真桌面需求不受影响：点名设计软件 + 排版/设计仍走 desktop
+    expect(classifyExecutionMode("用PS做张图")).toBe("desktop");
+    expect(classifyExecutionMode("用cdr排一个海报")).toBe("desktop");
+  });
 });
 
 type DispatchedMode = "web" | "developer" | "hybrid";

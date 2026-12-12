@@ -1261,7 +1261,7 @@ const CODE_ONLY_KEYWORDS: RegExp[] = [
   /\b(c\+\+|\.cpp|\.h\b|\.hpp\b|cpp17|cpp20|visual\s*studio|vc\+\+)\b/i,
   /\b(python|\.py\b|pytest|pip\s+install|flask|django|fastapi|pyinstaller|tkinter|pyqt)\b/i,
   /\b(html|\.html\b|javascript|\.js\b|\.ts\b|vue|react|svelte|angular|tailwind|css|\.css\b)\b/i,
-  /(写|生成|开发|构建|编译|打包).+(游戏|应用|程序|组件|网页|页面|插件|工具|脚本|小程序|网站|系统|api|dashboard|看板|数据大屏)/i,
+  /(写|做|制作|生成|开发|构建|编译|打包|弄|实现|搭|造).+(游戏|应用|程序|组件|网页|页面|插件|工具|脚本|小程序|网站|系统|软件|app|api|dashboard|看板|数据大屏)/i,
   /(贪吃蛇|俄罗斯方块|扫雷|2048|计算器|浏览器扩展|chrome\s*extension|vs\s*code\s*插件|vscode\s*extension)/i,
   // V8.6：服务端/守护进程是代码任务，不能被 L1 的「后台/守护进程」OS 词误判为纯桌面操作
   /(守护进程|后台服务|daemon|服务端|微服务|中间件|反向代理)/i,
