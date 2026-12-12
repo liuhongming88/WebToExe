@@ -36,7 +36,7 @@ import { isModernWebTarget, judgeModernWeb } from "../utils/modernWeb";
 import { auditSummary, designGate } from "../utils/designAudit";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
-import { toolOutputKind, truncateToolOutput } from "../utils/outputHygiene";
+import { jsonDiagnosticDigest, toolOutputKind, truncateToolOutput } from "../utils/outputHygiene";
 // A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
 import { hasChanges, takeChangeSummary } from "./writeGuard";
 // L7：同目标多路径择优 + 路径历史成败（compile/build、三种抓取通道）
@@ -178,6 +178,7 @@ const READ_ONLY_TOOLS = new Set([
   "read_file",
   "grep",
   "syntax_check",
+  "probe_command",
   "read_self_source",
   "read_skill",
   "analyze_ui_style",
@@ -600,13 +601,13 @@ function resultPayload(result: ToolResult, maxChars: number, toolName = ""): str
     : { ok: false, error: result.error };
   const text = JSON.stringify(payload);
   // 输出卫生：capture 全 / filter 晚 / 可检索。文件类源数据在磁盘，截断不丢，附找回提示。
-  const { display, truncated, note } = truncateToolOutput(
-    text,
-    maxChars,
-    toolOutputKind(toolName),
-    toolName,
-  );
-  return truncated ? `${display}${note}` : display;
+  const kind = toolOutputKind(toolName);
+  const { display, truncated, note } = truncateToolOutput(text, maxChars, kind, toolName);
+  if (!truncated || kind === "file") return truncated ? `${display}${note}` : display;
+  // 截断前先把错误行提到最前面：编译器/测试的结论常在尾部，模型只看到头部会误判「已通过」。
+  // 注意 payload 是 JSON，换行被转义成 \n，先还原再逐行匹配，否则整段 JSON 会被当成一行。
+  const digest = jsonDiagnosticDigest(text);
+  return `${digest ? `${digest}\n\n` : ""}${display}${note}`;
 }
 
 /**

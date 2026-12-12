@@ -297,7 +297,7 @@ describe("结构化任务员工分派", () => {
     expect(assignments.analysis).toMatchObject({
       owner: "reviewer_agent",
       ownerLocked: false,
-      allowedTools: ["list_dir", "read_file", "grep", "finish"],
+      allowedTools: ["list_dir", "read_file", "grep", "probe_command", "finish"],
     });
     expect(assignments.report).toMatchObject({
       owner: "executor_agent",

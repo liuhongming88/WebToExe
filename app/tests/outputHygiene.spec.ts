@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   TOOL_OUTPUT_BUDGET_DEFAULT,
+  diagnosticDigest,
+  jsonDiagnosticDigest,
   requeryHint,
   toolOutputKind,
   truncateToolOutput,
@@ -47,5 +49,31 @@ describe("outputHygiene（capture 全 / filter 晚 / 可检索）", () => {
 
   it("默认预算存在且为正数", () => {
     expect(TOOL_OUTPUT_BUDGET_DEFAULT).toBeGreaterThan(0);
+  });
+
+  it("非文件类截断保留尾部（编译错误在末尾，不能只留头部）", () => {
+    const body = `${"progress\n".repeat(300)}error: use of undeclared identifier 'x'\n`;
+    const r = truncateToolOutput(body, 600, "generic", "compile");
+    expect(r.truncated).toBe(true);
+    expect(r.display).toContain("undeclared identifier");
+    expect(r.display).toContain("中段已省略");
+    expect(r.display.length).toBeLessThanOrEqual(600);
+  });
+
+  it("diagnosticDigest 从全量输出提取错误行，跨语言可用", () => {
+    const gcc = "main.cpp:12:5: error: 'x' was not declared in this scope\nnote: something";
+    expect(diagnosticDigest(gcc)).toContain("main.cpp:12:5");
+    const rust = "error[E0425]: cannot find value `foo` in this scope";
+    expect(diagnosticDigest(rust)).toContain("E0425");
+    const tsc = "src/a.ts(3,7): error TS2304: Cannot find name 'y'.";
+    expect(diagnosticDigest(tsc)).toContain("TS2304");
+    expect(diagnosticDigest("all good, nothing to report")).toBe("");
+  });
+
+  it("jsonDiagnosticDigest 先还原转义换行再抽诊断（工具结果是 JSON 单行）", () => {
+    const json = JSON.stringify({ ok: false, error: "构建失败\nline1\nsrc/main.rs:9:3: error[E0308]: mismatched types\nnote" });
+    const digest = jsonDiagnosticDigest(json);
+    expect(digest).toContain("E0308");
+    expect(digest.split("\n").length).toBeLessThanOrEqual(3);
   });
 });

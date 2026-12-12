@@ -304,7 +304,7 @@ export function parseEmployeeMention(text: string, employees: EmployeeMeta[]): M
   return { employeeId: emp.id, rest: m.rest };
 }
 
-export const STRUCTURED_ANALYSIS_TOOLS = ["list_dir", "read_file", "grep", "finish"] as const;
+export const STRUCTURED_ANALYSIS_TOOLS = ["list_dir", "read_file", "grep", "probe_command", "finish"] as const;
 export const STRUCTURED_OUTPUT_TOOLS = ["list_dir", "read_file", "grep", "write_text", "finish"] as const;
 
 function isAnalysisDraft(draft: IntentTaskDraft): boolean {

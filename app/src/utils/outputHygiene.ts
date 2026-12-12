@@ -63,11 +63,45 @@ export function truncateToolOutput(
   if (total <= maxChars) {
     return { display: text, truncated: false, totalChars: total, note: "" };
   }
-  const display = text.slice(0, maxChars);
-  return {
-    display,
-    truncated: true,
-    totalChars: total,
-    note: `\n…（结果已截断，共 ${total} 字符，仅保留前 ${maxChars}。${requeryHint(kind, toolName)}）`,
-  };
+  const note = kind === "file"
+    ? `\n…（结果已截断，共 ${total} 字符，仅保留前 ${maxChars}。${requeryHint(kind, toolName)}）`
+    : `\n…（结果已截断，共 ${total} 字符，已保留头尾两段。${requeryHint(kind, toolName)}）`;
+  // 文件类：源数据在磁盘，保留头部即可（按前缀重查）。
+  if (kind === "file") {
+    return { display: text.slice(0, maxChars), truncated: true, totalChars: total, note };
+  }
+  // 非文件类：编译器/测试/命令的「结论」几乎总在末尾（error 汇总在最后几行），
+  // 只留头部等于把最该看的部分砍掉（真机：cargo 报错全在 tail，模型只看到进度行）。
+  // 因此保留头 + 尾，中间折叠。
+  const marker = "\n…（中段已省略，末尾保留错误/诊断）…\n";
+  const tailChars = Math.max(40, Math.min(Math.floor(maxChars * 0.4), maxChars - marker.length - 40));
+  const headChars = Math.max(1, maxChars - marker.length - tailChars);
+  const display = `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
+  return { display, truncated: true, totalChars: total, note };
+}
+
+/** 诊断行特征：编译器 / 测试 / 运行时错误（跨语言：gcc/clang、rustc、tsc、pytest、npm） */
+const DIAG_LINE_RE =
+  /(^|\s)(error(\[[A-Za-z0-9]+\])?:|error TS\d+|fatal error:|\bERROR\b|panic:|: error\b|failed to compile|SyntaxError|TypeError)/;
+
+/**
+ * 从完整输出里抽出「错误行」摘要。截断发生在捕获之后，
+ * 所以这里读到的是全量文本——即使错误落在被折叠的中段，也能被提到最前面。
+ */
+export function diagnosticDigest(text: string, maxLines = 12): string {
+  const lines = String(text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && DIAG_LINE_RE.test(l));
+  if (!lines.length) return "";
+  const uniq = [...new Set(lines)].slice(0, maxLines);
+  return `【关键诊断 · 自动提取】\n${uniq.join("\n")}`;
+}
+
+/**
+ * JSON 载荷专用的诊断摘要：工具结果先 JSON.stringify，换行变成字面 `\n`，
+ * 直接按行切会把整段 JSON 当成一行。这里先还原换行再抽错误行。
+ */
+export function jsonDiagnosticDigest(jsonText: string, maxLines = 12): string {
+  return diagnosticDigest(String(jsonText ?? "").replace(/\\r/g, "").replace(/\\n/g, "\n"), maxLines);
 }

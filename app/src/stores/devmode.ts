@@ -8,6 +8,8 @@ import { resolvePersona } from "../utils/personaFile";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { markDevStreamBeat, resetDevStreamBeat } from "./devStreamBeat";
+// 报告数字出处审计：分析结论里的「行数/份数/测试数」必须有本轮工具证据
+import { auditReportNumbers, evidenceFooter, evidenceTextOf } from "../utils/evidenceGate";
 import { isDashboardRequirement } from "./reqLastText";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
@@ -242,7 +244,7 @@ function isStructuredAnalysis(step: TaskExecutionContext["step"]): boolean {
   return step.outputs.length === 0 && /分析|调研|研究|审查/.test(`${step.title}\n${step.goal}`);
 }
 
-const STRUCTURED_ANALYSIS_TOOLS = ["list_dir", "read_file", "grep", "finish"];
+const STRUCTURED_ANALYSIS_TOOLS = ["list_dir", "read_file", "grep", "probe_command", "finish"];
 const STRUCTURED_OUTPUT_TOOLS = ["list_dir", "read_file", "grep", "write_text", "finish"];
 
 /** 步骤授权只能收窄执行边界；空授权仅用于兼容本次改造前的安全检查点。 */
@@ -1795,7 +1797,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const req = requirement.trim();
       const structured = options.structured === true;
       const allowedTools = structuredAllowedTools(options.allowedTools ?? [], STRUCTURED_ANALYSIS_TOOLS);
-      if (structured && (!allowedTools.has("finish") || !["list_dir", "read_file", "grep"].some((tool) => allowedTools.has(tool)))) {
+      if (structured && (!allowedTools.has("finish") || !["list_dir", "read_file", "grep", "probe_command"].some((tool) => allowedTools.has(tool)))) {
         const error = "分析员工未获得只读工具与 finish 的最小授权，已停止且未调用模型";
         this.lastTaskOutcome = { ok: false, stopReason: "blocked", error, blockedReason: error };
         return false;
@@ -1860,15 +1862,55 @@ export const useDevmodeStore = defineStore("devmode", {
         const targetHint = target?.kind === "file"
           ? `本次只分析文件 ${target.path}；请用 read_file 读取相对分析根的路径 ${target.path.split(/[\\/]/).pop()}。`
           : `本次只分析目录 ${analysisRoot}；所有 list_dir/read_file/grep 参数均使用相对该根的路径。`;
+
+        // 阶段一 · 断言清单（独立一次无工具调用）：
+        // 分析报告「不完整」的根因不是读得少，而是没有待核实清单——读到什么就答什么。
+        // 先让模型把「这次要证实哪几条」写成断言，再带着清单进工具循环逐条取证。
+        // 失败/为空都直接跳过，绝不阻塞分析主流程。
+        let planBlock = "";
+        try {
+          this.beginStreamTurn();
+          const pr = await api.devChatWithTools(
+            [
+              {
+                role: "system",
+                content:
+                  "你是只读源码分析的规划员。只输出 4-10 行「待核实断言」，每行一个具体、可用工具证实或证伪的判断" +
+                  "（例如「README 声明的测试数是否与 package.json 脚本一致」「brain.rs 实际多少行」「updater 是否已实现」）。" +
+                  "不要输出分析结论、不要编造数字、不要输出代码；每行不超过 60 字。",
+              },
+              {
+                role: "user",
+                content: `分析请求：${req}\n\n分析根：${analysisRoot}${skeletonBlock ? `\n\n${skeletonBlock}` : ""}`,
+              },
+            ],
+            [],
+            1200,
+          );
+          const planText = String(pr.content ?? "").trim();
+          if (planText.length >= 20) {
+            planBlock = `【待核实断言（本次必须逐条取证；写在结论里的每条判断都要能对上其中一条）】\n${planText.slice(0, 1600)}`;
+            this.log("sys", `[ANALYZE] 断言清单：${planText.split(/\r?\n/).filter((l) => l.trim()).length} 条`);
+          }
+        } catch (e) {
+          this.log("warn", `[ANALYZE] 断言清单生成失败（继续直接取证）：${errMsg(e)}`);
+        }
+
         this.log("sys", `[ANALYZE] 只读工具闭环：${analysisRoot}（根已锁定，不修改左侧构建项目）`);
         const loop = await runModelToolLoop({
           system: [
-            "你是只读源码分析员。必须先用 list_dir / read_file / grep 获取真实代码证据，再给出有依据的分析结论。",
+            "你是只读源码分析员。必须先用 list_dir / read_file / grep / probe_command 获取真实代码证据，再给出有依据的分析结论。",
             "本轮唯一任务是最后一条 user 消息里的分析请求；历史对话只作背景，严禁执行或续写其中的旧需求（例如写代码/做游戏）。",
             "只读分析绝不输出代码、绝不创建项目；禁止编造文件、符号或问题；禁止写盘、构建、安装、桌面操作和切换项目。没有读取证据就明确报告受阻。",
+            // 「像人一样完整」的关键：先列断言 → 逐条取证 → 数字带出处。
+            // 过去只跑一轮「读点什么就总结」，所以会出现 298 报成 305、48 个测试报成 27。
+            "【工作方式 · 三阶段】① 断言清单：见【待核实断言】，若为空则自己先列 ≤10 条；② 逐条取证：每条断言至少一次 read_file / grep / probe_command，全部核实完再动笔，不要边读边下结论；③ 写成报告：每条结论后用（证据：工具 + 文件:行 或 stdoutLines）标注。",
+            "【证据纪律 · 硬性】文件行数、源码/文档份数、测试通过数、函数/接口数、目录项数等计数类数字，禁止凭记忆、估算或「大致」给出：必须来自 probe_command 或 grep 的真实输出（probe_command 返回 stdoutLines 可直接当行数/文件数：`rg --files <dir>` 数文件、`findstr /R /N \"^\" <file>` 数行、`rg -c \"<pattern>\" <dir>` 数命中）。拿不到证据就写「未验证」，绝不编造数字。",
+            "【探针白名单】probe_command 只接受单条只读命令（rg / findstr / where / git 只读子命令 / npm ls），不走 shell，禁止管道与重定向；写盘、编译、安装一律不做。",
             "list_dir 返回的是项目内源码文件的「扁平列表」（按前缀过滤，默认最多 200 条），不是目录树；禁止对同一前缀重复 list_dir。",
-            "大仓库先 list_dir 一次看整体，再直接 read_file / grep 3-6 个关键文件（README、package.json、入口文件、核心模块）；证据够用立即总结，最迟第 8 轮必须给出结论。",
+            "大仓库先 list_dir 一次看整体，再直接 read_file / grep 3-6 个关键文件（README、package.json、入口文件、核心模块）；证据够用立即总结，断言核实完仍无结论时最迟第 14 轮必须收口。",
             skeletonBlock,
+            planBlock,
             `【只读分析根】${analysisRoot}`,
             // 不注入项目记忆：记忆里残留的旧需求（如「贪吃蛇」）会被模型当成本轮任务
           ].filter(Boolean).join("\n\n"),
@@ -1883,7 +1925,10 @@ export const useDevmodeStore = defineStore("devmode", {
           pluginInstall: false,
           expectBuild: false,
           disablePlanProtocol: true,
-          maxTurns: await l6FrontMaxTurns(12),
+          maxTurns: await l6FrontMaxTurns(20),
+          // 分析车道放宽单条工具输出：核心文件一次读不全就会被截断，模型只能猜（真机 12-12）。
+          // 只读车道无写盘风险，16k 字符上限是安全且必要的。
+          maxToolChars: 16_000,
           maxContextChars: l6MaxContextChars("research"),
           maxTokens: 6144,
           isAborted: () => this.runSeq !== myRun || options.signal?.aborted === true,
@@ -1950,7 +1995,11 @@ export const useDevmodeStore = defineStore("devmode", {
                 4096,
               );
               const t = String(rr.content ?? "").trim();
-              if (t.length >= 40 && !isPrefaceOnlyConclusion(t)) rescued = t;
+              if (t.length >= 40 && !isPrefaceOnlyConclusion(t)) {
+                // 收口结论同样过一遍数字出处审计（弱模型最容易在收口时凭印象写数字）
+                const ra = auditReportNumbers(t, evidenceTextOf(loop.steps.map((s) => s.result)));
+                rescued = `${t}${evidenceFooter(ra)}`;
+              }
             } catch (e2) {
               this.log("warn", `[ANALYZE] 证据收口失败：${errMsg(e2)}`);
             }
@@ -1990,9 +2039,20 @@ export const useDevmodeStore = defineStore("devmode", {
           return false;
         }
 
-        const text = (loop.content ?? "").trim();
+        const rawText = (loop.content ?? "").trim();
+        // 数字出处审计：结论里的计数类数字必须能在本轮工具输出中找到；
+        // 找不到的以页脚列出（不阻断交付，但把「没出处的数字」明确暴露给用户）。
+        const audit = auditReportNumbers(rawText, evidenceTextOf(loop.steps.map((s) => s.result)));
+        const text = `${rawText}${evidenceFooter(audit)}`.trim();
+        if (audit.total) {
+          this.log(
+            audit.unverified.length ? "warn" : "sys",
+            `[ANALYZE] 证据校验：${audit.verified}/${audit.total} 个数字有工具出处` +
+              (audit.unverified.length ? `；未找到：${audit.unverified.join("、")}` : ""),
+          );
+        }
         // 「只有开头」：模型可能停在「下面给出…」这类引导句上；引导句不是结论，不能报完成。
-        const prefaceOnly = isPrefaceOnlyConclusion(text);
+        const prefaceOnly = isPrefaceOnlyConclusion(rawText);
         if (!evidence.length || text.length < 20 || prefaceOnly) {
           const message = !evidence.length
             ? "分析未产生有效的 list_dir/read_file/grep 读取证据，已停止且不把模型自述当作完成"

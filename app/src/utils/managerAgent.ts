@@ -112,7 +112,7 @@ export function toolsForRole(role: AgentRole): string[] {
     case "research":
       return [
         "read_file", "list_dir", "grep", "search_files", "list_dir_tree", "open_project",
-        "external_tools_probe", "dsh_market_search", "everything_search",
+        "external_tools_probe", "dsh_market_search", "everything_search", "probe_command",
       ];
     case "architect":
       // 只读 + 出方案：禁止 write_file / apply_patch / compile —— 架构师不落盘、不编译
@@ -120,7 +120,7 @@ export function toolsForRole(role: AgentRole): string[] {
       return [
         "read_file", "list_dir", "list_dir_tree", "grep", "search_files", "open_project",
         "search_prompt_template", "dsh_market_search", "external_tools_probe", "finish",
-        "evolve_read_file",
+        "evolve_read_file", "probe_command",
       ];
     case "ui":
       return [
@@ -134,7 +134,7 @@ export function toolsForRole(role: AgentRole): string[] {
         "read_file", "list_dir", "grep", "search_files", "syntax_check", "open_project",
         "write_file", "apply_patch", "compile", "finish",
         "dsh_market_search", "scavenge_skill",
-        "evolve_read_file", "evolve_apply_patch",
+        "evolve_read_file", "evolve_apply_patch", "probe_command",
       ];
     default:
       return []; // chat：不限制（实际由聊天模式系统提示约束）

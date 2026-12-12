@@ -154,13 +154,13 @@
 
 ## 十五、质量底账
 
-> 以下为 **2026-12-07** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成）；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码。
+> 以下为 **2026-12-12** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成）；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码。
 
-- Rust：`cargo test --all-targets` **1,300 条 / 0 failed**（1,266 passed + 34 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘。
-- 前端：vitest **2,932 passed / 268 specs**；`vue-tsc --noEmit` 零错误。新增覆盖含配置导入导出布局 v2、恢复默认界面、系统化根因调试与证据先于结论提示词、验证状态条、ccache 持久化路径契约、网页实时预览（入口选择/指纹/视图切换）、一键诊断包拼装、意图路由回归集。
-- IPC：注册 **405** 条；工具注册表 **58** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool 等）。
-- 规模：前端 **116k+ 行**（106 store / 96 组件 / 23 api 模块）＋ Rust **118k+ 行**（163 个 `.rs`）；内置技能 39（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。
-- 测试包：r11 NSIS 安装包 **23.47 MiB（24,605,320 B）**，SHA256 `11252E37…21354DE`，已验签；`.sig` 与 `latest.json` 的同步由 `npm run verify:latest` 把关（当前本地包尚未推 Gitee，故四处清单按设计仍报漂移）。
+- Rust：`cargo test --all-targets -j 1` **1,383 条 / 0 failed**（1,341 passed + 42 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘。
+- 前端：vitest **3,059 passed / 281 specs**；`vue-tsc --noEmit` 零错误。新增覆盖含只读探针白名单（probe_command 拒绝管道/写操作）、报告数字出处审计（无出处数字列页脚）、工具输出截断保留尾部 + 关键诊断提取。
+- IPC：注册 **432** 条；工具注册表 **62** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool、probe_command 等）。
+- 规模：前端 **119k 行**（106 store / 96 组件 / 23 api 模块）＋ Rust **124k 行**（174 个 `.rs`）；内置技能 50（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。
+- 测试包：9.2.0 NSIS 安装包 **28.00 MiB**，构建后已过 `verify-self-signature` 验签（本地出包只走 `app/scripts/build-release.ps1`）。
 
 ## 十六、已知缺口 / 半截功能（如实记录）
 

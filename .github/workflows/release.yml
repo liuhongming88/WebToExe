@@ -60,6 +60,32 @@ jobs:
         working-directory: app/src-tauri
         run: cargo check --locked
 
+      # Rust 单测：本地三关之一（vue-tsc / vitest / cargo test），
+      # 与本地口径保持一致——`-j 1` 串行编译，避免 runner 上 rustc 并行 OOM（真机 12-12 已复现）。
+      - name: Rust tests
+        working-directory: app/src-tauri
+        env:
+          CARGO_BUILD_JOBS: "1"
+          RUST_MIN_STACK: "33554432"
+        run: cargo test --all-targets -j 1 --locked
+
+      # beforeBundleCommand 会调用 wte_sign 对 exe 自签（运行时 verify_self_integrity 依赖它），
+      # 它读的是「密钥文件路径」（WTE_SIGN_KEY 或 ~/.tauri/webtoexe-nopass.key），
+      # 而不是 TAURI_SIGNING_PRIVATE_KEY 环境变量——所以 CI 必须先把 Secret 落成文件。
+      - name: Prepare self-sign key
+        shell: pwsh
+        env:
+          WTE_SIGN_KEY_RAW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          $raw = $env:WTE_SIGN_KEY_RAW
+          if (-not $raw) { throw "缺少 Secret TAURI_SIGNING_PRIVATE_KEY，无法自签" }
+          if ($raw -notmatch 'untrusted comment') {
+            $raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw))
+          }
+          $key = Join-Path $env:RUNNER_TEMP 'webtoexe-nopass.key'
+          [IO.File]::WriteAllText($key, $raw)
+          "WTE_SIGN_KEY=$key" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build & publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -77,3 +103,12 @@ jobs:
             - 本页为国际备份与流水线产物
           releaseDraft: true
           prerelease: false
+
+      # 与本地 build-release.ps1 的「构建后验签」对齐：
+      # 校验 bundle-type 占位符（NSS 就绪）+ wte_sign --verify（签名与当前字节一致）。
+      # 失败即 CI 红，草稿 Release 不发布——防止「装完启动闪退」的包被人手动点 Publish。
+      - name: Verify self-signature
+        working-directory: app
+        run: |
+          cargo build --release --manifest-path src-tauri/Cargo.toml --bin wte_sign
+          npm run verify:self

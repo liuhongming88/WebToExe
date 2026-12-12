@@ -289,7 +289,7 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     expect(LOOP.opts?.expectBuild).toBe(false);
     expect(LOOP.opts?.pluginInstall).toBe(false);
     expect(Array.from(LOOP.opts?.allowedTools as Set<string>)).toEqual([
-      "list_dir", "read_file", "grep", "finish",
+      "list_dir", "read_file", "grep", "probe_command", "finish",
     ]);
   });
 

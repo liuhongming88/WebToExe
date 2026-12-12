@@ -193,7 +193,7 @@ describe("orchestrator · 结构化串行 TaskRun", () => {
       "executor_agent",
       "executor_agent",
     ]);
-    expect(orch.activeRun?.steps[0].allowedTools).toEqual(["list_dir", "read_file", "grep", "finish"]);
+    expect(orch.activeRun?.steps[0].allowedTools).toEqual(["list_dir", "read_file", "grep", "probe_command", "finish"]);
     expect(orch.activeRun?.steps[1].allowedTools).toEqual(["list_dir", "read_file", "grep", "write_text", "finish"]);
     expect(orch.activeRun?.steps.every((step) => step.result?.verifiedBy === "independent-verifier")).toBe(true);
     const saved = useRunStateStore().current?.blackboard.__taskRun ?? "";

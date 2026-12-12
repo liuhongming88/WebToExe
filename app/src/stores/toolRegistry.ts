@@ -35,6 +35,8 @@ import {
 } from "../utils/webSearch";
 // L6 多智能体编排：角色 → 工具白名单（纯函数，无副作用，可安全 import）
 import { toolsForRole, type AgentRole } from "../utils/managerAgent";
+// 只读探针命令：白名单解析（不走 shell），给分析车道提供「真实计数」能力
+import { parseProbeCommand, PROBE_BINARIES } from "../utils/probeCommand";
 // ponytail 反冗余门禁：写盘后按「新增文件数 / 新增行数 / 单文件行数」预警
 import { auditRedundancy } from "../utils/antiRedundancy";
 // @Security 出包前源码扫描：多 Agent 证伪，critical 且确认的拦截编译
@@ -765,6 +767,61 @@ register(
       }
     }
     return { pattern: patternText, ...res };
+  },
+);
+
+register(
+  {
+    name: "probe_command",
+    description:
+      "只读探针：执行一条只读命令，返回 stdout/stderr/退出码/stdoutLines（行数可直接当计数）。" +
+      `允许的可执行文件：${PROBE_BINARIES.join(" / ")}（git 仅只读子命令，npm 仅 ls/-v）。` +
+      "把「文件行数 / 源码份数 / 命中数」变成真实数字：`rg --files src`（stdoutLines = 文件数）、" +
+      "`rg -c \"export function\" src`（每文件命中数）、`findstr /R /N \"^\" src/main.rs`（stdoutLines = 行数）、" +
+      "`git status --short`、`git ls-files`。不走 shell：禁止管道 / 重定向 / 命令串联；写盘、编译、安装用 shell_exec。",
+    args: {
+      command: { type: "string", description: "单条只读命令，如 `rg --files src` 或 `git ls-files`", required: true },
+      timeoutMs: { type: "number", description: "超时毫秒，默认 30000，上限 120000" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const raw = str(args, "command");
+    const parsed = parseProbeCommand(raw);
+    if (!parsed.ok) {
+      throw toolError("BAD_ARGS", `只读探针拒绝执行：${parsed.reason}`, {
+        suggestion:
+          `允许的可执行文件：${PROBE_BINARIES.join(" / ")}；探针不走 shell，禁止 | > & ; 等元字符。` +
+          "需要写盘 / 编译 / 安装时改用 shell_exec。",
+        raw: raw.slice(0, 200),
+      });
+    }
+    const timeoutMs = Math.max(1000, Math.min(120000, num(args, "timeoutMs", 30000)));
+    const r = await api.runCommand(parsed.cmd.file, parsed.cmd.args, root, timeoutMs);
+    const out = r.stdout ?? "";
+    const err = r.stderr ?? "";
+    if (r.timedOut) {
+      throw toolError("EXEC_FAILED", `只读探针超时（${timeoutMs}ms）：${raw}`, {
+        suggestion: "缩小路径范围（指定子目录 / 更精确的 pattern）后重试。",
+      });
+    }
+    if (!r.ok && !out.trim()) {
+      // 进程没起来（PATH 里没有该命令），给出可替代方案，别让模型反复重试同一个不存在的命令
+      throw toolError("EXEC_FAILED", `只读探针不可用：${parsed.cmd.file}（${err.trim() || "未安装或不在 PATH"}）`, {
+        suggestion: "改用内置能力：list_dir / read_file / grep；Windows 自带 findstr、git、npm 通常可用。",
+      });
+    }
+    return {
+      command: raw,
+      exitCode: r.exitCode ?? (r.ok ? 0 : null),
+      stdout: out.trim().slice(0, 6000),
+      stderr: err.trim().slice(0, 1200),
+      // 关键：行数由平台数，不靠模型目测 —— 分析报告里的「份数/行数」从此有真出处
+      stdoutLines: out.trim() ? out.trim().split(/\r?\n/).length : 0,
+      truncated: out.length > 6000,
+      timedOut: false,
+    };
   },
 );
 
@@ -3276,6 +3333,7 @@ export function onDemandToolSummaries(
 /** Tool 风险分级：用于开发者模式 runPermission gate 判断是否弹黄卡 */
 const LOW_RISK_TOOLS = new Set([
   "read_file", "grep", "list_dir", "search_files", "syntax_check",
+  "probe_command", // 只读探针：白名单命令 + 不走 shell，无写盘能力
   "open_project", // 只切换项目根，不读写任何文件
   "list_build_types", "ask_user", "load_tool", "help", "finish",
   "load_project", "scan_tech", "validate_project", "list_dir_tree",
