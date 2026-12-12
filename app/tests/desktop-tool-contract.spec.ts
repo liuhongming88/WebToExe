@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { getTool, riskOfTool, toolSchemasForModel } from "../src/stores/toolRegistry";
+import { DESKTOP_OPERATE_TOOLS, desktopInitialDisclosed } from "../src/stores/devmodePure";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
@@ -33,6 +34,26 @@ describe("GUI 眼手工具注册", () => {
     const names = toolSchemasForModel().map((s) => s.function.name);
     expect(names).toContain("desktop_look");
     expect(names).toContain("wait_for_window");
+  });
+});
+
+describe("桌面闭环工具下发完整性（防「提示词点名但模型看不到 schema」）", () => {
+  it("白名单里的工具全部真实注册（写错名字会被 allowedTools 静默过滤）", () => {
+    setActivePinia(createPinia());
+    for (const name of DESKTOP_OPERATE_TOOLS) {
+      expect(getTool(name), `${name} 应已注册`).toBeTruthy();
+    }
+  });
+
+  it("软件搜索 / 等窗口 / 看图必须开局下发，不能只给 on-demand 摘要", () => {
+    const disclosed = desktopInitialDisclosed();
+    for (const n of ["software_list", "software_find", "wait_for_window", "desktop_look", "list_user_dir"]) {
+      expect(disclosed, `${n} 必须开局下发`).toContain(n);
+    }
+    // 下发集合必须覆盖白名单全集，别再有漏网之鱼
+    for (const n of DESKTOP_OPERATE_TOOLS) {
+      expect(disclosed, `${n} 必须开局下发`).toContain(n);
+    }
   });
 });
 

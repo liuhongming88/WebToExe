@@ -455,6 +455,13 @@ describe("执行通道判定 V8.5：web / desktop / hybrid", () => {
     expect(classifyExecutionMode("用PS做张图")).toBe("desktop");
     expect(classifyExecutionMode("用cdr排一个海报")).toBe("desktop");
   });
+  // 真机问题（V9.2）：「搜索桌面软件」必须走桌面闭环（software_list 才可用），
+  // 「现在可以操作桌面软件」这类授权句同理——不能被判成 CHAT 后让用户自己搜。
+  it("搜索桌面软件 / 授权操作桌面 → desktop", () => {
+    expect(classifyExecutionMode("搜索桌面软件")).toBe("desktop");
+    expect(classifyExecutionMode("帮我找一下桌面上的软件")).toBe("desktop");
+    expect(classifyExecutionMode("现在可以操作桌面软件")).toBe("desktop");
+  });
 });
 
 type DispatchedMode = "web" | "developer" | "hybrid";

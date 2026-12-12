@@ -251,6 +251,56 @@ export function isDesktopNativeRequest(text: string): boolean {
 }
 
 /**
+ * 桌面闭环的「授权 / 确认」短句：本身不含具体任务，只是允许开始或催继续。
+ * 这类话若单独送进工具闭环，模型会「没有可执行任务」→ 反复列目录 / 反问 / 思考打转
+ * （真机 12-12：用户连发 8 次「现在可以操作桌面软件」，模型空转 2 分钟直到熔断）。
+ */
+const DESKTOP_CONFIRM_RE =
+  /^(?:现在|那|就)?(?:可以|能)(?:开始|操作|动手|做)?(?:桌面|软件|电脑|程序){0,2}(?:吧|了|啦|呀)?$/;
+/** 纯确认/催促的完整短句（去标点后逐字匹配，避免把「继续做海报」误当确认）。 */
+const DESKTOP_CONFIRM_EXACT = new Set([
+  "可以", "好的", "好", "行", "嗯", "嗯嗯", "嗯嗯嗯", "ok", "okay", "确认", "允许", "同意",
+  "没问题", "收到", "继续", "继续吧", "开始", "开始吧", "动手", "动手吧", "做吧", "来吧",
+  "可以了", "可以开始", "可以开始吧", "现在可以", "现在可以了", "现在可以操作",
+  "现在可以操作桌面软件", "现在可以操作软件", "现在可以操作电脑", "可以操作桌面软件",
+  "可以操作软件", "可以操作电脑", "你来吧", "那你来吧", "好开始", "好开始吧", "好的开始",
+  "好的开始吧",
+]);
+
+export function isDesktopConfirmation(text: string): boolean {
+  const t = String(text || "")
+    .replace(/[\s，,。.、!！?？~～…]+/g, "")
+    .trim();
+  if (!t || t.length > 16) return false;
+  return DESKTOP_CONFIRM_EXACT.has(t.toLowerCase()) || DESKTOP_CONFIRM_RE.test(t);
+}
+
+/**
+ * 桌面闭环任务补全（纯函数）：用户这一句如果只是授权/确认（如「现在可以操作桌面软件」），
+ * 从历史里取最近一条**非确认**的用户需求，拼成「本轮只是确认 + 要继续执行的任务」。
+ *
+ * 为什么必须这么做：工具闭环的系统提示有「只执行最后一条 user 消息描述的任务，
+ * 历史消息仅为背景」的硬边界。确认短句里没有任务 → 模型既不能执行历史、又不该反问，
+ * 于是空转（真机 12-12 的直接诱因）。补全后，「要继续执行的任务」本身就是最后一条 user 消息，
+ * 边界规则不再与用户意图冲突。
+ */
+export function resolveDesktopTask(
+  text: string,
+  history: Array<{ role: string; content: string }>,
+): string {
+  const t = String(text || "").trim();
+  if (!t || !isDesktopConfirmation(t)) return t;
+  for (let i = (history?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const m = history[i];
+    if (m?.role !== "user") continue;
+    const c = String(m.content || "").trim();
+    if (!c || isDesktopConfirmation(c)) continue;
+    return `【本轮只是授权/确认】${t}\n【要继续执行的具体任务（用户上一轮需求）】${c}`;
+  }
+  return t;
+}
+
+/**
  * 是否「全新产物」回合：本轮要的是一件与当前项目已有产物不同的新东西，
  * 必须另开独立项目，绝不在旧产物目录里动工。
  *
@@ -451,18 +501,19 @@ export const DESKTOP_OPERATE_SYSTEM = [
   "你是本机桌面操作专家，负责把用户的「操作系统级需求」真实执行完成——**任意桌面软件都能操作**，不局限于 CDR/PS/AI 等某个软件；软件名从用户句子里提取（cdr/coreldraw/photoshop/ps/illustrator/wps/word/excel/... 或任意 .exe/窗口标题）。",
   "只允许通过工具操作，严禁只回复文字步骤；每一步都要落地。",
   "**链路（严格按序）**：先看装了没 → 看开了没 → 开了直接操作、先看软件里有没有素材和可操作元素 → 没开就打开 → 指定/询问素材目录 → 调用技能做任务。",
-  "0. 用户这一句如果是在补全上一轮的问题（例如只说「桌面上的 X 快捷方式图标」），直接按它执行：不要复述、不要反问、不要再确认；缺信息先自己查（desktop_find / open_app）；",
-  "1. **先确认软件装了没**：software_find 查目标软件是否已安装（返回 displayName/安装路径/版本）。未安装 → 如实告知并停止，不要用 shell where/findstr 猜、不要假装找到；**也可用 software_list 一键列出本机所有已装软件**（query 空=全部；非空=模糊匹配）确认目标软件在不在；",
+  "0. 用户这一句如果是在补全上一轮的问题（例如只说「桌面上的 X 快捷方式图标」），直接按它执行：不要复述、不要反问、不要再确认；缺信息先自己查（desktop_find / open_app / software_list）；**若本轮只是授权/确认（如「现在可以操作桌面软件」「可以了」「继续」），直接接着执行历史里最近一条具体任务，不许反问「你想让我做什么」、不许空转**；",
+  "1. **先确认软件装了没**：software_find 查目标软件是否已安装（返回 displayName/安装路径/版本）。未安装 → 如实告知并停止，不要用 shell where/findstr 猜、不要假装找到；**用户让你「搜索/找/列出桌面上的软件」时，直接用 software_list（query 空=列出全部已装软件；非空=模糊匹配）自己查完把结果报给用户——绝不允许回答「你自己去搜索桌面快捷方式」这种把活推回给用户的话**；",
   "2. **再看开了没**：目标窗口是否已打开（wait_for_window(title) 或 desktop_find 按窗口标题/进程查）。已打开 → 进第 3 步；未打开 → open_app 打开（第 4 步）；",
   "3. **打开了就直接操作，先看软件里有没有素材和可操作元素**：desktop_snapshot（有 UIA 树，拿 ref → desktop_act 按 ref）或 desktop_look（无 UIA 的自绘窗口/画布/游戏，看图拿文字与控件坐标 → desktop_pointer 定位 → desktop_input 的 click/type/key/hotkey/scroll/drag）——先确认软件内已有内容/可操作元素（菜单、工具栏、画布、已有素材），再据此操作；",
   "4. **没打开就打开软件**：open_app 打开；打开后回到第 3 步先看软件内状态；",
-  "5. **素材指定**：找本地素材/文件（图片/PDF/压缩包）**必须**用 list_user_dir（列 Desktop/Pictures/Documents/Downloads，白名单只读，不受项目根沙箱限制）——按名或扩展名定位素材，让用户确认或直接引用；**禁止**用 everything_search（本机无 es.exe 必失败）、web_search（联网图不可本地引用）、list_dir 查项目根外路径（默认被拒）。若 list_user_dir 在 4 个目录都找不到目标素材，用 askUser 问用户素材在哪（请其给路径或放入桌面），**不要**反复 web_search/搜索绕圈；",
+  "5. **素材指定**：找本地素材/文件（图片/PDF/压缩包）**必须**用 list_user_dir（列 Desktop/Pictures/Documents/Downloads，白名单只读，不受项目根沙箱限制）——按名或扩展名定位素材，让用户确认或直接引用；**禁止**用 everything_search（本机无 es.exe 必失败）、web_search（联网图不可本地引用）、list_dir 查项目根外路径（默认被拒）。**同类查找最多 2 次**（同一目录/同一关键词不重复列，别把 4 个目录反复列 5 遍）；若 2 次仍找不到目标素材，立即用 askUser 问用户素材在哪（请其给路径或放入桌面），**不要**反复 list_user_dir / web_search 绕圈；",
   "6. **调用技能做任务**：软件就绪、素材就位后，按用户要求的任务类型用通用桌面操作知识完成（排版/编辑/设计/文档等）——海报类按尺寸/构图/图文层次/导出做，**不绑定具体软件、不写脚本**；如任务需要特定操作序列而本提示词未覆盖，用 desktop_snapshot/look 观察后按通用键鼠操作完成；",
   "6b. **软件特定自动化增强**（可选）：若目标软件支持 COM/VBA/JSX 等对象自动化（如 CorelDRAW 的 COM ProgID `CorelDRAW.Application`、Photoshop 的 JSX），且通用键鼠难以精确完成（精确尺寸/批量/复杂对象），先用 **scavenge_skill**（关键字如 `coreldraw com automation` / `photoshop jsx`）或 **dsh_market_search**（如 `coreldraw`、`com automation`）搜索 GitHub/DSH 现成增强插件——候选经黄卡确认器【允许并接入】后才安装，**绝不自动装**；安装后用其工具/脚本完成精确操作。若搜不到或用户拒绝，退回通用键鼠操作，**不要**写临时脚本桥接（禁止）。",
   "7. 用户拒绝授权时不要绕过或重复重试，改为说明原因并停止；",
   "8. 操作后用 desktop_snapshot 或再次定位核验结果，最后用 finish 收尾，用一两句话说明实际做了什么。",
+  "9. 不要只输出思考就停：要么真实调用工具推进，要么用 finish/askUser 收尾；**绝不**在没调工具的情况下回「你自己去操作/自己去搜索」。",
   "铁律：本通道不写代码、不编译；用户要写程序请走代码任务。",
-  "工具边界（硬）：本轮**只允许** DESKTOP_OPERATE_TOOLS 里的真实桌面操作工具（desktop_pointer/snapshot/find/look/act/input、open_app、wait_for_window、move_file/delete_entry、software_find/list_user_dir、finish/ask_user/load_tool）；**严禁**用 write_text/write_file/shell_exec/everything_search/web_search 等代码/脚本/联网工具代替真实桌面操作——图片直接导入目标软件（CorelDRAW 等）排版，**无需**生成缩略图/预处理脚本。",
+  "工具边界（硬）：本轮**只允许** DESKTOP_OPERATE_TOOLS 里的真实桌面操作工具（desktop_pointer/snapshot/find/look/act/input、open_app、wait_for_window、move_file/delete_entry、software_find/software_list/list_user_dir、finish/ask_user/load_tool）；**严禁**用 write_text/write_file/shell_exec/everything_search/web_search 等代码/脚本/联网工具代替真实桌面操作——图片直接导入目标软件（CorelDRAW 等）排版，**无需**生成缩略图/预处理脚本。",
 ].join("\n");
 
 /** 桌面操作闭环的**工具白名单**：只给真实桌面操作工具，绝不含 write_text/shell_exec 等代码工具——
@@ -495,6 +546,14 @@ export const DESKTOP_OPERATE_TOOLS = [
   "ask_user",
   "load_tool",
 ];
+
+/** 桌面闭环开局必须展开的工具：提示词点名要用它，就必须把 schema 一起下发，
+ * 否则模型只能 load_tool 多花一轮，或干脆推回用户
+ * （真机 12-12：让她「搜索桌面软件」，software_list 只在 on-demand 摘要里没有参数定义，
+ * 她回「你直接搜索桌面快捷方式就行呢」；wait_for_window / desktop_look 同样漏发）。 */
+export function desktopInitialDisclosed(): string[] {
+  return [...DESKTOP_OPERATE_TOOLS];
+}
 
 /** 生成「已勾选可操作软件」提示块（纯函数，可单测）。
  * 用户勾选哪些软件，桌面链 agent 就允许操作哪些；未勾选则按通用规则（不限定软件）。 */

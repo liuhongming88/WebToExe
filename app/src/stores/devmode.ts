@@ -79,7 +79,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { softwareOperateBlock } from "./devmodePure";
+import { softwareOperateBlock, resolveDesktopTask, desktopInitialDisclosed } from "./devmodePure";
 import { useSoftwareOperateStore } from "./softwareOperate";
 import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, sanitizeProductName, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, DESKTOP_OPERATE_TOOLS, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, POSTER_SYSTEM, isPosterRequirement, sanitizePosterHtml, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, buildProjectRealityBlock, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, resolveBrainGateway, REASON_MARK, inferProjectLanguage, isNewProductTurn, freshProductBlock, isDesktopNativeRequest, projectSkeletonBlock } from "./devmodePure";
 import { extractHtml } from "./htmlDeck";
@@ -1361,31 +1361,27 @@ export const useDevmodeStore = defineStore("devmode", {
               ? "当前权限：手动审批 —— 每个写操作都会弹确认框，等用户点允许。"
               : "当前权限：自动审批 —— 常规操作直接执行，高风险动作会弹确认框。";
         const envBlock = await envBlockFor(project.root || "", skills.language);
+        // 「现在可以操作桌面软件 / 可以了 / 继续」这类只是授权/确认的短句：工具闭环的
+        // 「只执行最后一条 user 消息」边界会把它变成「没有任务」，模型只能空转/反问
+        // （真机 12-12 空转 2 分钟）。这里补全成「确认 + 上一轮具体任务」再送模型。
+        const task = resolveDesktopTask(req, this.history);
+        if (task !== req) {
+          this.log("sys", `[OS] 本轮是授权/确认，已接上一轮任务：${task.split("\n").pop()?.slice(0, 80) ?? ""}`);
+        }
         const loop = await runModelToolLoop({
           system: `${DESKTOP_OPERATE_SYSTEM}\n\n${softwareOperateBlock(useSoftwareOperateStore().selectedNames)}\n\n${permLine}\n\n${DESKTOP_LOOP_PROMPT}`,
-          user: `${req}\n\n${envBlock}`,
+          user: `${task}\n\n${envBlock}`,
           history: this.history.map((m) => ({ ...m })),
           root: project.root || undefined,
           language: skills.language,
           expectBuild: false,
           maxTurns: await l6FrontMaxTurns(10),
           maxTokens: 4096,
-          // 桌面闭环需要模型一上来就能直接调用，不必先 load_tool 多花一轮
-          initialDisclosed: [
-            "desktop_pointer",
-            "desktop_snapshot",
-            "desktop_find",
-            "desktop_act",
-            "desktop_input",
-            "open_app",
-            "move_file",
-            "delete_entry",
-            "software_find",
-            "list_user_dir",
-            // 能力缺口补全：搜 GitHub/DSH 找软件特定自动化增强（COM/VBA 驱动 CDR 等），安装经黄卡确认器
-            "scavenge_skill",
-            "dsh_market_search",
-          ],
+          // 桌面闭环需要模型一上来就能直接调用，不必先 load_tool 多花一轮。
+          // 必须覆盖 DESKTOP_OPERATE_TOOLS 全集：software_list / wait_for_window / desktop_look
+          // 曾漏在 on-demand 摘要里（只有一行简介、没有参数），模型想「列出已装软件/等窗口出现」
+          // 时看不到 schema，只能推回用户（真机 12-12：让她搜索桌面软件，她回「你自己搜快捷方式」）。
+          initialDisclosed: desktopInitialDisclosed(),
           // 工具白名单：桌面闭环只给真实桌面操作工具，禁止 write_text/shell_exec 等代码工具
           // 绕开真实键鼠/窗口/应用操作（真机 12-11：模型写 make_thumbs.ps1 缩略图脚本 → no_progress）
           allowedTools: new Set(DESKTOP_OPERATE_TOOLS),
@@ -1404,7 +1400,9 @@ export const useDevmodeStore = defineStore("devmode", {
           const hint =
             loop.stopReason === "no_tool_calling"
               ? "当前模型/网关不支持 Function Calling，无法执行桌面操作；请换一个支持 tool_calls 的模型。"
-              : `桌面操作未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}`;
+              : loop.stopReason === "chat_failed"
+                ? "模型这一轮只思考、没有产出也没有调用工具（小模型在桌面工具循环里打转时常见），已停止，未执行任何桌面操作。请重试一次；若反复出现，建议在设置里把总控模型换成更强的模型。"
+                : `桌面操作未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}`;
           this.log("err", hint);
           this.rememberTurn(req, hint);
           return false;
