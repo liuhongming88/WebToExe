@@ -533,76 +533,16 @@ const canResume = computed(() => {
 });
 
 /**
- * 等待计时：dev.busy 或发送前置一开始就走表，每秒 +1；收工归零。
- * 超过 30 秒按当前真实阶段补充说明；未收到模型内容时给出停止/换模型建议，
- * 不再把模型等待误报成工具链仍在运行。
- */
-const busySec = ref(0);
-let busyTicker: ReturnType<typeof setInterval> | null = null;
-/**
  * 发送瞬间立即亮出阶段提示：总控 brainOnly 意图解析、检查点与任务准备期间
  * dev.busy 尚未置位，由 sending 覆盖这段前置；busy 接棒后自动交棒。
  */
 const sending = ref(false);
-/** 等待文案必须反映真实阶段，不能让所有前置/首字等待都长期停在「深度思考」。 */
-const busyText = computed(() => {
-  if (dev.streamSeenText) return "正在极速生成中";
-  if (dev.reasonSeen) return "模型正在思考，思路会持续显示";
-  if (sending.value && !dev.busy) return "正在理解需求并启动任务";
-  return "任务已启动，等待模型返回内容";
-});
-const slowText = computed(() => {
-  if (sending.value && !dev.busy) return "准备时间较长，可在右侧执行日志查看当前步骤";
-  if (dev.streamSeenText) return "内容仍在生成，可随时停止";
-  if (dev.reasonSeen) return "仍在接收思考内容；等待正文时可停止重试";
-  return "仍未收到模型内容，可停止后切换模型重试";
-});
-/**
- * 疑似卡死兜底（真机 P0-2 提示侧）：超过 120 秒仍没有任何正文增量，
- * 说明模型可能陷在思考链路里空转（熔断会兜底，但用户需要更早、更显眼的出口）。
- * 单独抽 computed 是为了让模板能同时改样式并亮出「立即停止」按钮。
- */
-const stuckHard = computed(
-  () => (dev.busy || sending.value) && busySec.value >= 120 && !dev.streamSeenText,
-);
-/** 疑似卡死时的一键停止：复用正常停止链路（取消排队 + abortTask + 复位状态） */
-function stopStuck() {
-  if (dev.busy) {
-    dev.cancelCurrent("等待超时，用户手动停止");
-    return;
-  }
-  // 前置阶段（sending）尚未进入 busy：直接撤掉提示并取消排队任务
-  queue.requestCancel("等待超时，用户手动停止");
-  sending.value = false;
-}
 watch(
   () => dev.busy,
   (busy) => {
     if (busy) sending.value = false;
   },
 );
-function stopBusyTicker() {
-  if (busyTicker !== null) {
-    clearInterval(busyTicker);
-    busyTicker = null;
-  }
-}
-watch(
-  () => dev.busy || sending.value,
-  (busy) => {
-    stopBusyTicker();
-    if (!busy) {
-      busySec.value = 0;
-      return;
-    }
-    busySec.value = 0;
-    busyTicker = setInterval(() => {
-      busySec.value += 1;
-    }, 1000);
-  },
-  { immediate: true },
-);
-onUnmounted(stopBusyTicker);
 
 /**
  * 尾部渲染：终端只渲染最近 TAIL_LIMIT 行；早期行折叠成一行"前 N 行已折叠"提示。
@@ -833,8 +773,8 @@ async function send() {
   //   ① @员工 指令 → 员工体系（解析 → 岗位动作/流水线 → 回执）；
   //   ② 其余 → 总控分类派发。
   // @员工 与 dispatch 都可能在置 dev.busy 之前 reject（IPC 失败 / 意图解析抛错）：
-  // 没有 try/finally 兜底时 688 行永不可达，sending 永久为 true，「深度思考」提示卡死、
-  // busyTicker 无限走字。finally 里统一收占位（busy 已接棒时不重复清，避免提前收掉）。
+  // 没有 try/finally 兜底时 688 行永不可达，sending 永久为 true，空态判定失真。
+  // finally 里统一收占位（busy 已接棒时不重复清，避免提前收掉）。
   try {
     if (finalText.startsWith("@")) {
       const employee = useEmployeeStore();
@@ -1376,24 +1316,6 @@ function onBrainConfigUpdated() {
         >
           ✕
         </button>
-      </div>
-      <!-- 阶段提示：需求准备 / 等待首段 / 思考链 / 正文分别如实展示；
-           超过 30 秒给出可执行的停止与换模型建议，不再笼统声称工具链仍在运行。 -->
-      <div
-        v-if="dev.busy || sending"
-        class="gen-hint"
-        :class="{ thinking: !dev.streamSeenText, stuck: stuckHard }"
-      >
-        <span class="wand">{{ dev.streamSeenText ? "🪄" : "🧠" }}</span>
-        <span>{{ busyText }}</span>
-        <span class="elapsed" :title="`已等待 ${busySec} 秒`">{{ busySec }}s</span>
-        <span v-if="queue.pending.length" class="queue-count">· 已排队 {{ queue.pending.length }}</span>
-        <span v-if="stuckHard" class="slow-note">· 超过 2 分钟仍无正文，疑似卡死，建议立即停止后换模型</span>
-        <span v-else-if="busySec >= 30" class="slow-note">· {{ slowText }}</span>
-        <button v-if="stuckHard" class="stuck-stop" title="立即停止本轮生成" @click.stop="stopStuck">
-          ⏹ 立即停止
-        </button>
-        <span class="dots"><i>.</i><i>.</i><i>.</i></span>
       </div>
       <div class="composer" :class="{ busy: dev.busy }" @click.stop>
         <!-- 本次操作目标胶囊：＋ 里选的项目目录/文件挂在这里；只声明作用对象，不改变当前构建项目 -->
@@ -1997,64 +1919,6 @@ function onBrainConfigUpdated() {
      max-width:100% 再兜一层，保证对话框永远收在中栏内。 */
   width: calc(100% - 20px); max-width: calc(100% - 20px); min-width: 0; box-sizing: border-box;
 }
-/* 生成中提示：只在 Enter 发送后的忙碌状态出现，位于输入框上方 */
-.gen-hint {
-  display: flex; align-items: center; gap: 6px;
-  margin: 0 4px 8px;
-  font-size: 11.5px; color: #8ab4f8;
-  font-family: "Cascadia Mono", Consolas, monospace;
-  animation: hint-in 0.2s ease-out;
-}
-.gen-hint .wand { display: inline-block; animation: wand 1.1s ease-in-out infinite; }
-.gen-hint .dots i { font-style: normal; animation: blink 1.2s infinite; }
-.gen-hint .dots i:nth-child(2) { animation-delay: 0.2s; }
-.gen-hint .dots i:nth-child(3) { animation-delay: 0.4s; }
-/* 深度思考档：换个冷色 + 呼吸的脑子，和「已经在冒字」的暖色 🪄 一眼区分 */
-.gen-hint.thinking { color: var(--accent); }
-.gen-hint.thinking .wand { animation: breathe 2.4s ease-in-out infinite; }
-/* 疑似卡死：优先于 thinking 的冷色，改成告警色并给出一键停止 */
-.gen-hint.stuck { color: var(--c-gold, #f0b429); }
-.gen-hint.stuck .wand { animation: breathe 1.2s ease-in-out infinite; }
-.stuck-stop {
-  margin-left: 2px;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-family: inherit;
-  border-radius: 6px;
-  cursor: pointer;
-  color: #fff;
-  background: var(--c-red, #d93025);
-  border: 1px solid transparent;
-}
-.stuck-stop:hover { filter: brightness(1.1); }
-/* 秒表：等多久一眼可核对，数字不跳动（等宽字体 + 固定最小宽度） */
-.gen-hint .elapsed {
-  min-width: 30px;
-  padding: 0 5px;
-  border-radius: 6px;
-  font-variant-numeric: tabular-nums;
-  color: #cbd5e1;
-  background: rgba(148, 163, 184, 0.14);
-}
-/* 超过 30 秒的补充说明：不是卡死，工具链在跑 */
-.gen-hint .slow-note { color: #f0b429; }
-@keyframes breathe {
-  0%, 100% { transform: scale(1); opacity: 0.9; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-@keyframes wand {
-  0%, 100% { transform: rotate(-9deg); }
-  50% { transform: rotate(9deg) scale(1.08); }
-}
-@keyframes blink {
-  0%, 20% { opacity: 0.25; }
-  50% { opacity: 1; }
-  100% { opacity: 0.25; }
-}
-@keyframes hint-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
 .composer {
   position: relative;
   display: flex; flex-direction: column;
@@ -2417,6 +2281,6 @@ function onBrainConfigUpdated() {
   .box { min-height: 56px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .gen-hint, .gen-hint .wand, .gen-hint .dots i, .queue-hint, .ask-panel { animation: none; }
+  .queue-hint, .ask-panel { animation: none; }
 }
 </style>

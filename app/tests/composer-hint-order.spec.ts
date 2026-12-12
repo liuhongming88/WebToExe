@@ -44,42 +44,7 @@ describe("🎛 对话框底栏 · 按钮顺序", () => {
   });
 });
 
-describe("🧠 忙碌提示 · 分档与等待时间", () => {
-  it("需求准备、等待首段、思考链和正文分档，不再长期停在深度思考", () => {
-    const src = read(DEV_TERM);
-    expect(src).toContain("正在理解需求并启动任务");
-    expect(src).toContain("任务已启动，等待模型返回内容");
-    expect(src).toContain("模型正在思考，思路会持续显示");
-    expect(src).toContain("正在极速生成中");
-    expect(src).toContain("if (dev.reasonSeen)");
-    expect(src).toContain("{{ busyText }}");
-    expect(src).not.toContain("WebToExeLhm 正在深度思考，请稍后");
-  });
-
-  it("等多少秒看得见；超 30 秒按真实状态给出停止/换模型提示", () => {
-    const src = read(DEV_TERM);
-    expect(src).toContain('class="elapsed"');
-    expect(src).toContain("{{ busySec }}s");
-    // 30s 提示与 120s「疑似卡死」互斥：卡死优先，其余情况才落到 slowText
-    expect(src).toContain('v-if="stuckHard"');
-    expect(src).toContain('v-else-if="busySec >= 30"');
-    expect(src).toContain("仍未收到模型内容，可停止后切换模型重试");
-    expect(src).toContain("{{ slowText }}");
-    expect(src).not.toContain("工具链还在跑，别关窗口");
-    // 收工归零 + 卸载清定时器，别让秒表在后台空转
-    expect(src).toContain("busySec.value = 0;");
-    expect(src).toContain("onUnmounted(stopBusyTicker)");
-  });
-
-  it("超 120 秒仍无正文 → 疑似卡死，亮出一键停止（真机 P0-2 提示侧）", () => {
-    const src = read(DEV_TERM);
-    expect(src).toContain("busySec.value >= 120");
-    expect(src).toContain("!dev.streamSeenText");
-    expect(src).toContain("疑似卡死");
-    expect(src).toContain("stopStuck");
-    expect(src).toContain("立即停止");
-  });
-
+describe("🕐 streamSeenText 标记 · store 侧", () => {
   it("store 侧有 streamSeenText，并且每次开跑都重置为假（避免上一轮的 true 冒充极速生成）", () => {
     const src = read(DEV_STORE);
     expect(src).toContain("streamSeenText: false,");
