@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-12 15:24",
+  "generatedAt": "2026-12-12 15:40",
   "rustTests": 1383,
   "rustIgnored": 42,
-  "frontendTests": 3033,
-  "specFiles": 278,
+  "frontendTests": 3041,
+  "specFiles": 279,
   "ipcCommands": 432,
   "toolCount": 61,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 243508,
-  "frontendLines": 119054,
+  "codeLines": 243571,
+  "frontendLines": 119117,
   "rustLines": 124454,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1151,
-  "commitsLast7d": 126,
-  "commitsToday": 4,
+  "gitCommits": 1153,
+  "commitsLast7d": 128,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "e1efc35",
+      "date": "2026-12-12",
+      "subject": "fix(desktop): 「让她搜索桌面软件」不再推回用户/空转卡死（4 处真因）"
+    },
+    {
+      "hash": "a159c13",
+      "date": "2026-12-12",
+      "subject": "chore(stats): 重生成 qa-stats（前端 3033 / 代码 243508）"
+    },
     {
       "hash": "ece039c",
       "date": "2026-12-12",
@@ -61,16 +71,6 @@
       "hash": "60ae6bc",
       "date": "2026-12-11",
       "subject": "fix(desktop): desktop_look 视觉路径对推理模型不通——reasoning_effort:none + max_tokens 4000 "
-    },
-    {
-      "hash": "ec872ea",
-      "date": "2026-12-11",
-      "subject": "docs(qa): 刷新底账（桌面闭环工具白名单，前端 3021）"
-    },
-    {
-      "hash": "0083817",
-      "date": "2026-12-11",
-      "subject": "fix(desktop): 桌面闭环工具白名单 DESKTOP_OPERATE_TOOLS——禁止模型用写脚本绕开真实桌面操作"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-12",
-      "n": 4
+      "n": 6
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（278 个 spec）",
+    "frontend": "vitest list --json（279 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
