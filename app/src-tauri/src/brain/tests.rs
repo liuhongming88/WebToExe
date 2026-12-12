@@ -1306,6 +1306,13 @@
         assert_eq!(local_intent("帮我锁屏").intent_type, "desktop");
         // 桌面续话（状态句，补全上一轮）——不能因缺动词被误判 chat/code
         assert_eq!(local_intent("已经运行在桌面上").intent_type, "desktop");
+        // 设计软件点名（cdr/CorelDRAW/PS/AI）——副脑不可用时本地兜底必须接住
+        // （V9.2 审查发现：local_intent open_app 分支缺 cdr/coreldraw/illustrator，
+        //  对「用cdr排海报」这类设计软件句可能判不出 desktop）
+        assert_eq!(local_intent("用cdr排一个海报高125cm宽80cm，要显目接地气").intent_type, "desktop");
+        assert_eq!(local_intent("用CorelDRAW设计个海报").intent_type, "desktop");
+        assert_eq!(local_intent("用PS做张图").intent_type, "desktop");
+        assert_eq!(local_intent("用Illustrator做个logo").intent_type, "desktop");
     }
 
     /// 写码/分析/闲聊不能被 desktop 词吞掉。
@@ -1313,6 +1320,10 @@
     fn local_intent_desktop_does_not_swallow_code() {
         assert_eq!(local_intent("写个贪吃蛇游戏").intent_type, "code");
         assert_eq!(local_intent("分析一下这个项目结构").intent_type, "analyze");
+        // design_app 短词 ps/ai 不能误伤编程/普通词（python 含 ps、aid 含 ai 子串但非整词）
+        assert_eq!(local_intent("用python写个爬虫").intent_type, "code");
+        assert_eq!(local_intent("写个数据大屏").intent_type, "code");
+        assert_eq!(local_intent("帮我写个AI助手").intent_type, "code");
     }
 
     /// 产品题材不能锁语言：说「网页版」就必须给 html，而不是 C++ 控制台。

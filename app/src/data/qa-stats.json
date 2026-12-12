@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-11 21:14",
-  "rustTests": 1382,
+  "generatedAt": "2026-12-11 22:04",
+  "rustTests": 1383,
   "rustIgnored": 42,
-  "frontendTests": 3021,
-  "specFiles": 277,
-  "ipcCommands": 431,
-  "toolCount": 60,
+  "frontendTests": 3028,
+  "specFiles": 278,
+  "ipcCommands": 432,
+  "toolCount": 61,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 242589,
-  "frontendLines": 118764,
-  "rustLines": 123825,
+  "codeLines": 243114,
+  "frontendLines": 119190,
+  "rustLines": 123924,
   "builtinSkills": 40,
   "builtinSkillVersion": 22,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1146,
-  "commitsLast7d": 138,
-  "commitsToday": 29,
+  "gitCommits": 1147,
+  "commitsLast7d": 139,
+  "commitsToday": 30,
   "recentCommits": [
+    {
+      "hash": "ef02772",
+      "date": "2026-12-11",
+      "subject": "feat(software): 技能库一键列出已装软件+勾选，勾选后agent可操作"
+    },
     {
       "hash": "12cbe63",
       "date": "2026-12-11",
@@ -66,17 +71,12 @@
       "hash": "0d2236e",
       "date": "2026-12-11",
       "subject": "docs(agents): cargo test --all-targets 需加 -j 1——并行编译内存峰值会崩 rustc（真机 12-11）"
-    },
-    {
-      "hash": "9923760",
-      "date": "2026-12-11",
-      "subject": "perf(ui): 项目文件树加 content-visibility 虚拟化等价物——上万文件不卡"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-28",
-      "n": 3
+      "n": 1
     },
     {
       "date": "11-29",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-11",
-      "n": 29
+      "n": 30
     }
   ],
   "tags": [
@@ -174,12 +174,12 @@
     }
   ],
   "rustFiles": 174,
-  "stores": 108,
-  "components": 97,
+  "stores": 109,
+  "components": 98,
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（277 个 spec）",
+    "frontend": "vitest list --json（278 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

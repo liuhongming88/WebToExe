@@ -1100,7 +1100,35 @@ pub(crate) fn local_intent(raw: &str) -> IntentOutcome {
                 "控制面板", "设备管理器", "regedit", "tasklist", "taskkill"]
                 .iter()
                 .any(|k| lower.contains(k));
-            open_app || win_op || mouse || desktop_state || sys_op
+            // 设计/排版软件点名（与前端 DESKTOP_KEYWORDS A4c 一致）：「用 X 桌面软件做 Y」
+            // ——副脑不可用时本地兜底必须接住「用cdr排海报」「用PS做图」这类句（V9.2 审查发现缺口）。
+            // cdr/coreldraw/photoshop/illustrator/premiere/indesign 用 contains；
+            // ps/ai 是短词，必须整词匹配（前后非字母数字），避免「python」「aid」等误伤。
+            let design_soft = ["cdr", "coreldraw", "photoshop", "illustrator", "premiere", "indesign"]
+                .iter()
+                .any(|k| lower.contains(k))
+                || ["ps", "ai"]
+                    .iter()
+                    .any(|k| {
+                        let bytes = lower.as_bytes();
+                        let mut idx = 0;
+                        while let Some(pos) = lower[idx..].find(k) {
+                            let s = idx + pos;
+                            let e = s + k.len();
+                            let before_ok = s == 0 || !bytes[s - 1].is_ascii_alphanumeric();
+                            let after_ok = e >= bytes.len() || !bytes[e].is_ascii_alphanumeric();
+                            if before_ok && after_ok {
+                                return true;
+                            }
+                            idx = s + 1;
+                        }
+                        false
+                    });
+            let design_app = design_soft
+                && ["排", "做", "设计", "制", "编辑", "改", "调", "弄", "出", "画", "建", "导"]
+                    .iter()
+                    .any(|k| lower.contains(k));
+            open_app || win_op || mouse || desktop_state || sys_op || design_app
         };
     let intent_type = if desktop {
         "desktop"
