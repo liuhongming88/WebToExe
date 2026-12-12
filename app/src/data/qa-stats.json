@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-12 22:59",
+  "generatedAt": "2026-12-13 03:22",
   "rustTests": 1386,
   "rustIgnored": 42,
-  "frontendTests": 3095,
+  "frontendTests": 3100,
   "specFiles": 282,
   "ipcCommands": 432,
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 244458,
-  "frontendLines": 119882,
+  "codeLines": 244623,
+  "frontendLines": 120047,
   "rustLines": 124576,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
@@ -18,69 +18,65 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1157,
-  "commitsLast7d": 132,
-  "commitsToday": 10,
+  "gitCommits": 1158,
+  "commitsLast7d": 129,
+  "commitsToday": 0,
   "recentCommits": [
     {
-      "hash": "70fea51",
+      "hash": "255d4487",
+      "date": "2026-12-12",
+      "subject": "fix(agent): 修复第二轮全量找茬的静默失效链（安全扫描/意图融合/验收器/语法检查/网关GC/审计残留）"
+    },
+    {
+      "hash": "70fea516",
       "date": "2026-12-12",
       "subject": "feat(agent): 分析/桌面车道与总控大脑同源一个模型，对话不再白等副脑探针"
     },
     {
-      "hash": "ed08a9b",
+      "hash": "ed08a9b7",
       "date": "2026-12-12",
       "subject": "fix(agent): 只读探针封堵命令注入，审计改为「数字+出处」强绑定"
     },
     {
-      "hash": "d86b309",
+      "hash": "d86b3098",
       "date": "2026-12-12",
       "subject": "feat(agent): 分析车道补齐证据纪律，让平台分析接近完整"
     },
     {
-      "hash": "7d0a6d6",
+      "hash": "7d0a6d66",
       "date": "2026-12-12",
       "subject": "chore(stats): 重生成 qa-stats（前端 3041 / 代码 243571）"
     },
     {
-      "hash": "e1efc35",
+      "hash": "e1efc353",
       "date": "2026-12-12",
       "subject": "fix(desktop): 「让她搜索桌面软件」不再推回用户/空转卡死（4 处真因）"
     },
     {
-      "hash": "a159c13",
+      "hash": "a159c13e",
       "date": "2026-12-12",
       "subject": "chore(stats): 重生成 qa-stats（前端 3033 / 代码 243508）"
     },
     {
-      "hash": "ece039c",
+      "hash": "ece039c3",
       "date": "2026-12-12",
       "subject": "fix(intent): 「做个软件/工具+桌面双击」不再被误判纯 desktop（编译不干活真因）"
     },
     {
-      "hash": "8a37055",
+      "hash": "8a37055b",
       "date": "2026-12-12",
       "subject": "feat(dev): 删除对话框上方「正在极速生成中…可随时停止」提示条"
     },
     {
-      "hash": "f0e2b1d",
+      "hash": "f0e2b1d7",
       "date": "2026-12-12",
       "subject": "feat(skills): 落地 10 个「让 AI 从实习生变合伙人」思维协作内置技能"
-    },
-    {
-      "hash": "6ffc806",
-      "date": "2026-12-12",
-      "subject": "fix(brain): local_intent 本地兜底接住设计软件句（用cdr排海报等），审查发现缺口"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-29",
-      "n": 1
-    },
-    {
       "date": "11-30",
-      "n": 50
+      "n": 49
     },
     {
       "date": "12-01",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-12",
-      "n": 10
+      "n": 11
+    },
+    {
+      "date": "12-13",
+      "n": 0
     }
   ],
   "tags": [
@@ -174,7 +174,7 @@
     }
   ],
   "rustFiles": 174,
-  "stores": 109,
+  "stores": 111,
   "components": 98,
   "apiModules": 26,
   "source": {

@@ -45,12 +45,54 @@ import type { IntentContract } from "../utils/intentContract";
 import { useTaskProfileStore } from "./taskProfile";
 import { useToastStore } from "./toast";
 import { isDashboardRequirement } from "./reqLastText";
-
-/** 免费池拥堵时的可见提示：模型在真实重试/切换通道，绝不静默让用户干等。 */
-export const POOL_CONGESTED_TEXT = "当前免费模型拥挤，正在为您重试/切换通道…";
-/** 真实模型全部失败后的诚实提示：允许本地兜底，但不许伪装成模型判断。 */
-export const POOL_DEGRADED_TEXT =
-  "免费模型通道暂时不可用，本次已用本地规则判断（非真实模型结果），可稍后重试。";
+import {
+  detectExplicitLanguage,
+  detectRequirementLanguage,
+  detectUnsupportedLanguage,
+  stripNegatedWebHints,
+  resolveNegatedLanguage,
+  GUI_RE,
+  NET_RE,
+  CPP_NAME_RE,
+  PY_NAME_RE,
+} from "./requirement/lang";
+import {
+  POOL_CONGESTED_TEXT,
+  POOL_DEGRADED_TEXT,
+  DEGRADE_RULE,
+  BOARD_INTENT_RE,
+  BOARD_ROUTE_RE,
+  MOBILE_INTENT_RE,
+  GENERIC_WEB_INTENT_RE,
+  REPLICATE_INTENT_RE,
+  IMAGE_INTENT_RE,
+  ANALYZE_INTENT_RE,
+  CHAT_ONLY_MIN_CHARS,
+} from "./requirement/constants";
+export {
+  detectExplicitLanguage,
+  detectRequirementLanguage,
+  detectUnsupportedLanguage,
+  stripNegatedWebHints,
+  resolveNegatedLanguage,
+  GUI_RE,
+  NET_RE,
+  CPP_NAME_RE,
+  PY_NAME_RE,
+} from "./requirement/lang";
+export {
+  POOL_CONGESTED_TEXT,
+  POOL_DEGRADED_TEXT,
+  DEGRADE_RULE,
+  BOARD_INTENT_RE,
+  BOARD_ROUTE_RE,
+  MOBILE_INTENT_RE,
+  GENERIC_WEB_INTENT_RE,
+  REPLICATE_INTENT_RE,
+  IMAGE_INTENT_RE,
+  ANALYZE_INTENT_RE,
+  CHAT_ONLY_MIN_CHARS,
+} from "./requirement/constants";
 
 /** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
 export type CapState = "available" | "pending" | "degradable" | "blocked";
@@ -119,10 +161,6 @@ export interface DeployAsk {
   sizeMB?: number;
 }
 
-/** 降级 Prompt 话术：只有用户明确拒绝部署时才允许出现 */
-export const DEGRADE_RULE =
-  "用户当前环境缺少该库且拒绝部署。请写出 UI 完整、但用占位逻辑模拟该库功能的代码，并在界面标明[演示模式]。";
-
 const DEP_META: Record<string, { name: string; kind: "env" | "heavy" }> = {
   qt: { name: "Qt6 桌面框架", kind: "env" },
   opencv: { name: "OpenCV 图像处理库", kind: "env" },
@@ -130,64 +168,6 @@ const DEP_META: Record<string, { name: string; kind: "env" | "heavy" }> = {
   wasapi: { name: "WASAPI 系统音频捕获（COM 接口）", kind: "heavy" },
   whisper: { name: "Whisper 语音识别模型", kind: "heavy" },
 };
-
-const HTML_RE =
-  /\b(html|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game|小游戏|手机游戏|安卓|apk|webview|canvas|画布|3d|特效|打地鼠)\b/i;
-/**
- * 语言名（第一优先级）：「用 C++ 写个带大屏 UI 的程序」必须锁定 cpp17，
- * 「大屏 / 网页 / 好看」只能作为视觉约束注入 Prompt，绝不允许把 C++ 改道 H5。
- */
-const CPP_NAME_RE = /c\+\+|(?<![a-z])cpp(?![a-z])|win\s*32/i;
-/** Python 语言名：与 C++ 同级，同样优先于任何视觉词 */
-const PY_NAME_RE = /\bpython\b|\.py\b|pyinstaller/i;
-/** 原生倾向词（第二优先级）：没点名语言时，控制台 / 黑框 / console 仍视为原生交付 */
-const NATIVE_HINT_RE =
-  /控制台|\bconsole\b|黑框|原生|(?<![a-z])exe(?![a-z])|可执行文件|双击运行|桌面程序|桌面应用/i;
-/** 明确要求网页/移动端交付的词（第三优先级：只在完全没提 C++/Python 时生效） */
-const WEB_HARD_RE =
-  /(?<![a-z])h5(?![a-z])|网页|网站|官网|首页|主页|落地页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|大屏|可视化|看板|dashboard|架构图|流程图|时序图|关系图|依赖图|调用图|原理图|交互式图/i;
-
-/**
- * 否定式网页提及：「不是要网页 / 别做 H5 / 不用 web」是在**排除**网页，不能当成 H5 信号。
- * 实测缺口：「不是要网页，我要能双击运行的 exe」被 网页 二字带偏成 html/dashboard。
- * 做法：判定前把这些否定片段抹掉，再跑原有的语言词 > 视觉词分层。
- */
-const NEGATED_WEB_RE =
-  /(不(?:是|要|做|用|想|需要)|别|无需|不用|不需要)[^，,。；;！？\n]{0,6}(?:网页|网站|web\s*app|webapp|h5|html|前端)/gi;
-
-function stripNegatedWebHints(text: string): string {
-  return String(text || "").replace(NEGATED_WEB_RE, " ");
-}
-
-/**
- * 否定消解（长尾语义 P0-4）：
- * 把「不是不要网页」「说反了，就要 H5」「不要用 C++，改用 Python」「Don't use C++; use Python instead」
- * 这类反讽 / 自我纠正 / 改换句式还原成真实意图，避免把否定词后面那个词当成主角。
- * 只做可解释的文本层归约，不引入模型调用。
- */
-function resolveNegatedLanguage(text: string): string {
-  let t = String(text || "");
-  // ① 双重否定 → 肯定：「不是不要网页」= 要网页
-  t = t.replace(/不是不要|并非不要|不是不想要|不是不想做|不是不想|不是不能/g, "要");
-  // ② 自指纠正：「不要网页这句话我说反了，就要 H5」→ 以「就要 H5」为准
-  if (/说反了|讲反了|说错了/.test(t)) {
-    const m = /(?:就要|要|改用|换成|改成)\s*(.+)$/.exec(t);
-    if (m) t = m[1].trim();
-  }
-  // ③ 显式改换：「不要用 C++，改用 Python」→ 以改换后的子句为准
-  const sw = /改用|改成|换成|换为/.exec(t);
-  if (sw) t = t.slice(sw.index + sw[0].length).trim();
-  // ④ 否定当前语言/形态：删除被否定的提及，让真正点名的语言生效
-  t = t.replace(
-    /(?:不要|别|不用|不需要|不想|无需)\s*(?:用|写|做|要|搞)?\s*(?:c\+\+|cpp|python|java|rust|golang|go|kotlin|swift|c#|csharp|ruby|php|scala|elixir|dart|flutter|html|h5|网页|网站|web\s*app|webapp|前端|exe)/gi,
-    " ",
-  );
-  t = t.replace(
-    /\b(?:don'?t|do\s+not|not)\s+(?:use|write|build|make)\s+(?:(?:c\+\+|cpp|python|java|rust|golang|go|kotlin|swift|c#|csharp|ruby|php|scala|elixir|dart|flutter|html|h5)|website|web|exe)/gi,
-    " ",
-  );
-  return t;
-}
 
 /** 只说了交付形态、没有任何内容对象：「做个网页」「来个网站」。
  *  信息量不足以直接开工（做什么内容？给谁用？），应触发澄清而不是按 90 分硬猜。 */
@@ -198,55 +178,6 @@ const BARE_DELIVERY_RE =
 export function isBareDeliveryRequest(text: string): boolean {
   return BARE_DELIVERY_RE.test(String(text || "").trim());
 }
-
-/**
- * 文本里的显式语言（null = 没点名）。
- * 严格按「语言词 > 视觉词 > 兜底」分层：
- *   ① C++ / Python 语言名（用户亲口点名，最高优先）
- *   ② 原生倾向词（控制台 / 黑框 / console）—— 仅在没点名 Python 时生效
- *   ③ 网页 / H5 / 大屏等视觉词（只有完全没提原生语言时才走 H5 引擎）
- */
-export function detectExplicitLanguage(text: string): CodeLanguage | null {
-  const t = stripNegatedWebHints(resolveNegatedLanguage(resolveContrast(text).text));
-  if (CPP_NAME_RE.test(t)) return "cpp";
-  if (PY_NAME_RE.test(t)) return "python";
-  if (NATIVE_HINT_RE.test(t)) return "cpp";
-  if (WEB_HARD_RE.test(t) || HTML_RE.test(t)) return "html";
-  return null;
-}
-
-/** 当前产品只交付 C++ / H5 / Python / APK 四类产物。
- *  用户明确点名 Rust / Go / Java 等其它工程语言时，直接给出 UNSUPPORTED_LANGUAGE，
- *  绝不偷偷改写成 C++ 或假装能生成（新领域 Builder 暂未开放）。 */
-const UNSUPPORTED_LANG_RULES: Array<{ name: string; re: RegExp }> = [
-  { name: "Rust", re: /\brust\b|rustlang/i },
-  // Go 必须宽词边界命中（同 Rust `\brust\b` 口径），但排除英文常用词 "go"（"go to page"）：
-  // 用 lookahead 限定后随上下文词，覆盖「写个 Go 微服务后端 / 做个 Go 程序 / 用 Go 写爬虫」。
-  { name: "Go", re: /\bgolang\b|go\s*语言|\bgo\b(?=\s*(?:语言|写|做|实现|开发|重写|改|项目|程序|服务|后端|微服务|爬虫|工具|脚本|应用|模块))/i },
-  { name: "Java", re: /\bjava\b(?!\s*script)/i },
-  { name: "Kotlin", re: /\bkotlin\b/i },
-  { name: "Swift", re: /\bswift\b/i },
-  { name: "C#", re: /\bc#|\bcsharp\b|\.net\b/i },
-  { name: "Ruby", re: /\bruby\b/i },
-  { name: "PHP", re: /\bphp\b/i },
-  { name: "Scala", re: /\bscala\b/i },
-  { name: "Elixir", re: /\belixir\b/i },
-  { name: "Dart/Flutter", re: /\bdart\b|\bflutter\b/i },
-];
-
-/** 返回被点名但当前不支持的语言展示名；null 表示没有命中。 */
-export function detectUnsupportedLanguage(text: string): string | null {
-  const t = resolveNegatedLanguage(String(text || ""));
-  // 先消解否定：'不要用 Rust' 不算点名要求 Rust
-  for (const rule of UNSUPPORTED_LANG_RULES) {
-    if (rule.re.test(t)) return rule.name;
-  }
-  return null;
-}
-/** UI 形态词（含「大屏 UI」这类只有 UI 没有「窗口/界面」的写法） */
-const GUI_RE =
-  /(窗口|界面|按钮|gui|可视化|窗体|对话框|桌面程序|桌面应用|大屏|看板|仪表盘|面板|(?<![a-z])ui(?![a-z])|(?<![a-z])exe(?![a-z])|可执行文件|双击运行)/i;
-const NET_RE = /(联网|网络请求|http|https|下载|爬虫|socket|websocket|请求接口|接口调用|api\s*调用)/i;
 
 /** 依赖探测规则（顺序稳定，便于卡片展示） */
 const DEP_RULES: Array<{ id: string; re: RegExp }> = [
@@ -262,20 +193,6 @@ const DEP_RULES: Array<{ id: string; re: RegExp }> = [
   },
   { id: "whisper", re: /(whisper|语音识别|语音转文字|语音转写|转写文字)/i },
 ];
-
-/** 当前语言：手动锁定技能时尊重用户选择；自动模式按「语言词 > 视觉词 > 兜底」嗅探 */
-export function detectRequirementLanguage(text: string, locked?: CodeLanguage): CodeLanguage {
-  if (locked) return locked;
-  const t = stripNegatedWebHints(resolveNegatedLanguage(text));
-  // ① 语言词优先：点名 C++/Python 就锁定该语言，绝不被大屏/网页等视觉词覆盖
-  if (CPP_NAME_RE.test(t)) return "cpp";
-  if (PY_NAME_RE.test(t)) return "python";
-  // ② 原生倾向词：没点名 Python 时，控制台/黑框/console 仍判原生
-  if (NATIVE_HINT_RE.test(t)) return "cpp";
-  // ③ 视觉词兜底：只有完全没提 C++/Python 才允许走 H5
-  if (WEB_HARD_RE.test(t) || HTML_RE.test(t)) return "html";
-  return "cpp";
-}
 
 // ============================================================================
 // 意图语义缓存（P0-7）：同一句需求 + 同一上下文在短时间内会被重复解析
@@ -798,42 +715,6 @@ export function detectTechIntent(text: string): TechIntentResult {
 // 需求必须在「落盘前」定好技能与产物目标，绝不能等抓取到代码后才事后切换
 // （事后 content 嗅探会把大屏 HTML 误判成 mobile_web → 错误打包成安卓 APK）。
 
-/** 桌面网页大屏 / 看板 / Dashboard / 可视化 / H5 意图词：命中即强制走桌面 Web 套壳（web_exe → .exe）
- *  注意：3D / 游戏 / 小游戏 / 截图 / 复刻 / 仿制 **不放进这里**——它们只表示「视觉界面产物」，
- *  放进来会让 ui_type 被误标成 dashboard（历史教训）。它们的 Web 归属由
- *  GENERIC_WEB_INTENT_RE + resolveWebTarget 的「非大屏」分支处理。 */
-export const BOARD_INTENT_RE =
-  /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|可视化)/i;
-
-/**
- * 技能路由用宽词表（含「网页 / h5」）：这里的「网页」只表示「该走 Web 引擎」，
- * 与交付形态（BOARD_INTENT_RE）刻意分开——形态判定不能把普通网页当大屏，
- * 但路由层保留「网页 → 桌面 Web 套壳」这条既有护栏（requirement.spec.ts:158）。
- */
-export const BOARD_ROUTE_RE =
-  /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|网页|h5|可视化)/i;
-
-/** 明确移动端意图词：只有命中才允许 html_apk 打包成安卓 APK */
-export const MOBILE_INTENT_RE =
-  /(手机|安卓|android|apk|手机端|移动端|(?<![a-z])app(?![a-z]))/i;
-
-/**
- * 视觉类网页意图词：游戏 / 3D / 小游戏 / 截图复刻。
- * 历史 Bug：`3D 迷宫游戏` 不含「大屏」等词 → 全部落空 → 兜底 cpp_console（丢个图也生成 C++）。
- * 这里把它们纳入「通用网页」判定，命中即按 H5 Web 套壳走，绝不再回落到 C++。
- */
-export const GENERIC_WEB_INTENT_RE =
-  /(游戏|小游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|3d|2d|官网|落地页|着陆页|博客|作品集|个人主页|商城|电商|截图|图片|这张图|界面图|照片|复刻|仿制|照着|照这个|参考这个|一模一样)/i;
-
-/** 「照着这张图做」类复刻信号：只要命中，就必须是视觉产物（网页），不是控制台程序 */
-export const REPLICATE_INTENT_RE = /(复刻|仿制|照着|照这个|参考这个|一模一样|还原|按.?图)/i;
-/** 图片在场信号（文本里出现图 / 截图 / 拖入图 等） */
-export const IMAGE_INTENT_RE = /(截图|图片|这张图|图纸|界面图|照片|原图|拖入|上传的图|image|png|jpe?g)/i;
-
-/** 分析/检查现有项目代码的意图词（命中后：自动注入本地项目源码 + 纯文本回复按分析结果处理、不编译） */
-export const ANALYZE_INTENT_RE =
-  /((项目|代码|源码|工程|仓库|repo)(怎么样|如何|情况|状态|结构|概览|介绍|好不好|健康)|code\s*review|(review|审查|评审)[^。；\n]{0,10}(我的|这个|当前|项目|代码|源码|工程|仓库)|代码(评审|审查|走查|体检))|(分析|检查|评估|审阅|看下|看看|看一下|了解|熟悉|理解|总结|梳理|摸清|盘点|走查|摸底|解读|研究|诊断)(一下|下|看)?(当前|这个|我的|整个|全部)?(项目|代码|源码|工程|仓库|repo|结构|架构|依赖|质量|目录|文件|大屏|看板)?/i;
-
 /**
  * 是否「分析/检查现有代码」意图。
  * 关键：与「写/做 XX」构建意图区分——「帮我分析下这个项目」是分析；
@@ -849,9 +730,6 @@ export function isAnalyzeIntent(text: string): boolean {
 }
 
 // ---------- 纯聊天（CHAT_ONLY）判定：大段纯文本绝不触发工具链 ----------
-
-/** 启用 CHAT_ONLY 判定的最小字数（去空白后）：短指令一律按原流程走 */
-export const CHAT_ONLY_MIN_CHARS = 100;
 
 /**
  * 命令式执行短语：「请/帮我 + 动词」。
