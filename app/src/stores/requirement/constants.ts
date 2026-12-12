@@ -50,3 +50,16 @@ export const ANALYZE_INTENT_RE =
 
 /** 启用 CHAT_ONLY 判定的最小字数（去空白后）：短指令一律按原流程走 */
 export const CHAT_ONLY_MIN_CHARS = 100;
+
+/**
+ * 删除/清理具体文件：明确要删一个真实路径或文件，就是执行任务（走 delete_entry → 隔离区），
+ * 严禁判成 CHAT，也不应被当成「打开桌面/文件管理器」的 OS 桌面操作。
+ */
+export const DELETE_FILE_ACTION_RE =
+  /(删除|移除|清理|删掉|清除)[^\n]{0,60}(文件|目录|文件夹|垃圾|缓存|\.dat|\.bin|\.tmp|\.log|\.bak|\.exe|\.lnk|\.html?|\.md|\.txt)/i;
+/**
+ * 移动/搬移/改名具体文件：明确要挪动或重命名一个真实路径，就是执行任务（走 move_file / rename_file），
+ * 严禁判成 CHAT，也不应被当成「打开文件管理器拖动」的 OS 桌面操作。
+ */
+export const MOVE_FILE_ACTION_RE =
+  /(移动|搬移|搬运|改名|重命名|剪切|移走|挪走)[^\n]{0,60}(文件|目录|文件夹|路径|\.\w+)/i;
