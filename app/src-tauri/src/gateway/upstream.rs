@@ -602,7 +602,19 @@ pub async fn stream_model(
     }
     record_dim4_request(entry);
     let t0 = Instant::now();
-    match call_upstream(entry, body).await {
+    // Rust 网关 #2 首字超时：指名模型路径（router 直接调 stream_model）此前只靠 reqwest 的
+    // .timeout(120s) 兜底，上游「接受连接但不吐响应头」会挂满 120s（auto 路径有
+    // FIRST_TOKEN_TIMEOUT，指名路径没有）。这里与 auto 同口径：30s 内不出响应头即判失败，
+    // 让健康度冷却该节点并快速换下一个，而不是让用户白等两分钟。
+    let called = tokio::time::timeout(FIRST_TOKEN_TIMEOUT, call_upstream(entry, body)).await;
+    let upstream = match called {
+        Ok(r) => r,
+        Err(_) => Err(ChatFailure::new(format!(
+            "{} 首字超时（>{:?}）",
+            entry.id, FIRST_TOKEN_TIMEOUT
+        ))),
+    };
+    match upstream {
         Ok(resp) => {
             let ms = t0.elapsed().as_millis() as u64;
             circuit.record_success(&entry.id);

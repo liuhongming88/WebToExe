@@ -238,15 +238,25 @@ pub async fn market_download(Path(id): Path<String>) -> Response {
 
     // 3) 写临时文件 → 整个 ZIP 验签 → 安全解压与权限校验 → 原子移入 → 清理
     let tmp_path = std::env::temp_dir().join(format!("wte-market-{}.zip", uuid::Uuid::new_v4()));
-    if let Err(e) = std::fs::write(&tmp_path, &bytes) {
-        return json_error(500, format!("写入临时市场包失败：{e}"), "internal");
-    }
-    let result = crate::commands::plugins::install_signed_zip_to(
-        &crate::commands::plugins::plugins_dir(),
-        &tmp_path,
-        &signature,
-    );
-    let _ = std::fs::remove_file(&tmp_path);
+    let plugins_dir = crate::commands::plugins::plugins_dir();
+    // AGENTS.md §2.6：文件/IO 类操作必须后台执行。这里写 ZIP + 解压验签可能数百 ms~数 s，
+    // 若在 async axum 处理器里同步跑会占住一个 tokio worker（Rust 网关 #6），并发下载时叠加阻塞。
+    let joined = tokio::task::spawn_blocking(move || {
+        if let Err(e) = std::fs::write(&tmp_path, &bytes) {
+            return Err::<crate::commands::plugins::PluginInfo, (String, &'static str)>(
+                (format!("写入临时市场包失败：{e}"), "internal"),
+            );
+        }
+        let r = crate::commands::plugins::install_signed_zip_to(&plugins_dir, &tmp_path, &signature)
+            .map_err(|e| (e.to_string(), "install_failed"));
+        let _ = std::fs::remove_file(&tmp_path);
+        r
+    })
+    .await;
+    let result = match joined {
+        Ok(r) => r,
+        Err(e) => Err((format!("市场安装任务失败：{e}"), "internal")),
+    };
 
     match result {
         Ok(info) => Json(json!({
@@ -254,7 +264,7 @@ pub async fn market_download(Path(id): Path<String>) -> Response {
             "plugin": serde_json::to_value(&info).unwrap_or_else(|_| json!({"id": entry.id})),
         }))
         .into_response(),
-        Err(e) => json_error(500, format!("市场插件安装失败：{e}"), "install_failed"),
+        Err((msg, code)) => json_error(500, msg, code),
     }
 }
 

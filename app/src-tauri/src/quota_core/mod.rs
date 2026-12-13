@@ -520,6 +520,21 @@ impl QuotaCore {
         g.requests
     }
 
+    /// 原子「检查 + 记账」：同一把锁内判定请求上限并自增，返回是否放行。
+    /// 消除 router 侧 `requests_today() >= limit` 与 `note_request()` 两次取锁之间的
+    /// TOCTOU——否则 N 个并发请求同时读到「未超限」都放行，实际可越过 limit（Rust 网关 #7）。
+    pub fn try_note_request(&self, limit: u64) -> bool {
+        let mut g = self.lock();
+        g.roll();
+        if g.requests >= limit {
+            return false;
+        }
+        g.requests = g.requests.saturating_add(1);
+        drop(g);
+        self.append(&Event::new("request", DEVICE_SCOPE));
+        true
+    }
+
     /// 请求前预留：设备父闸 + scope 子表，同一把锁内判定。
     pub fn reserve(&self, scope: &str, want: u64) -> Result<Reservation, QuotaErr> {
         self.reserve_scoped(scope, want, true)
@@ -1129,6 +1144,19 @@ mod tests {
             WindowSource::LocalEstimate,
         );
         (c, r)
+    }
+
+    /// 原子「检查+记账」（Rust 网关 #7）：并发下不再靠 requests_today()+note_request() 两次
+    /// 取锁（TOCTOU），单次调用内判定上限并自增，杜绝集体越限。
+    #[test]
+    fn test_try_note_request_atomic_limit() {
+        let dir = tmpdir();
+        let (c, _r) = core_at(&dir);
+        // limit=2：前两次放行并记账，第三次拒绝且不超记。
+        assert!(c.try_note_request(2), "第 1 次应放行");
+        assert!(c.try_note_request(2), "第 2 次应放行");
+        assert!(!c.try_note_request(2), "第 3 次应拒绝（已达上限）");
+        assert_eq!(c.requests_today(), 2, "记账不得越过上限");
     }
 
     /// 重启不清零：这是"重启刷额度"漏洞的回归测试。

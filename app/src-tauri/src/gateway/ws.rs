@@ -45,6 +45,15 @@ const ANTI_REPLAY_WINDOW_SECS: u64 = 60;
 /// 流式回传上限（§5）：8MB。
 const STREAM_MAX_BYTES: usize = 8 * 1024 * 1024;
 
+/// 临时编译目录守卫（Rust 网关 #3 临时文件泄漏）：无论成功/失败/panic，离开作用域
+/// 都整目录删除（%TEMP%\wte-mobile-<tid> 里的 hello.cpp/hello.exe 不再永久残留）。
+struct TempBuildDir(std::path::PathBuf);
+impl Drop for TempBuildDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// 指令白名单（§5，枚举，禁止任意命令）。
 pub const ALLOWED_CMDS: &[&str] = &[
     "task:start",
@@ -188,6 +197,10 @@ impl WsShared {
             sessions.remove(sid);
             return false;
         }
+        // 滑动续期（Rust 网关 #1/#8）：断线重连成功就把 TTL 起点前移。否则长会话在
+        // created+3600 后被 gc_sessions 删掉（即使 socket 仍开着、一直在发 task），
+        // rate_ok 因会话缺失返回 false，手机端所有指令静默变 rate_limited，只能重配。
+        s.created = now_secs();
         s.last_active = Instant::now();
         true
     }
@@ -200,6 +213,8 @@ impl WsShared {
         // 活跃会话：task 帧同样刷新活跃时间，否则 GC 会把「一直在发指令」的活会话删掉
         //（手机端只发 task 不发心跳时，HEARTBEAT_TIMEOUT 后 session 被回收，指令全变 rate_limited）。
         s.last_active = now;
+        // 滑动续期（Rust 网关 #1/#8）：活动即前移 TTL 起点，避免长会话被绝对 TTL 中途杀死。
+        s.created = now_secs();
         s.rate_stamps.retain(|t| now.duration_since(*t).as_secs() < RATE_LIMIT_WINDOW_SECS);
         if s.rate_stamps.len() >= RATE_LIMIT_TASKS {
             return false;
@@ -212,6 +227,8 @@ impl WsShared {
     fn touch_session(&self, sid: &str) {
         if let Some(s) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(sid) {
             s.last_active = Instant::now();
+            // 滑动续期（Rust 网关 #1/#8）：保活帧也前移 TTL 起点（与 rate_ok/resume 同口径）。
+            s.created = now_secs();
         }
     }
 
@@ -353,6 +370,8 @@ impl InMemoryDispatcher {
                 };
                 let dir = std::env::temp_dir().join(format!("wte-mobile-{}", tid));
                 let _ = std::fs::create_dir_all(&dir);
+                // 守卫：函数出口（含 g++ 找不到/写失败/编译失败/panic）整目录回收。
+                let _cleanup = TempBuildDir(dir.clone());
                 let src = dir.join("hello.cpp");
                 let code = "#include <iostream>\nint main() {\n    std::cout << \"Hello World from WebToExeLhm @Coder!\" << std::endl;\n    return 0;\n}\n";
                 if let Err(e) = std::fs::write(&src, code) {
@@ -695,9 +714,19 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
             Message::Text(t) => t,
             Message::Ping(p) => {
                 let _ = socket.send(Message::Pong(p)).await;
+                // Rust 网关 #1/#8：WS 控制帧也刷新会话级活跃——否则只发控制帧（浏览器自动
+                // pong）的客户端会让 gc_sessions 按 last_active 把活会话回收。
+                if let Some(sid) = authed_sid.clone() {
+                    shared.touch_session(&sid);
+                }
                 continue;
             }
-            Message::Pong(_) => continue,
+            Message::Pong(_) => {
+                if let Some(sid) = authed_sid.clone() {
+                    shared.touch_session(&sid);
+                }
+                continue;
+            }
             Message::Close(_) => break,
             Message::Binary(_) => {
                 let _ = socket.send(Message::Text(
@@ -1098,6 +1127,29 @@ mod tests {
         let sid = shared.consume_pair_token(&token).unwrap();
         assert!(shared.resume_session(&sid));
         assert!(!shared.resume_session("s-nonexist"));
+    }
+
+    #[test]
+    fn test_session_ttl_slides_on_activity() {
+        let shared = WsShared::new();
+        let (token, _) = shared.gen_pair_token();
+        let sid = shared.consume_pair_token(&token).unwrap();
+        // 模拟会话「已超龄」：created 拨回 SESSION_TTL+10 秒前（绝对 TTL 会把它判死）。
+        {
+            let mut s = shared.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(x) = s.get_mut(&sid) {
+                x.created = now_secs() - (SESSION_TTL_SECS + 10);
+            }
+        }
+        // 活动（心跳 touch_session）应滑动续期 TTL 起点 → gc 不删活会话（Rust 网关 #1/#8）。
+        shared.touch_session(&sid);
+        shared.gc_sessions();
+        assert!(
+            shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&sid),
+            "活动后的超龄会话不应被 gc_sessions 回收（TTL 需滑动续期）"
+        );
+        // rate_ok 同样滑动：超龄但活跃的会话仍能通过速率检查（会话存在、未被 GC）。
+        assert!(shared.rate_ok(&sid), "滑动续期后会话仍可用（rate_ok 应放行）");
     }
 
     #[test]

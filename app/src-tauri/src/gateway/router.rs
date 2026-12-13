@@ -530,14 +530,15 @@ async fn chat_completions(
                 // 测试注入（with_limits）固定到 request_limit。此前 v2 单独读 env，导致
                 // start_server_with_limits 注入的限额被忽略（smoke_quota_exceeded 拿不到 429）。
                 let req_limit = state.quota.lock().unwrap_or_else(|e| e.into_inner()).request_limit();
-                if core.requests_today() >= req_limit {
+                // 原子「检查+记账」：不再 requests_today() 与 note_request() 两次取锁
+                //（并发下可集体越限，Rust 网关 #7）。
+                if !core.try_note_request(req_limit) {
                     return json_error(
                         429,
                         format!("{}今日请求次数已用完（每日 {req_limit} 次），明日 00:00 自动续上。绑定自己的 API Key 可立即继续使用。", crate::quota_core::DEVICE_GRANT_LABEL),
                         "quota_exceeded",
                     );
                 }
-                core.note_request();
                 v2_prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
                 match crate::quota_core::reserve_for(crate::quota_core::DEVICE_SCOPE, v2_prompt_tokens) {
                     Ok(r) => v2_res = r,
