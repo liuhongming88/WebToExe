@@ -145,7 +145,10 @@ impl BuildOutputStore {
             })
             .collect();
         BuildOutputSlice {
-            next_offset: offset + new_lines.len(),
+            // 真实总行数 = 已丢弃 + 当前缓存行数。offset < dropped（新客户端首次拉取、
+            // 缓冲已环形丢弃）时 offset + new_lines.len() 会偏小，导致下轮重复返回尾段
+            //（日志里最后一段刷两遍）。无论 offset 是否饱和，用真实总数都正确。
+            next_offset: b.dropped + b.lines.len(),
             lines: new_lines,
             alive: true,
         }
@@ -207,10 +210,16 @@ mod tests {
         }
         // 缓冲里只剩 MAX_LINES 行，dropped = 10
         let s = store.pull("b1", 0);
-        // effective = 0 - 10 饱和为 0？不对——offset=0 时 effective=0，
-        // 但缓冲只有 MAX_LINES 行，首行实际是 L10。这里语义：offset=0 拿不到被丢的，
+        // effective = 0 - 10 饱和为 0——offset=0 拿不到被丢的，
         // 返回的是「当前缓存全部」。
         assert_eq!(s.lines.len(), MAX_LINES);
+        // 回归（Rust #13）：next_offset 必须是真实总行数（dropped + 缓存行数），
+        // 旧实现 offset + new_lines.len() 在 offset < dropped 时偏小 → 下轮重复尾段。
+        assert_eq!(s.next_offset, MAX_LINES + 10, "首拉后 next_offset 必须覆盖被丢弃的行");
+        // 用返回的 next_offset 继续拉：不应再返回任何行（无重复尾段）
+        let s3 = store.pull("b1", s.next_offset);
+        assert_eq!(s3.lines.len(), 0, "继续拉取不得重复返回已给过的行");
+        assert_eq!(s3.next_offset, MAX_LINES + 10);
         // 调用方若传 offset=MAX_LINES+10（模拟它以为全在），effective = offset - dropped = MAX_LINES，
         // 已到缓存尾部 → 无新增
         let s2 = store.pull("b1", MAX_LINES + 10);

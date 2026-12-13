@@ -259,6 +259,8 @@ mod tests {
     /// 好文件（#include <iostream> + int main）→ ok=true
     #[tokio::test]
     async fn good_file_passes() {
+        // 真起 g++：必须与 abort 用例（按白名单强杀 g++）互斥，否则并行时被强杀（stderr 空）
+        let _guard = crate::test_guard::toolchain();
         let dir = tmp_dir("good");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
@@ -280,6 +282,7 @@ mod tests {
     /// 坏文件（int main( {）→ ok=false，errors 含 "error:"
     #[tokio::test]
     async fn bad_file_fails_with_error_lines() {
+        let _guard = crate::test_guard::toolchain();
         let dir = tmp_dir("bad");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src").join("main.cpp"), "int main( {\n").unwrap();
@@ -298,6 +301,7 @@ mod tests {
     /// 多文件一好一坏 → 整体 ok=false，好文件自身 ok=true
     #[tokio::test]
     async fn mixed_files_report_per_file_result() {
+        let _guard = crate::test_guard::toolchain();
         let dir = tmp_dir("mixed");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
@@ -330,6 +334,7 @@ mod tests {
     /// 单文件模式（P1-6）：file=Some 只检查该文件，不扫全项目；逃逸路径放行
     #[tokio::test]
     async fn single_file_mode_checks_only_that_file() {
+        let _guard = crate::test_guard::toolchain();
         let dir = tmp_dir("single");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src").join("good.cpp"), "#include <iostream>\nint main() { std::cout << 1; }\n").unwrap();
@@ -386,6 +391,7 @@ mod tests {
     /// UTF-8 中文注释/字符串不误报（-finput-charset=UTF-8 的直接回归）
     #[tokio::test]
     async fn utf8_chinese_comment_does_not_false_fail() {
+        let _guard = crate::test_guard::toolchain();
         let dir = tmp_dir("cjk");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(

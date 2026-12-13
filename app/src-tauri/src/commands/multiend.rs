@@ -240,6 +240,24 @@ fn read_all<R: std::io::Read + Send + 'static>(mut r: R) -> std::thread::JoinHan
     })
 }
 
+/// 杀进程树（超时路径）。Windows 用 `taskkill /T /F`：`cmd.exe /C` 垫片会再拉起
+/// 孙进程（node 等），只杀直接子进程会让孙进程继续持有管道、读线程永久阻塞；
+/// 其它平台尽力杀直接子进程。
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pid = child.id();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    // 无论平台：兜底再杀直接子进程（taskkill 失败 / 已退出时是安全的 no-op）
+    let _ = child.kill();
+}
+
 /// CLI 版本探活：spawn + 轮询等待，**强制 2 秒超时**（此前用 `output()` 无超时，
 /// 若 CLI 挂起会阻塞 `detect_ends` 直到前端 `discovering` 永久卡住）。
 fn probe_version(cmd: &str) -> Option<String> {
@@ -707,17 +725,27 @@ fn run_command_blocking(cmd: &str, args: &[String], workdir: &str, timeout_ms: u
             break (st.code(), false);
         }
         if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
+            // 杀整棵进程树：cmd.exe /C 的垫片会再拉起孙进程，只杀直接子进程会让
+            // 孙进程继续持有 stdout/stderr 管道，读线程永久阻塞（Rust #11）。
+            kill_process_tree(&mut child);
             break (None, true);
         }
         std::thread::sleep(Duration::from_millis(50));
     };
 
-    let join = |h: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
-        h.and_then(|t| t.join().ok()).unwrap_or_default()
+    // 有界 join：树杀后管道应关闭、读线程很快结束；万一孙进程逃脱仍持管道，
+    // 不无限等待（超时丢弃线程，进程退出时由系统回收）。
+    let join_bounded = |h: Option<std::thread::JoinHandle<Vec<u8>>>, d: Duration| -> Vec<u8> {
+        let Some(h) = h else { return Vec::new() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(h.join().unwrap_or_default());
+        });
+        rx.recv_timeout(d).unwrap_or_default()
     };
-    let stdout = join(out_handle);
-    let stderr = join(err_handle);
+    let drain = Duration::from_secs(3);
+    let stdout = join_bounded(out_handle, drain);
+    let stderr = join_bounded(err_handle, drain);
 
     RunResult {
         ok: exit_code.map(|c| c == 0).unwrap_or(false),
