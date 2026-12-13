@@ -126,6 +126,7 @@ import { fallbackAssumptions, ledgerToJson, ledgerToText, nextClarifySlot, shoul
 import { contractBrief } from "../utils/intentContract";
 import { useOrchestratorStore } from "./orchestrator";
 import { createQueueActions } from "./agent/queue";
+import { createCopyFallbackActions } from "./agent/webCopyFallback";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
 import { pickSkill, selectSkillWithModel } from "./skillAgent";
@@ -942,8 +943,12 @@ export const useAgentStore = defineStore("agent", {
       this.originalRequirement = text;
       // 【桌面路由共用闸门】网页输入框接管路径同样走 desktop 检测：否则「操作桌面软件 xxx」
       // 会漏判、误进 orchestrator 代码生成流水线（真机 12-11 复现：agent 反复自我怀疑生成 SVG/Python）。
-      // 已接管（切开发者模式 + operate）时本句不再进代码流，finally 仍会解锁网页发送。
-      if (await this.maybeRouteDesktop(text)) return;
+      // 已接管（切开发者模式 + operate）时本句不再进代码流；early return 同样必须解锁，
+      // 否则网页侧 SUBMIT_HOLD 期间再点发送零反应（与上面两处早退同口径）。
+      if (await this.maybeRouteDesktop(text)) {
+        void api.releaseWebSubmitHold().catch(() => {});
+        return;
+      }
       try {
         // 【真机 11-20 修复】先过澄清闸门、再派发。旧顺序是 dispatch 先跑完
         // （日志已打「代码生成中，已派发技能调度 Agent」），6 秒后才弹卡问交付形态，
@@ -1563,6 +1568,8 @@ export const useAgentStore = defineStore("agent", {
       this.envRejectBlocked = false;
       this.envRejectBusy = false;
       this.depLimitTip = "";
+      // 瞬态失败自动重试按「任务」计数：新任务必须归零，否则上次烧完 2 次后本轮永不重试
+      this.transientRetries = 0;
       if (this.envRejectTimer) {
         clearTimeout(this.envRejectTimer);
         this.envRejectTimer = null;
@@ -1709,101 +1716,8 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
-    /**
-     * 复制按钮兜底：DOM 抓码失败时，让桥接逐块点击网页「复制」，
-     * 平台逐块读剪贴板拿站点原文，最后按顺序拼装后直接走既有编译流水线。
-     * 每轮只尝试一次；任何一步失败都只记日志，不影响手动路径。
-     */
-    async tryCopyFallback(): Promise<void> {
-      if (this.copyFallbackBusy || this.copyFallbackUsed) return;
-      this.copyFallbackUsed = true;
-      this.copyFallbackBusy = true;
-      this.copyFallbackParts = [];
-      this.copyFallbackTotal = 0;
-      this.copyFallbackSeen = 0;
-      const log = useLogStore();
-      log.push("WEB", "[RPA] DOM 抓码失败：按 DOM 顺序拼装各代码块（不点网页复制、不碰剪贴板权限）…", "info");
-      try {
-        await api.execWebviewScript(
-          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__._capture && window.__WTE_BRIDGE__._capture.copyAllBlocks && window.__WTE_BRIDGE__._capture.copyAllBlocks();",
-        );
-        // 看门狗：桥接一个事件都没回就收场，避免兜底把主流程拖死
-        window.setTimeout(() => {
-          if (this.copyFallbackBusy) this.finishCopyFallback("15 秒内未收到网页代码块");
-        }, 15_000);
-      } catch (e) {
-        this.copyFallbackBusy = false;
-        log.push("WEB", `复制兜底不可用：${errMsg(e)}`, "warn");
-      }
-    },
-
-    /** 复制兜底：处理单个代码块（有按钮优先读剪贴板，读不到用 DOM 文本） */
-    async collectCopyBlock(ev: { index: number; total: number; code: string; hasBtn: boolean }): Promise<void> {
-      // 桥接自行发起的兜底可能没经过 tryCopyFallback（例如抓取判"源头残缺"）：
-      // 这里就地接手，绝不静默丢事件（旧实现 return 之后整轮再无下文）。
-      if (!this.copyFallbackBusy) {
-        this.copyFallbackBusy = true;
-        this.copyFallbackUsed = true;
-        this.copyFallbackParts = [];
-        this.copyFallbackSeen = 0;
-        window.setTimeout(() => {
-          if (this.copyFallbackBusy) this.finishCopyFallback("15 秒内未收到完整代码块");
-        }, 15_000);
-      }
-      this.copyFallbackTotal = Math.max(this.copyFallbackTotal, ev.total);
-      // 旧实现会先等站点写剪贴板：现在兜底改为纯 DOM 取码，不需要这个等待
-      const domCode = ev.code.trim();
-      let code = "";
-      if (ev.hasBtn) {
-        try {
-          const r = await api.readClipboardCode();
-          const clip = String(r.code || "").trim();
-          // 剪贴板是全局资源：只接受与当前代码块吻合的内容，避免把用户自己复制的东西当代码
-          if (clip && sameCodeish(clip, domCode)) code = clip;
-        } catch {
-          code = "";
-        }
-      }
-      if (!code) code = domCode;
-      if (code) this.copyFallbackParts.push(code);
-      this.copyFallbackSeen = Math.max(this.copyFallbackSeen, ev.index + 1);
-      if (this.copyFallbackTotal > 0 && this.copyFallbackSeen >= this.copyFallbackTotal) {
-        this.finishCopyFallback("");
-      }
-    },
-
-    /** 复制兜底：拼装并送入既有编译流水线 */
-    finishCopyFallback(reason: string): void {
-      if (!this.copyFallbackBusy) return;
-      this.copyFallbackBusy = false;
-      const log = useLogStore();
-      const parts = this.copyFallbackParts;
-      this.copyFallbackParts = [];
-      const code = parts.join("\n\n").trim();
-      if (!code) {
-        log.push("WEB", `复制兜底失败：${reason || "网页里没有可读的代码块"}，请手动复制或重试`, "warn");
-        return;
-      }
-      if (this.mode !== "auto") {
-        usePreviewStore().set(code, "网页兜底（DOM 拼装）");
-        log.push("WEB", `复制兜底拿到 ${(code.length / 1024).toFixed(1)} KB，未在自动模式，已放入预览`, "warn");
-        return;
-      }
-      log.push(
-        "WEB",
-        `[RPA] 复制兜底成功：拼装 ${parts.length} 个代码块（${(code.length / 1024).toFixed(1)} KB），进入编译`,
-        "ok",
-      );
-      this.onCode({
-        code,
-        bytes: code.length,
-        source: "copy-fallback",
-        afterPrompt: true,
-        seq: this.acceptSeq,
-        ts: Date.now(),
-        raw: code,
-      } as WebAiCode);
-    },
+    /** 复制按钮兜底：DOM 抓码失败时让桥接逐块点击「复制」，拼装后走既有编译流水线 */
+    ...createCopyFallbackActions(),
 
     /**
      * 🧠 V8.5 routeSkill：意图识别统一走 analyzeIntent（纯函数，requirement.ts 里），
@@ -6611,6 +6525,9 @@ export const useAgentStore = defineStore("agent", {
     },
 
     stopTimers() {
+      // 发送兜底（8s 后真实回车）必须随停止一起作废：否则失败停止后它仍会去按回车，
+      // 把用户刚手动输入的新内容直接发出去（seq 对不上 → 定时器自行 return）。
+      this.sendBackstopSeq += 1;
       if (this.timer) {
         clearTimeout(this.timer);
         this.timer = null;
