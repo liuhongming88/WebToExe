@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-13 17:11",
-  "rustTests": 1388,
+  "generatedAt": "2026-12-13 18:52",
+  "rustTests": 1390,
   "rustIgnored": 42,
-  "frontendTests": 3104,
-  "specFiles": 282,
+  "frontendTests": 3107,
+  "specFiles": 284,
   "ipcCommands": 432,
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 245443,
-  "frontendLines": 120667,
-  "rustLines": 124776,
+  "codeLines": 245591,
+  "frontendLines": 120712,
+  "rustLines": 124879,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,40 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1173,
-  "commitsLast7d": 144,
-  "commitsToday": 15,
+  "gitCommits": 1179,
+  "commitsLast7d": 150,
+  "commitsToday": 21,
   "recentCommits": [
+    {
+      "hash": "49a325a2",
+      "date": "2026-12-13",
+      "subject": "docs: 同步统计口径 qa-stats/dashboard/FEATURE_SUMMARY 至 3104/1388"
+    },
+    {
+      "hash": "9fff46f0",
+      "date": "2026-12-13",
+      "subject": "fix(web): 并发/停止后落盘/监听泄漏/空文件/预算契约等 13 项"
+    },
+    {
+      "hash": "7f541441",
+      "date": "2026-12-13",
+      "subject": "fix(build): 多端命令超时树杀/有界 join + yield 偏移修正 + 语法预检测试持工具链锁"
+    },
+    {
+      "hash": "d15f28ea",
+      "date": "2026-12-13",
+      "subject": "fix(plugins): secret 密钥文件路径穿越校验 + 内置插件写入失败如实上报"
+    },
+    {
+      "hash": "d4ca9e14",
+      "date": "2026-12-13",
+      "subject": "fix(desktop): 注册表 REG_SZ 补终止 NUL / ERROR_MORE_DATA 不当结束 + ps_kill 镜像名比对"
+    },
+    {
+      "hash": "8d47a40b",
+      "date": "2026-12-13",
+      "subject": "fix(gateway): 多端网关 ws 空转/心跳保活/taskId 错位/TASKS 回收 + upstream 中文截断不 panic"
+    },
     {
       "hash": "cc9567f4",
       "date": "2026-12-13",
@@ -41,42 +71,12 @@
       "hash": "5e299341",
       "date": "2026-12-13",
       "subject": "refactor(agent): 拆分 agent 需求澄清面板响应为 clarify 工厂簇"
-    },
-    {
-      "hash": "c264035f",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 主脑互斥锁/插件唤醒为 mainControl 工厂簇"
-    },
-    {
-      "hash": "aeaba38b",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 验证码处理为 captcha 工厂簇"
-    },
-    {
-      "hash": "d832e4c5",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 复制兜底抓码为 webCopyFallback 工厂簇"
-    },
-    {
-      "hash": "2752aba3",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 任务队列为 agent/queue 工厂簇（工厂+spread 模式验证）"
-    },
-    {
-      "hash": "e5fbf996",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 requirement 能力探测簇为 capabilityTypes + capability 子模块"
-    },
-    {
-      "hash": "4ea191bc",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 requirement 意图决策为 intentDecide + intentTypes 子模块"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-30",
-      "n": 24
+      "n": 15
     },
     {
       "date": "12-01",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-13",
-      "n": 15
+      "n": 21
     }
   ],
   "tags": [
@@ -179,7 +179,7 @@
   "apiModules": 26,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（282 个 spec）",
+    "frontend": "vitest list --json（284 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
