@@ -336,7 +336,15 @@ fn truncate(s: &str, n: usize) -> String {
     if s.len() <= n {
         s.to_string()
     } else {
-        let mut out = s[..n].to_string();
+        // s[..n] 按字节切：n 落进中文（3 字节/字）中间会 panic（真机：中文 body 直接崩）。
+        // 取「≤n 的最后一个字符边界」再切，只多不损。
+        let boundary = s
+            .char_indices()
+            .map(|(i, _)| i)
+            .take_while(|&i| i <= n)
+            .last()
+            .unwrap_or(0);
+        let mut out = s[..boundary].to_string();
         out.push_str("…");
         out
     }
@@ -1461,5 +1469,21 @@ mod tests {
                 .expect("必须有免费兜底节点");
             assert_eq!(next.id, "ovh-free", "status={status:?} 时应无缝落到免费池");
         }
+    }
+
+    /// 回归（Rust #5）：n 落在中文多字节字符中间时，字节切片 s[..n] 会 panic。
+    #[test]
+    fn truncate_does_not_panic_on_chinese_utf8_boundary() {
+        let s = "你好，世界！这是一段中文 body";
+        // n 故意取 2、4、5（都落在中文字符中间）
+        for n in [1usize, 2, 4, 5, 7, 8] {
+            let out = truncate(s, n);
+            assert!(out.len() <= n + 3, "n={n} out.len()={}", out.len());
+            assert!(out.ends_with('…'));
+        }
+        // 短于 n 原样返回
+        assert_eq!(truncate(s, 1000), s);
+        // 恰好等于 → 原样
+        assert_eq!(truncate(s, s.len()), s);
     }
 }

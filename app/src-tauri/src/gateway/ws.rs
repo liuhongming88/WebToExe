@@ -121,9 +121,10 @@ impl WsShared {
     /// P2-3：原先 `clear()` 把已使用的码也一起清了——已用码本应保留在防重放
     /// 哈希里撑过窗口，这里改为只删未使用的（retain 已用），与注释语义一致。
     pub fn revoke_unused_pair_tokens(&self) {
-        if let Ok(mut tokens) = self.pair_tokens.lock() {
-            tokens.retain(|_, t| t.used);
-        }
+        // PoisonError 同样 recover（其余处一律 unwrap_or_else(e.into_inner())，保持一致，
+        // 否则一个持锁 panic 的线程会让「刷新配对码」静默失效）。
+        let mut tokens = self.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        tokens.retain(|_, t| t.used);
     }
 
     /// 校验并消费配对 token（一次性 + 未过期 + 防重放）。成功返回新 sessionId。
@@ -196,12 +197,22 @@ impl WsShared {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = sessions.get_mut(sid) else { return false };
         let now = Instant::now();
+        // 活跃会话：task 帧同样刷新活跃时间，否则 GC 会把「一直在发指令」的活会话删掉
+        //（手机端只发 task 不发心跳时，HEARTBEAT_TIMEOUT 后 session 被回收，指令全变 rate_limited）。
+        s.last_active = now;
         s.rate_stamps.retain(|t| now.duration_since(*t).as_secs() < RATE_LIMIT_WINDOW_SECS);
         if s.rate_stamps.len() >= RATE_LIMIT_TASKS {
             return false;
         }
         s.rate_stamps.push_back(now);
         true
+    }
+
+    /// 保活：心跳 / pong 帧刷新会话活跃时间（不占 rate 额度）。
+    fn touch_session(&self, sid: &str) {
+        if let Some(s) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(sid) {
+            s.last_active = Instant::now();
+        }
     }
 
     /// 会话的推送通道（dispatcher 后台广播用）。
@@ -235,6 +246,13 @@ impl WsShared {
         {
             let mut consumed = self.consumed.lock().unwrap_or_else(|e| e.into_inner());
             consumed.retain(|_, ts| now.saturating_sub(*ts) < ANTI_REPLAY_WINDOW_SECS);
+        }
+        {
+            // 内存任务表 TTL：网关常驻时任务只增不减会单调占内存（Rust #8），超时回收。
+            let mut tasks = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(map) = tasks.as_mut() {
+                map.retain(|_, t| now.saturating_sub(t.created) <= TASK_TTL_SECS);
+            }
         }
     }
 }
@@ -293,8 +311,13 @@ fn find_gpp_exe() -> Option<String> {
 /// 内存任务表（task:status 查询用；任务实际执行一律走主脑桥 / 真实 g++，demo 已下线）。
 static TASKS: Mutex<Option<HashMap<String, InMemoryTask>>> = Mutex::new(None);
 
+/// 任务表条目保留时长（秒）：网关常驻时任务只增不减会单调占内存，超时后回收。
+const TASK_TTL_SECS: u64 = 3600;
+
 struct InMemoryTask {
     status: String,
+    /// 创建时刻（unix 秒），供 GC 回收
+    created: u64,
 }
 
 impl InMemoryDispatcher {
@@ -302,18 +325,19 @@ impl InMemoryDispatcher {
     /// @Coder 员工（P5 联调真实路径）：生成 Hello World 源码 → 真实 g++ 编译 →
     /// 逐行 stream 编译日志 → done。无网络依赖，稳定可演示。
     /// P6 接入主脑后此处可替换为「LLM 生成代码 + 主脑编译流水线」。
-    fn spawn_coder_build(&self, sid: &str, prompt: &str) {
-        let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    /// 注意：`task_id` 由调用方（dispatch task:start / spawn_fallback_coder）生成并复用，
+    /// 绝不在此自造——否则 ack 回 A、状态写进 B，手机端轮询 A 永远 `running`（真机可复现）。
+    fn spawn_coder_build(&self, sid: &str, prompt: &str, task_id: &str) {
         let prompt = prompt.to_string();
+        let tid = task_id.to_string();
         {
             let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
             guard.get_or_insert_with(HashMap::new).insert(
-                task_id.clone(),
-                InMemoryTask { status: "compiling".into() },
+                tid.clone(),
+                InMemoryTask { status: "compiling".into(), created: now_secs() },
             );
         }
         let tx = get_session_tx(sid);
-        let tid = task_id.clone();
         tokio::spawn(async move {
             // 同步阻塞编译放 spawn_blocking（g++ 是阻塞子进程）。
             let _ = tokio::task::spawn_blocking(move || {
@@ -436,7 +460,7 @@ impl CommandDispatcher for InMemoryDispatcher {
                     let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
                     guard.get_or_insert_with(HashMap::new).insert(
                         task_id.clone(),
-                        InMemoryTask { status: "running".into() },
+                        InMemoryTask { status: "running".into(), created: now_secs() },
                     );
                 }
                 // 真实编排优先级：
@@ -446,7 +470,8 @@ impl CommandDispatcher for InMemoryDispatcher {
                 if let Some(bridge) = ORCH_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     bridge.spawn_orchestrator(sid, &task_id, &prompt, &employee);
                 } else if find_gpp_exe().is_some() {
-                    self.spawn_coder_build(sid, &prompt);
+                    // 复用上面的 task_id（A）：ack 与状态写入同一把 key，手机端轮询才能看到 done
+                    self.spawn_coder_build(sid, &prompt, &task_id);
                 } else {
                     // 真实引擎不可用：诚实失败，不产出任何假数据 / 假进度 / 假成功。
                     let tid = task_id.clone();
@@ -598,8 +623,10 @@ impl FallbackDispatcher {
         // 借用 InMemoryDispatcher 里 spawn_coder_build 的真实 g++ 逻辑——内部已经通过
         // get_session_tx(sid) 广播 stream/done，不需要额外写 ws 代码。
         let inmem = InMemoryDispatcher::default();
+        // 兜底路径没有外部 ack，自行生成一把独立 task_id（与 stream/done 帧保持一致）
+        let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         // spawn_coder_build 依赖 get_session_tx(GLOBAL_SHARED) —— GLOBAL_SHARED 在启动时已经注册
-        inmem.spawn_coder_build(sid, prompt);
+        inmem.spawn_coder_build(sid, prompt, &task_id);
     }
 }
 
@@ -646,7 +673,15 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
                         let _ = socket.send(Message::Text(v.to_string())).await;
                         continue;
                     }
-                    Err(_) => continue, // lagged / 关闭：忽略
+                    // 消费不过来：跳过一次积压继续转发（recv 会自行回到最新消息）
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // 发送端已全部关闭（会话被 GC / 订阅被移除）：此后 recv 只会立刻返回
+                    // Closed，continue 会让本循环以全速空转烧满一核（真机可复现）。
+                    // 置回 None，让推送分支回到 pending，等下一次 auth/resume 重建订阅。
+                    Err(broadcast::error::RecvError::Closed) => {
+                        rx = None;
+                        continue;
+                    }
                 }
             }
         };
@@ -739,7 +774,12 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
                 }
             }
             "heartbeat" | "pong" => {
-                // 保活：更新活跃时间（无需回帧）
+                // 保活：更新活跃时间（无需回帧）。
+                // 必须刷新 session 级 last_active，否则 GC（gc_sessions）会按 HEARTBEAT_TIMEOUT
+                // 把「只发心跳的活会话」删掉，后续 task 帧全部 rate_limited。
+                if let Some(sid) = authed_sid.clone() {
+                    shared.touch_session(&sid);
+                }
             }
             "task" => {
                 let Some(sid) = authed_sid.clone() else {
