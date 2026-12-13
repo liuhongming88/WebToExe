@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-13 03:22",
-  "rustTests": 1386,
+  "generatedAt": "2026-12-13 17:11",
+  "rustTests": 1388,
   "rustIgnored": 42,
-  "frontendTests": 3100,
+  "frontendTests": 3104,
   "specFiles": 282,
   "ipcCommands": 432,
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 244623,
-  "frontendLines": 120047,
-  "rustLines": 124576,
+  "codeLines": 245443,
+  "frontendLines": 120667,
+  "rustLines": 124776,
   "builtinSkills": 50,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,65 +18,65 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1158,
-  "commitsLast7d": 129,
-  "commitsToday": 0,
+  "gitCommits": 1173,
+  "commitsLast7d": 144,
+  "commitsToday": 15,
   "recentCommits": [
     {
-      "hash": "255d4487",
-      "date": "2026-12-12",
-      "subject": "fix(agent): 修复第二轮全量找茬的静默失效链（安全扫描/意图融合/验收器/语法检查/网关GC/审计残留）"
+      "hash": "cc9567f4",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 快照回滚/界面开关为 snapshotToggles 工厂簇"
     },
     {
-      "hash": "70fea516",
-      "date": "2026-12-12",
-      "subject": "feat(agent): 分析/桌面车道与总控大脑同源一个模型，对话不再白等副脑探针"
+      "hash": "fbacab8e",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent Scrapling 外部引擎接管为 scrapling 工厂簇"
     },
     {
-      "hash": "ed08a9b7",
-      "date": "2026-12-12",
-      "subject": "fix(agent): 只读探针封堵命令注入，审计改为「数字+出处」强绑定"
+      "hash": "9c7a7577",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 冷却重试/RPA 自愈为 cooldown 工厂簇"
     },
     {
-      "hash": "d86b3098",
-      "date": "2026-12-12",
-      "subject": "feat(agent): 分析车道补齐证据纪律，让平台分析接近完整"
+      "hash": "5e299341",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 需求澄清面板响应为 clarify 工厂簇"
     },
     {
-      "hash": "7d0a6d66",
-      "date": "2026-12-12",
-      "subject": "chore(stats): 重生成 qa-stats（前端 3041 / 代码 243571）"
+      "hash": "c264035f",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 主脑互斥锁/插件唤醒为 mainControl 工厂簇"
     },
     {
-      "hash": "e1efc353",
-      "date": "2026-12-12",
-      "subject": "fix(desktop): 「让她搜索桌面软件」不再推回用户/空转卡死（4 处真因）"
+      "hash": "aeaba38b",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 验证码处理为 captcha 工厂簇"
     },
     {
-      "hash": "a159c13e",
-      "date": "2026-12-12",
-      "subject": "chore(stats): 重生成 qa-stats（前端 3033 / 代码 243508）"
+      "hash": "d832e4c5",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 复制兜底抓码为 webCopyFallback 工厂簇"
     },
     {
-      "hash": "ece039c3",
-      "date": "2026-12-12",
-      "subject": "fix(intent): 「做个软件/工具+桌面双击」不再被误判纯 desktop（编译不干活真因）"
+      "hash": "2752aba3",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 agent 任务队列为 agent/queue 工厂簇（工厂+spread 模式验证）"
     },
     {
-      "hash": "8a37055b",
-      "date": "2026-12-12",
-      "subject": "feat(dev): 删除对话框上方「正在极速生成中…可随时停止」提示条"
+      "hash": "e5fbf996",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 requirement 能力探测簇为 capabilityTypes + capability 子模块"
     },
     {
-      "hash": "f0e2b1d7",
-      "date": "2026-12-12",
-      "subject": "feat(skills): 落地 10 个「让 AI 从实习生变合伙人」思维协作内置技能"
+      "hash": "4ea191bc",
+      "date": "2026-12-13",
+      "subject": "refactor(agent): 拆分 requirement 意图决策为 intentDecide + intentTypes 子模块"
     }
   ],
   "dailyCommits": [
     {
       "date": "11-30",
-      "n": 49
+      "n": 24
     },
     {
       "date": "12-01",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-13",
-      "n": 0
+      "n": 15
     }
   ],
   "tags": [
@@ -174,7 +174,7 @@
     }
   ],
   "rustFiles": 174,
-  "stores": 111,
+  "stores": 129,
   "components": 98,
   "apiModules": 26,
   "source": {
