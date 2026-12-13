@@ -125,6 +125,7 @@ import { clarifyQuestion, type SlotId } from "../utils/intentUnderstanding";
 import { fallbackAssumptions, ledgerToJson, ledgerToText, nextClarifySlot, shouldClarifyByGaps, type IntentLedger } from "../utils/intentLedger";
 import { contractBrief } from "../utils/intentContract";
 import { useOrchestratorStore } from "./orchestrator";
+import { createQueueActions } from "./agent/queue";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
 import { pickSkill, selectSkillWithModel } from "./skillAgent";
@@ -5873,58 +5874,7 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /** 任务队列：接收多段需求，队首立即执行，其余排队（前一个出 exe 后自动接力） */
-    async enqueue(items: string[]): Promise<boolean> {
-      const list = items.map((s) => s.trim()).filter(Boolean);
-      if (!list.length) return false;
-      const log = useLogStore();
-      this.queue = [...list];
-      this.queueTotal = list.length;
-      log.push("QUEUE", `已排入 ${list.length} 个任务，平台将无人值守依次执行`, "ok");
-      return this.runQueueHead();
-    },
-
-    /** 队列进行中追加需求到队尾（队列运行期间输入框仍可发送） */
-    appendQueue(items: string[]) {
-      const list = items.map((s) => s.trim()).filter(Boolean);
-      if (!list.length) return;
-      this.queue.push(...list);
-      this.queueTotal += list.length;
-      useLogStore().push(
-        "QUEUE",
-        `已追加 ${list.length} 个需求到队尾（队列累计 ${this.queueTotal} 个任务）`,
-        "ok",
-      );
-    },
-
-    /** 执行队首任务；派发失败则清空队列避免卡死 */
-    async runQueueHead(): Promise<boolean> {
-      const log = useLogStore();
-      const current = this.queue[0];
-      if (!current) {
-        this.queueTotal = 0;
-        return false;
-      }
-      const idx = this.queueTotal - this.queue.length + 1;
-      const next = this.queue[1];
-      // 技能路由统一交给 routeAndSend 里的 routeSkill（自动识别 / 手动锁定），
-      // 队列每个任务都走同一套判断，不再单独切换
-      log.push(
-        "QUEUE",
-        `当前 ${idx}/${this.queueTotal} 任务：${current}${next ? `，下一个：${next}` : "（最后一个）"}`,
-        "ok",
-      );
-      const ok = await useOrchestratorStore().dispatch(current);
-      if (!ok) {
-        log.push("QUEUE", "任务派发失败，队列已停止并清空", "err");
-        this.clearQueue();
-      }
-      return ok;
-    },
-
-    clearQueue() {
-      this.queue = [];
-      this.queueTotal = 0;
-    },
+    ...createQueueActions(),
 
     /**
      * 专业模式 → 开发者模式自动接管：网页 AI 办不了（编译反复失败 / 缺依赖 / 超范围）时，
