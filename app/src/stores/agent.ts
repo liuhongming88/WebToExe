@@ -132,6 +132,7 @@ import { createMainControlActions } from "./agent/mainControl";
 import { createClarifyActions } from "./agent/clarify";
 import { createCooldownActions } from "./agent/cooldown";
 import { createScraplingActions } from "./agent/scrapling";
+import { createSnapshotToggleActions } from "./agent/snapshotToggles";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
 import { pickSkill, selectSkillWithModel } from "./skillAgent";
@@ -5389,94 +5390,8 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
-    /** 检查点（M1-D）：列出当前可回滚的轮次并写入日志，供「回到第 N 轮」使用 */
-    async logSnapshots(): Promise<void> {
-      const root = useProjectStore().root;
-      if (!root) return;
-      try {
-        const snaps = await api.listSnapshots(root);
-        if (snaps.length > 0) {
-          const latest = snaps[snaps.length - 1];
-          useLogStore().push(
-            "SNAP",
-            `已自动快照第 ${latest.round} 轮（${latest.files.length} 个文件）${snaps.length > 1 ? `；可回到第 ${snaps[0]?.round}~${latest.round} 轮` : ""}`,
-            "info",
-          );
-        }
-      } catch {
-        /* 快照列表失败不打断失败处理主流程 */
-      }
-    },
-
-    /**
-     * 回到第 N 轮（M1-D 检查点回滚）：还原该轮快照的文件 → 重读源码 → 重新构建。
-     * 回滚后该轮及更新轮的快照目录由后端删除，防止「回滚后再回滚到未来」的悖论。
-     */
-    async rollbackTo(round: number): Promise<boolean> {
-      const log = useLogStore();
-      const project = useProjectStore();
-      if (!project.root) {
-        log.push("SNAP", "没有打开的项目，无法回滚", "err");
-        return false;
-      }
-      try {
-        const restored = await api.rollbackSnapshot(project.root, round);
-        if (!restored || restored.length === 0) {
-          log.push("SNAP", `第 ${round} 轮没有可还原的文件`, "warn");
-          return false;
-        }
-        log.push("SNAP", `已回到第 ${round} 轮，还原 ${restored.length} 个文件：${restored.slice(0, 5).join("、")}${restored.length > 5 ? " 等" : ""}`, "ok");
-        // 回滚后以磁盘上的真实内容为准：清失败历史，避免旧报错误导下一轮修复
-        this.failHistory = [];
-        this.compileFailCount = 0;
-        // 重读工程源码并立即重新构建验证（build.start 内部会按 src/ 实际文件选择流水线）
-        const build = useBuildStore();
-        this.phase = "compiling";
-        await build.start(project.root);
-        return true;
-      } catch (e) {
-        log.push("SNAP", `回滚失败：${errMsg(e)}`, "err");
-        return false;
-      }
-    },
-
-    /** 对话框「模型」菜单："" = 自动路由；其余为手动指定的网页站点 id（持久化） */
-    pinSite(siteId: string) {
-      this.pinnedSite = siteId;
-      localStorage.setItem(PIN_SITE_KEY, siteId);
-      useLogStore().push(
-        "ROUTER",
-        siteId ? `模型已手动指定：${siteId}（下次发送将跳过智能路由）` : "模型已切回自动路由",
-        "ok",
-      );
-    },
-
-    /** 中栏 ⚔️ 辩论模式开关：立即生效并跨会话持久化 */
-    toggleDebate() {
-      this.debateUiOn = !this.debateUiOn;
-      localStorage.setItem(DEBATE_UI_KEY, this.debateUiOn ? "1" : "0");
-      this.debateEnabled = this.debateCfgEnabled || this.debateUiOn;
-      useLogStore().push(
-        "DEBATE",
-        this.debateUiOn
-          ? "⚔️ 华山论剑已开启：主脑代码先交审查员检阅，通过后才编译"
-          : "华山论剑已关闭：恢复生成后直接编译",
-        this.debateUiOn ? "ok" : "info",
-      );
-    },
-
-    /** 交付前源码审核开关：编译+探针+验收全过后，让审查员再读一遍代码查语义缺陷 */
-    toggleSourceReview() {
-      this.sourceReviewUiOn = !this.sourceReviewUiOn;
-      localStorage.setItem(SOURCE_REVIEW_UI_KEY, this.sourceReviewUiOn ? "1" : "0");
-      useLogStore().push(
-        "DEBATE",
-        this.sourceReviewUiOn
-          ? "🔍 交付前源码审核已开启：产物交付前审查员复核语义正确性（严重缺陷才打回，不阻断交付）"
-          : "交付前源码审核已关闭：验证通过后直接交付",
-        this.sourceReviewUiOn ? "ok" : "info",
-      );
-    },
+    /** 快照回滚 + 界面开关（见 agent/snapshotToggles.ts） */
+    ...createSnapshotToggleActions(),
 
     /**
      * 辩论模式「先审后编」：主脑代码先送审查员静态检阅，
