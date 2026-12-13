@@ -205,13 +205,32 @@ fn exec_ps_list() -> Result<Vec<ProcessInfo>, AppError> {
     ))
 }
 
-/// 纯执行：终止进程（无审批，供 ps_kill 调用；审批在命令层做）
+/// 读进程镜像完整路径（QueryFullProcessImageNameW）；失败返回 None。
 #[cfg(windows)]
-fn exec_ps_kill(pid: u32) -> Result<PsKillResult, AppError> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+fn query_process_image_name(h: *mut core::ffi::c_void) -> Option<String> {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) };
+    if ok != 0 {
+        Some(String::from_utf16_lossy(&buf[..(len as usize)]))
+    } else {
+        None
+    }
+}
 
-    let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+/// 纯执行：终止进程（无审批，供 ps_kill 调用；审批在命令层做）
+/// `expected_name`：审批时用户看到的镜像名。终止前先读当前镜像名比对，
+/// 防 TOCTOU——PID 在「列表 → 审批 → 执行」间隙被系统复用于别的进程时，绝不误杀。
+#[cfg(windows)]
+fn exec_ps_kill(pid: u32, expected_name: Option<&str>) -> Result<PsKillResult, AppError> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+
+    // 同时要 QUERY（读镜像名）+ TERMINATE（杀），任一不可得则打不开
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid) };
     if h.is_null() {
         // 进程可能已不存在 / 权限不足
         let _code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
@@ -222,18 +241,45 @@ fn exec_ps_kill(pid: u32) -> Result<PsKillResult, AppError> {
             killed: false,
         });
     }
+    let actual_name = query_process_image_name(h);
+    // 结果回填真实镜像名（原实现恒 None，用户看不到杀了什么）
+    let name_for_result = actual_name.clone();
+    if let Some(exp) = expected_name {
+        // 取镜像文件名（去掉目录前缀）比较；返回 owned String 避免闭包生命周期纠缠
+        let base_name = |p: &str| {
+            std::path::Path::new(p)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+        };
+        let actual_base = actual_name.as_deref().and_then(base_name);
+        let exp_base = base_name(exp);
+        let matches = match (&actual_base, &exp_base) {
+            (Some(a), Some(e)) => a.eq_ignore_ascii_case(e),
+            _ => false,
+        };
+        if !matches {
+            unsafe { CloseHandle(h) };
+            return Err(AppError::new(
+                "PS_NAME_MISMATCH",
+                format!(
+                    "进程 PID={pid} 镜像名与审批时不一致（期望 {exp}，实际 {}），已拒绝终止",
+                    actual_name.as_deref().unwrap_or("未知")
+                ),
+            ));
+        }
+    }
     let ret = unsafe { TerminateProcess(h, 0) };
     unsafe { CloseHandle(h) };
     Ok(PsKillResult {
         ok: ret != 0,
         pid,
-        name: None,
+        name: name_for_result,
         killed: ret != 0,
     })
 }
 
 #[cfg(not(windows))]
-fn exec_ps_kill(pid: u32) -> Result<PsKillResult, AppError> {
+fn exec_ps_kill(pid: u32, _expected_name: Option<&str>) -> Result<PsKillResult, AppError> {
     let _ = pid;
     Err(AppError::new(
         "PS_KILL_UNSUPPORTED",
@@ -255,8 +301,11 @@ pub async fn ps_list() -> Result<PsListResult, AppError> {
 
 // Tauri 命令层：ps_kill（写操作，走审批网关）
 #[tauri::command]
-pub async fn ps_kill(app: tauri::AppHandle, pid: u32) -> Result<PsKillResult, AppError> {
-    let desc = format!("终止进程 PID={pid}");
+pub async fn ps_kill(app: tauri::AppHandle, pid: u32, name: Option<String>) -> Result<PsKillResult, AppError> {
+    let desc = format!(
+        "终止进程 PID={pid}{}",
+        name.as_deref().map(|n| format!("（{n}）")).unwrap_or_default()
+    );
     let (_op_id, rx) = gate::request_approval(&app, "ps_kill", &desc)?;
     let approved = tokio::time::timeout(Duration::from_secs(gate::OP_TTL_SECS), rx)
         .await
@@ -265,7 +314,7 @@ pub async fn ps_kill(app: tauri::AppHandle, pid: u32) -> Result<PsKillResult, Ap
     if !approved {
         return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未终止进程"));
     }
-    exec_ps_kill(pid)
+    exec_ps_kill(pid, name.as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +340,7 @@ fn parse_hkey(root: &str) -> Option<*mut core::ffi::c_void> {
 /// 枚举指定注册表子键的所有值（只读，不审批）
 #[cfg(windows)]
 fn exec_reg_read(path: &str) -> Result<RegReadResult, AppError> {
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, KEY_READ,
     };
@@ -330,7 +380,13 @@ fn exec_reg_read(path: &str) -> Result<RegReadResult, AppError> {
             )
         };
         if r != 0 {
-            break; // ERROR_NO_MORE_ITEMS 或其他错误
+            // ERROR_MORE_DATA(234) ≠ 结束：本条值数据超过 64KB 缓冲，被跳过，
+            // 但后面还有更多值（含 DisplayName）。按索引继续枚举下一条，绝不 break——
+            // 否则从第一个超长值起全部丢失（真机：DisplayName 整列消失却无任何报错）。
+            if r == ERROR_MORE_DATA {
+                continue;
+            }
+            break; // ERROR_NO_MORE_ITEMS(259) 或其它错误：终止枚举
         }
         let name = wide_to_string(&name_buf[..(name_len as usize)]);
         let value = format_value_by_type(value_type, &data_buf[..(data_len as usize)]);
@@ -705,7 +761,9 @@ fn exec_reg_write(path: &str, value_name: &str, value: &str) -> Result<RegWriteR
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let data_wide: Vec<u16> = value.encode_utf16().collect();
+    // REG_SZ 的 cbData 必须含终止 NUL（MSDN）：否则下游按宽字符串读会越界，
+    // 或写出的不是合法 REG_SZ（真机：写入后读回乱码/截断）。
+    let data_wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
     let data_bytes = data_wide.len() * std::mem::size_of::<u16>();
 
     let mut hkey_handle: *mut core::ffi::c_void = core::ptr::null_mut();
