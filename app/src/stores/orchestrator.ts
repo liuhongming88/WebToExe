@@ -172,6 +172,12 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     lastPrompt: "",
     /** dispatch 是否正在执行（只覆盖「拆解 + 派发」这一段） */
     running: false,
+    /**
+     * dispatch 闸门占位：从进入 dispatch 到 running=true 之间隔着副脑路由（≤3s）
+     * 与提示词增强（真实 LLM）等 await，光靠 running 挡不住双击/双端并发。
+     * 这里同步抢占，finally 释放——不承担「本轮是否在跑」的语义（那是 running）。
+     */
+    dispatching: false,
     /** 本轮是否已经降级重试过（仲裁用，当前骨架保持 false） */
     degraded: false,
     /** 最近一次仲裁结论，便于 UI / 日志追溯 */
@@ -825,6 +831,22 @@ export const useOrchestratorStore = defineStore("orchestrator", {
      * 避免远程端在任务刚排入本地流水线时就收到「已完成」。
      */
     async dispatch(prompt: string, wait = false): Promise<boolean> {
+      // 同步闸门：下面的 dispatchInner 在 running=true 之前有多次 await（副脑路由 ≤3s +
+      // 提示词增强 LLM），只靠 running 会让「快速双击 / 双端同时发」双双过闸并并发写盘。
+      if (this.dispatching || this.running) {
+        this.dispatchReject = "busy";
+        useLogStore().push("ORCHESTRATOR", "👑 总控忙：本句未派发（同一时刻仅允许一条流水线）", "warn");
+        return false;
+      }
+      this.dispatching = true;
+      try {
+        return await this.dispatchInner(prompt, wait);
+      } finally {
+        this.dispatching = false;
+      }
+    },
+
+    async dispatchInner(prompt: string, wait = false): Promise<boolean> {
       const text = prompt.trim();
       this.dispatchReject = "";
       if (!text) {

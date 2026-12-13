@@ -64,7 +64,7 @@ function sortedProcs(): Proc[] {
 async function killProc(p: Proc) {
   if (!confirm(`终止进程「${p.name}」（PID ${p.pid}）？\n\n该操作需安全审批，且可能影响系统稳定性。`)) return;
   try {
-    const r = await api.psKill(p.pid);
+    const r = await api.psKill(p.pid, p.name);
     if (r.killed) {
       toast.push(`已终止进程 ${p.name}（PID ${p.pid}）`);
       procMsg.value = `已终止 ${p.name}`;

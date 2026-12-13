@@ -167,6 +167,13 @@ export function resetStreamBuffers(): void {
  * 重试/降级只是重发正文，已打印过的计划状态仍然有效，清空会导致同一份计划再刷一遍。
  */
 export function resetTurnBuffers(): void {
+  // 思考缓冲也属于「本轮半截输出」：不清会把上一通道残留的思考尾巴拼进新通道的回复里
+  //（表现为同一段思考显示两遍）。定时器一并清，否则旧 timer 会把已清的 reason 再刷出来。
+  if (streamBuf.reasonTimer !== null) {
+    clearTimeout(streamBuf.reasonTimer);
+    streamBuf.reasonTimer = null;
+  }
+  streamBuf.reason = "";
   streamBuf.pending = "";
   streamBuf.raw = "";
   streamBuf.visibleLen = 0;

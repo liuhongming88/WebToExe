@@ -115,6 +115,8 @@ export const NO_SOURCE_TOAST_TEXT = "主脑，当前目录是空的，请先生�
 
 /** listen() 返回的取消函数；模块级存放，避免放进响应式 state（全局绑定一次，按 buildId 分发） */
 let unlisteners: Array<() => void> = [];
+/** bind 在途 promise：并发调用共享同一次注册，避免「都看到 length==0 → 各注册一遍」双份监听。 */
+let bindInFlight: Promise<void> | null = null;
 /** 构建 ID → Tab ID 反向映射（后端事件只带 buildId，精准投递到对应 Tab） */
 const tabByBuildId = new Map<string, string>();
 /** M3-1 yield：增量拉取轮询定时器句柄（模块级，避免响应式） */
@@ -386,73 +388,99 @@ export const useBuildStore = defineStore("build", {
       }
     },
     async bind(): Promise<void> {
-      if (unlisteners.length > 0) return; // 幂等：重复调用直接返回
-      unlisteners = await Promise.all([
-        onBuildLog((l: BuildLog) => {
-          const tid = tabByBuildId.get(l.buildId);
-          if (!tid) return; // 不属于任何已知 Tab（如清理后迟到的帧），丢弃
-          const tab = this.getTab(tid);
-          tab.logs.push(l);
-          trimLogs(tab);
-        }),
-        onBuildProgress((p: BuildProgress) => {
-          const tid = tabByBuildId.get(p.buildId);
-          if (!tid) return;
-          this.getTab(tid).stage = p.stage as BuildStage;
-        }),
-        onBuildDone((d: BuildDone) => {
-          const tid = tabByBuildId.get(d.buildId);
-          if (!tid) return;
-          const tab = this.getTab(tid);
-          // H5 的 APK 链路任何一步失败（SDK 缺失 / 壳模板损坏 / 签名失败）：
-          // 不卡死在安卓打包上，直接降级成 Windows 桌面 Web 应用
-          if (!d.ok && tab.currentType === "html_apk" && d.code !== "BUILD_CANCELED") {
-            void this.degradeToWebExe(d.error ?? d.code ?? "未知错误", tid);
-            return;
+      if (unlisteners.length > 0) return; // 已绑定：直接返回
+      // 并发守卫：两个调用都走到 length==0 检查时，共享同一次注册，
+      // 否则 Promise.all 期间第二个调用也会注册一遍（事件重复触发）。
+      if (bindInFlight) return bindInFlight;
+      bindInFlight = (async () => {
+        // 逐个注册并各自兜底：任一个失败只丢该通道的实时展示，绝不整批 reject——
+        // reject 会让本次 Promise.all 抛错，已成功的监听句柄被丢弃（泄漏 + 下次重复注册）。
+        const set: Array<() => void> = [];
+        const tryAdd = async (label: string, factory: () => Promise<() => void>) => {
+          try {
+            set.push(await factory());
+          } catch (e) {
+            console.warn(`[build] ${label} 事件监听注册失败：${errMsg(e)}`);
           }
-          tab.done = d;
-          tab.stage = settleStage(d);
-          tabByBuildId.delete(d.buildId);
-          tab.buildId = null;
-          yieldOffsets.delete(d.buildId);
-          // P0-2 诊断面板：失败 → 解析 stderr 进问题列表；成功/取消/无源码 → 清空本项目问题
-          const problems = useProblemsStore();
-          if (d.ok || d.code === "BUILD_CANCELED" || isNoSourceBuild(d)) {
-            problems.clear(tab.lastRoot);
-          } else {
-            const stderrText = tab.logs
-              .filter((l) => l.stream === "stderr")
-              .map((l) => l.line)
-              .join("\n");
-            problems.setFromText(tab.lastRoot, [d.error, stderrText].filter(Boolean).join("\n"));
-          }
-          // @Evo 自省：构建成功 → 分析本次交互提炼偏好
-          if (d.ok) onEvoBuildDone();
-          // 联邦自进化 P1：真失败（非取消/非空目录）采集一条脱敏报告到本地 pending。
-          // 只落盘不发网络，失败也不影响构建结果展示。
-          if (!d.ok && d.code !== "BUILD_CANCELED" && !isNoSourceBuild(d)) {
-            const stderrTail = tab.logs
-              .filter((l) => l.stream === "stderr")
-              .slice(-6)
-              .map((l) => l.line)
-              .join("\n");
-            const raw = (d.error || stderrTail || `构建失败（${d.code ?? "未知"}）`).trim();
-            void useFederationStore().capture({
-              stage: "compile",
-              errorClass: d.code || "build_failed",
-              signature: raw.split("\n")[0] ?? raw,
-              detail: raw.slice(0, 2000),
-              repro: { mode: currentBuildMode(), target: tab.currentType },
-            });
-          }
-          // V8.0 空目录优雅提示：无源码类失败不甩红字，弹「请先生成代码」气泡
-          if (isNoSourceBuild(d)) {
-            useToastStore().push(NO_SOURCE_TOAST_TEXT, 5000);
-          }
-        }),
-      ]);
-      // M3-1 yield：构建期间增量拉取兜底（事件推送可能丢帧，拉取补齐历史）。
-      this.startYieldPoll();
+        };
+        await tryAdd("log", () =>
+          onBuildLog((l: BuildLog) => {
+            const tid = tabByBuildId.get(l.buildId);
+            if (!tid) return; // 不属于任何已知 Tab（如清理后迟到的帧），丢弃
+            const tab = this.getTab(tid);
+            tab.logs.push(l);
+            trimLogs(tab);
+          }),
+        );
+        await tryAdd("progress", () =>
+          onBuildProgress((p: BuildProgress) => {
+            const tid = tabByBuildId.get(p.buildId);
+            if (!tid) return;
+            this.getTab(tid).stage = p.stage as BuildStage;
+          }),
+        );
+        await tryAdd("done", () =>
+          onBuildDone((d: BuildDone) => {
+            const tid = tabByBuildId.get(d.buildId);
+            if (!tid) return;
+            const tab = this.getTab(tid);
+            // H5 的 APK 链路任何一步失败（SDK 缺失 / 壳模板损坏 / 签名失败）：
+            // 不卡死在安卓打包上，直接降级成 Windows 桌面 Web 应用
+            if (!d.ok && tab.currentType === "html_apk" && d.code !== "BUILD_CANCELED") {
+              void this.degradeToWebExe(d.error ?? d.code ?? "未知错误", tid);
+              return;
+            }
+            tab.done = d;
+            tab.stage = settleStage(d);
+            tabByBuildId.delete(d.buildId);
+            tab.buildId = null;
+            yieldOffsets.delete(d.buildId);
+            // P0-2 诊断面板：失败 → 解析 stderr 进问题列表；成功/取消/无源码 → 清空本项目问题
+            const problems = useProblemsStore();
+            if (d.ok || d.code === "BUILD_CANCELED" || isNoSourceBuild(d)) {
+              problems.clear(tab.lastRoot);
+            } else {
+              const stderrText = tab.logs
+                .filter((l) => l.stream === "stderr")
+                .map((l) => l.line)
+                .join("\n");
+              problems.setFromText(tab.lastRoot, [d.error, stderrText].filter(Boolean).join("\n"));
+            }
+            // @Evo 自省：构建成功 → 分析本次交互提炼偏好
+            if (d.ok) onEvoBuildDone();
+            // 联邦自进化 P1：真失败（非取消/非空目录）采集一条脱敏报告到本地 pending。
+            // 只落盘不发网络，失败也不影响构建结果展示。
+            if (!d.ok && d.code !== "BUILD_CANCELED" && !isNoSourceBuild(d)) {
+              const stderrTail = tab.logs
+                .filter((l) => l.stream === "stderr")
+                .slice(-6)
+                .map((l) => l.line)
+                .join("\n");
+              const raw = (d.error || stderrTail || `构建失败（${d.code ?? "未知"}）`).trim();
+              void useFederationStore().capture({
+                stage: "compile",
+                errorClass: d.code || "build_failed",
+                signature: raw.split("\n")[0] ?? raw,
+                detail: raw.slice(0, 2000),
+                repro: { mode: currentBuildMode(), target: tab.currentType },
+              });
+            }
+            // V8.0 空目录优雅提示：无源码类失败不甩红字，弹「请先生成代码」气泡
+            if (isNoSourceBuild(d)) {
+              useToastStore().push(NO_SOURCE_TOAST_TEXT, 5000);
+            }
+          }),
+        );
+        // 部分成功也保留（有监听总比没有强）；全失败则留空，下次调用会重试
+        unlisteners = set;
+        // M3-1 yield：构建期间增量拉取兜底（事件推送可能丢帧，拉取补齐历史）。
+        this.startYieldPoll();
+      })();
+      try {
+        await bindInFlight;
+      } finally {
+        bindInFlight = null;
+      }
     },
     /** M3-1 yield：启动增量输出轮询拉取器（幂等，遍历所有活跃构建） */
     startYieldPoll() {
@@ -515,6 +543,8 @@ export const useBuildStore = defineStore("build", {
     unbind() {
       unlisteners.forEach((f) => f());
       unlisteners = [];
+      // 同步释放：若上次 bind 在途，unbind 后 bindInFlight 不应再挡住下一次 bind
+      bindInFlight = null;
     },
   },
 });

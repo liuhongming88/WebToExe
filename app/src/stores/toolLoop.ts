@@ -528,6 +528,8 @@ const WRITE_BACK_TOOLS = new Set(["write_text", "write_file", "apply_patch"]);
  * 也不能让模型在补救循环里反复重写同一个文件停不下来。
  */
 const DESIGN_GATE_MAX_STRIKES = 2;
+/** 打回计数表上限：Map 按插入顺序淘汰最旧条目，防止长期运行无界增长（路径越多越大）。 */
+const DESIGN_GATE_MAX_ENTRIES = 256;
 const designGateStrikes = new Map<string, number>();
 
 function parseArgs(raw: string): Record<string, unknown> {
@@ -611,8 +613,9 @@ function resultPayload(result: ToolResult, maxChars: number, toolName = ""): str
         })()
       : result.error?.message ?? "";
   const digest = truncatedToolDigest(diagSource);
-  // 摘要计入预算（P2-5）：先把 digest 占用的字符从 display 里扣掉，保证总长不超契约。
-  const budget = digest ? Math.max(500, maxChars - digest.length - 60) : maxChars;
+  // 摘要计入预算：truncateToolOutput 内部已把找回提示（note）算进 maxChars，
+  // 这里只扣摘要本身与「\n\n」分隔符（P3：原先额外扣 60，但仍不够 note 长度）。
+  const budget = digest ? Math.max(200, maxChars - digest.length - 4) : maxChars;
   const { display, truncated, note } = truncateToolOutput(text, budget, kind, toolName);
   if (!truncated) return display;
   return `${digest ? `${digest}\n\n` : ""}${display}${note}`;
@@ -1527,7 +1530,14 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
                   },
                   elapsedMs: 0,
                 };
-                if (designBlocks) designGateStrikes.set(targetPath, strikes + 1);
+                if (designBlocks) {
+                // 有界：新路径先把最旧的一条挤掉（Map 插入序），避免长跑进程里无限增长
+                if (!designGateStrikes.has(targetPath) && designGateStrikes.size >= DESIGN_GATE_MAX_ENTRIES) {
+                  const oldest = designGateStrikes.keys().next().value;
+                  if (oldest !== undefined) designGateStrikes.delete(oldest);
+                }
+                designGateStrikes.set(targetPath, strikes + 1);
+              }
                 try {
                   useLogStore().push(
                     "ORCHESTRATOR",

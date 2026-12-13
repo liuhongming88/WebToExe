@@ -662,17 +662,30 @@ export const useDevmodeStore = defineStore("devmode", {
       }
       if (resolve) resolve(answer);
     },
-    /** 绑定网关 SSE 增量 + 降级事件（幂等） */
+    /** 绑定网关 SSE 增量 + 降级事件（幂等；单个监听失败不影响其余，绝不抛错） */
     async bindStream() {
       if (devUnlisten.length) return;
-      devUnlisten = [
-        await onDevStream((p) => {
+      // 逐个注册并各自兜底：任一个 listen 失败只丢该通道的实时展示，
+      // 但绝不能让 await 抛出——bindStream 在 busy=true 之后、try 之前调用，
+      // 抛错会让 finally 永远执行不到，输入框被永久锁死（真机可复现）。
+      const set: Array<() => void> = [];
+      const tryAdd = async (label: string, factory: () => Promise<() => void>) => {
+        try {
+          set.push(await factory());
+        } catch (e) {
+          this.log("warn", `[STREAM] ${label} 事件监听注册失败：${errMsg(e)}（本轮输出改走一次性返回）`);
+        }
+      };
+      await tryAdd("stream", () =>
+        onDevStream((p) => {
           markDevStreamBeat();
           return this.appendStream(p.text, p.code === true);
         }),
-        await onDevFallback((p) => this.onFallback(p.label, p.code, p.reason)),
-        await onDevWarn((p) => this.onWarn(p.text)),
-      ];
+      );
+      await tryAdd("fallback", () => onDevFallback((p) => this.onFallback(p.label, p.code, p.reason)));
+      await tryAdd("warn", () => onDevWarn((p) => this.onWarn(p.text)));
+      // 部分成功也保留（有监听总比没有强）；全失败则留空，下次调用还会重试
+      devUnlisten = set;
     },
     /** 流式容错提示：断流提取 / 自动重试（重试时丢弃断流前半截，避免客户端复读机） */
     onWarn(text: string) {
@@ -3623,6 +3636,12 @@ export const useDevmodeStore = defineStore("devmode", {
               jobModel(job, this.dispatchModels),
               await resolvePersona(job.id, job.persona),
             );
+            // 用户可能在这次 await 期间按了停止：迟到结果一律丢弃，绝不落盘/编译
+            //（与首轮请求后的 runSeq 校验同口径；否则「停止」后仍会写盘，真机可复现）。
+            if (this.runSeq !== myRun) {
+              this.log("warn", "[STOP] 已停止：强制出码的迟到结果已丢弃，不落盘、不编译");
+              return;
+            }
             usage.recordCall(
               prompt.length + FORCE_CODE_INSTRUCTION.length,
               (r.code?.length ?? 0) + (r.text?.length ?? 0),

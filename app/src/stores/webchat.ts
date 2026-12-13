@@ -1165,20 +1165,36 @@ export const useWebchatStore = defineStore("webchat", {
       if (!this.mounted) throw new Error("网页尚未挂载");
       return new Promise<string>((resolve, reject) => {
         let un: (() => void) | null = null;
-        const timer = setTimeout(() => {
+        // settled 防泄漏：超时/结算若先于监听注册（listen().then）完成，等 then 回来立即反注册。
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout>;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           un?.();
+          un = null;
+          fn();
+        };
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          un?.();
+          un = null;
           reject(new Error("timeout"));
         }, timeoutMs + 2000);
         onWebAiBrainReply((p) => {
-          clearTimeout(timer);
-          un?.();
-          if (p.ok && p.text) resolve(p.text);
-          else reject(new Error(p.reason || "failed"));
-        }).then((fn) => (un = fn));
+          finish(() => {
+            if (p.ok && p.text) resolve(p.text);
+            else reject(new Error(p.reason || "failed"));
+          });
+        }).then((fn) => {
+          // 已结算（超时/失败先到）：注册完成即反注册，绝不残留监听
+          if (settled) fn();
+          else un = fn;
+        });
         api.sendWebBrainPrompt(prompt, timeoutMs).catch((e) => {
-          clearTimeout(timer);
-          un?.();
-          reject(e);
+          finish(() => reject(e));
         });
       });
     },
@@ -1188,20 +1204,34 @@ export const useWebchatStore = defineStore("webchat", {
       if (!this.mounted) throw new Error("网页尚未挂载");
       return new Promise<string>((resolve, reject) => {
         let un: (() => void) | null = null;
-        const timer = setTimeout(() => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout>;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           un?.();
+          un = null;
+          fn();
+        };
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          un?.();
+          un = null;
           reject(new Error("timeout"));
         }, timeoutMs);
         onWebAiDom((p) => {
-          clearTimeout(timer);
-          un?.();
-          if (p.dom && p.dom.trim()) resolve(p.dom);
-          else reject(new Error("empty-dom"));
-        }).then((fn) => (un = fn));
+          finish(() => {
+            if (p.dom && p.dom.trim()) resolve(p.dom);
+            else reject(new Error("empty-dom"));
+          });
+        }).then((fn) => {
+          if (settled) fn();
+          else un = fn;
+        });
         api.extractWebDom().catch((e) => {
-          clearTimeout(timer);
-          un?.();
-          reject(e);
+          finish(() => reject(e));
         });
       });
     },
@@ -1214,20 +1244,34 @@ export const useWebchatStore = defineStore("webchat", {
     async rpaProbeExtractDom(timeoutMs = 10000): Promise<string> {
       return new Promise<string>((resolve, reject) => {
         let un: (() => void) | null = null;
-        const timer = setTimeout(() => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout>;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           un?.();
+          un = null;
+          fn();
+        };
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          un?.();
+          un = null;
           reject(new Error("timeout"));
         }, timeoutMs);
         onWebAiDom((p) => {
-          clearTimeout(timer);
-          un?.();
-          if (p.dom && p.dom.trim()) resolve(p.dom);
-          else reject(new Error("empty-dom"));
-        }).then((fn) => (un = fn));
+          finish(() => {
+            if (p.dom && p.dom.trim()) resolve(p.dom);
+            else reject(new Error("empty-dom"));
+          });
+        }).then((fn) => {
+          if (settled) fn();
+          else un = fn;
+        });
         api.extractRpaDom().catch((e) => {
-          clearTimeout(timer);
-          un?.();
-          reject(e);
+          finish(() => reject(e));
         });
       });
     },

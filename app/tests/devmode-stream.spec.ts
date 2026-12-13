@@ -37,6 +37,25 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     expect(dev.lines[0].text).toBe("ABC");
   });
 
+  it("通道降级/重试会清掉上一通道残留的思考缓冲，不拼接两遍（P3）", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    // 思考增量用哨兵前缀进入 reason 缓冲（未到 100ms 的 flush 时机会留在缓冲里）
+    dev.appendStream(`${REASON_MARK}旧通道的思考残片`);
+    expect(dev.lines.filter((l) => l.kind === "reason").length).toBe(0);
+
+    // 主通道失败 → 降级：半截正文与思考缓冲都必须丢弃
+    dev.onFallback("主通道 402", "402", "余额不足");
+    expect(dev.lines.filter((l) => l.kind === "reason").length).toBe(0);
+
+    // 新通道正常输出：任何一次 flush 都不应把旧思考残片带出来
+    dev.appendStream("新通道回复");
+    vi.advanceTimersByTime(300);
+    const text = dev.lines.map((l) => l.text).join("\n");
+    expect(text).not.toContain("旧通道的思考残片");
+    expect(text).toContain("新通道回复");
+  });
+
   it("断流自动重试时丢弃前半截，同一回答不会在终端出现两遍", () => {
     const dev = useDevmodeStore();
     dev.beginStreamTurn();

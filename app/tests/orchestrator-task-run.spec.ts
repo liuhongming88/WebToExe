@@ -366,4 +366,24 @@ describe("orchestrator · 结构化串行 TaskRun", () => {
     expect(EXECUTE_STEP).not.toHaveBeenCalled();
     expect(ROUTE_AND_SEND).not.toHaveBeenCalled();
   });
+
+  it("dispatch 同步占位：首句 await 期间第二句立即拒绝（防双击并发写盘）", async () => {
+    const orch = useOrchestratorStore();
+    let release!: (v: boolean) => void;
+    const pending = new Promise<boolean>((r) => (release = r));
+    (orch as unknown as { dispatchInner: (p: string, w?: boolean) => Promise<boolean> }).dispatchInner =
+      () => pending;
+
+    const first = orch.dispatch("第一句");
+    expect(orch.dispatching).toBe(true);
+
+    const second = await orch.dispatch("第二句");
+    expect(second).toBe(false);
+    expect(orch.dispatchReject).toBe("busy");
+    expect(LOG_PUSH).toHaveBeenCalled();
+
+    release(true);
+    await expect(first).resolves.toBe(true);
+    expect(orch.dispatching).toBe(false);
+  });
 });

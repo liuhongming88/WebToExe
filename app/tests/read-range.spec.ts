@@ -51,4 +51,12 @@ describe("readRange（read_file 按行分段，P1-3）", () => {
     expect(one.total).toBe(1);
     expect(one.code).toBe("only");
   });
+
+  it("空文件显式传 startLine 不产生「第 0 行」/「1–1 共 0 行」（P3）", () => {
+    const r = sliceByLines("", 1, 10);
+    expect(r.total).toBe(0);
+    expect(r.start).toBe(0);
+    expect(r.end).toBe(0);
+    expect(r.code).toBe("");
+  });
 });

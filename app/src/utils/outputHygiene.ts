@@ -9,6 +9,8 @@
 
 /** 默认单条工具结果进上下文的字符上限（中文约 2 字符/token，6000 字符 ≈ 3000 token）。 */
 export const TOOL_OUTPUT_BUDGET_DEFAULT = 6000;
+/** 正文至少保留这么多字符才值得附找回提示；否则优先「不超预算」，note 置空。 */
+const MIN_NOTE_BODY_CHARS = 40;
 
 export type ToolOutputKind = "file" | "generic";
 
@@ -52,6 +54,9 @@ export function requeryHint(kind: ToolOutputKind, toolName: string): string {
 /**
  * 按预算处理一条工具结果文本。纯函数、可单测。
  * 超过 maxChars 时：截断 + 附找回提示；未超过：原样返回（note 为空）。
+ *
+ * 契约：`display.length + note.length <= maxChars`（note 先算，正文预算从中扣除）。
+ * 预算小到连 note 都放不下时，退回「只截正文、note 置空」，仍如实标记 truncated。
  */
 export function truncateToolOutput(
   text: string,
@@ -60,25 +65,40 @@ export function truncateToolOutput(
   toolName: string,
 ): TruncatedToolOutput {
   const total = text.length;
-  if (total <= maxChars) {
+  const cap = Math.max(1, Math.floor(maxChars));
+  if (total <= cap) {
     return { display: text, truncated: false, totalChars: total, note: "" };
   }
-  const note = kind === "file"
-    ? `\n…（结果已截断，共 ${total} 字符，仅保留前 ${maxChars}。${requeryHint(kind, toolName)}）`
-    : `\n…（结果已截断，共 ${total} 字符，已保留头尾两段。${requeryHint(kind, toolName)}）`;
+  const buildNote = (kept: number): string =>
+    kind === "file"
+      ? `\n…（结果已截断，共 ${total} 字符，仅保留前 ${kept}。${requeryHint(kind, toolName)}）`
+      : `\n…（结果已截断，共 ${total} 字符，保留 ${kept} 字符（中段已省略）。${requeryHint(kind, toolName)}）`;
+  // note 里含「保留字符数」，长度随 kept 变化 → 迭代两轮即可收敛（数字位数几乎不变）。
+  let note = buildNote(cap);
+  let kept = Math.max(0, cap - note.length);
+  for (let i = 0; i < 2; i += 1) {
+    const next = buildNote(kept);
+    if (next.length === note.length) break;
+    note = next;
+    kept = Math.max(0, cap - note.length);
+  }
+  // 预算太小放不下找回提示：只截正文（note 置空），不超契约优先
+  if (kept < MIN_NOTE_BODY_CHARS) {
+    return { display: text.slice(0, cap), truncated: true, totalChars: total, note: "" };
+  }
   // 文件类：源数据在磁盘，保留头部即可（按前缀重查）。
   if (kind === "file") {
-    return { display: text.slice(0, maxChars), truncated: true, totalChars: total, note };
+    return { display: text.slice(0, kept), truncated: true, totalChars: total, note };
   }
   // 非文件类：编译器/测试/命令的「结论」几乎总在末尾（error 汇总在最后几行），
   // 只留头部等于把最该看的部分砍掉（真机：cargo 报错全在 tail，模型只看到进度行）。
-  // 因此保留头 + 尾，中间折叠。预算太小放不下折叠标记时退回仅头部（P3-2 契约兜底）。
+  // 因此保留头 + 尾，中间折叠；正文仍严格压在 kept 内。
   const marker = "\n…（中段已省略，末尾保留错误/诊断）…\n";
-  if (maxChars < marker.length + 80) {
-    return { display: text.slice(0, maxChars), truncated: true, totalChars: total, note };
+  if (kept < marker.length + 80) {
+    return { display: text.slice(0, kept), truncated: true, totalChars: total, note };
   }
-  const tailChars = Math.max(40, Math.min(Math.floor(maxChars * 0.4), maxChars - marker.length - 40));
-  const headChars = Math.max(1, maxChars - marker.length - tailChars);
+  const tailChars = Math.max(40, Math.min(Math.floor(kept * 0.4), kept - marker.length - 40));
+  const headChars = Math.max(1, kept - marker.length - tailChars);
   const display = `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
   return { display, truncated: true, totalChars: total, note };
 }

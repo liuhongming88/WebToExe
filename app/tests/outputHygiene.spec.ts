@@ -15,15 +15,24 @@ describe("outputHygiene（capture 全 / filter 晚 / 可检索）", () => {
     expect(r.note).toBe("");
   });
 
-  it("超限截断且给文件类找回提示（read_file）", () => {
+  it("超限截断且给文件类找回提示（read_file），正文+提示不超预算", () => {
     const long = "x".repeat(1000);
     const r = truncateToolOutput(long, 200, "file", "read_file");
     expect(r.truncated).toBe(true);
-    expect(r.display.length).toBe(200);
     expect(r.totalChars).toBe(1000);
+    // 契约：display + note 合计不超过 maxChars（P3：此前只截正文，提示另加导致超预算）
+    expect(r.display.length + r.note.length).toBeLessThanOrEqual(200);
+    expect(r.display.length).toBeGreaterThan(0);
     expect(r.note).toContain("源数据在磁盘未丢失");
     expect(r.note).toContain("read_file");
-    expect(r.note).toContain("200");
+    expect(r.note).toContain("共 1000 字符");
+  });
+
+  it("文件类截断：正文是原文前缀，不会把提示混进正文", () => {
+    const long = "abcdefghij".repeat(100);
+    const r = truncateToolOutput(long, 400, "file", "grep");
+    expect(r.display).toBe(long.slice(0, r.display.length));
+    expect(r.note.startsWith("\n")).toBe(true);
   });
 
   it("超限截断且给非文件类「未保留」提示（run_command）", () => {
@@ -56,7 +65,7 @@ describe("outputHygiene（capture 全 / filter 晚 / 可检索）", () => {
     expect(r.truncated).toBe(true);
     expect(r.display).toContain("undeclared identifier");
     expect(r.display).toContain("中段已省略");
-    expect(r.display.length).toBeLessThanOrEqual(600);
+    expect(r.display.length + r.note.length).toBeLessThanOrEqual(600);
   });
 
   it("diagnosticDigest 从全量输出提取错误行，跨语言可用", () => {

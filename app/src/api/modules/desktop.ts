@@ -38,10 +38,11 @@ export const desktopApi = {
       count: number;
       items: Array<{ pid: number; ppid: number; name: string; threads: number; memory: number }>;
     }>("ps_list"),
-/** 【系统排查】终止进程（走安全审批网关；PID 由 psList 提供） */
-  psKill: (pid: number) =>
+/** 【系统排查】终止进程（走安全审批网关；PID+镜像名由 psList 提供，后端比对防 PID 复用误杀） */
+  psKill: (pid: number, name?: string) =>
     invoke<{ ok: boolean; pid: number; name?: string | null; killed: boolean }>("ps_kill", {
       pid,
+      name: name ?? null,
     }),
 /** 【系统排查】读取注册表键值（只读，不审批；path 如 "HKCU\\Software\\...\\Value"） */
   regRead: (path: string) =>

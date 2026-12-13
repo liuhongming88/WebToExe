@@ -726,7 +726,9 @@ function withRange(
   return {
     ...base,
     code: slice.code,
-    bytes: slice.code.length,
+    // bytes 始终是「整份文件大小」：分段读取不改变文件体积，
+    // 否则下游（模型/UI）会把片段长度当成文件大小（中文还会少算多字节）。
+    bytes: base.bytes,
     startLine: slice.start,
     endLine: slice.end,
     totalLines: slice.total,

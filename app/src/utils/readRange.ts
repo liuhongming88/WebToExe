@@ -24,7 +24,8 @@ const MAX_LINES_PER_READ = 2000;
 /** 归一化：非正整数返回 undefined；钳制到 [1, total] */
 function clamp(n: unknown, total: number): number | undefined {
   const v = Number(n);
-  if (!Number.isFinite(v) || v < 1) return undefined;
+  // total=0（空文件）时没有任何合法行号，一律返回 undefined（否则 Math.min(1,0)=0 会产出「第 0 行」）
+  if (!Number.isFinite(v) || v < 1 || total < 1) return undefined;
   return Math.min(Math.floor(v), total);
 }
 
@@ -38,6 +39,8 @@ export function sliceByLines(code: string, startLine?: number, endLine?: number)
   // 去掉最后一个「空行」伪条目（文件以 \n 结尾时 split 会多一个空串）
   const contentLines = lines.length && lines[lines.length - 1] === "" ? lines.slice(0, -1) : lines;
   const total = contentLines.length;
+  // 空文件：没有任何合法行号。直接返回 0/0（而不是 clamp 出「第 0 行」或「1–1 共 0 行」）
+  if (total === 0) return { code: "", start: 0, end: 0, total: 0 };
   const start = clamp(startLine, total) ?? 1;
   const rawEnd = clamp(endLine, total) ?? total;
   let end = rawEnd;
