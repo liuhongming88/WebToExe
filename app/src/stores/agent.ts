@@ -3578,6 +3578,10 @@ export const useAgentStore = defineStore("agent", {
         this.status = "已收到网页结论（本轮无代码需求）";
         if (this.mode === "auto") this.mode = "manual";
         this.phase = "idle";
+        // 总控徽标同步（前端 F2）：text-answer 只把 agent.phase 置 idle，不同步 Orchestrator，
+        // dispatchInner 早已把 orch.phase 置 generating 且此后无人回写——顶部徽标永久停在
+        // 「代码生成中」。对照 stop() 6112 的成功回报，这里同样 note("done") 让徽标归位。
+        useOrchestratorStore().note("done");
         return;
       }
       if (p.stage === "capture-aborted") {

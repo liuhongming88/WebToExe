@@ -756,8 +756,10 @@ export const useWebchatStore = defineStore("webchat", {
         // 原生 WebView2 永远盖在 HTML 之上，只靠 DOM v-show 挡不住，必须强制不可见。
         const visible = !windowMinimized && !useDevmodeStore().enabled && this.shouldShow;
         if (visible === lastVisible) return; // 去抖：重复 show/hide 会造成闪烁
-        lastVisible = visible;
+        // 成功后才写缓存（前端 F6）：若 setWebChatVisible 抛错，lastVisible 保持旧值，
+        // 下次同值调用仍会重试；原实现在 await 前写缓存，失败后缓存错位、网页可见性永久卡死。
         await api.setWebChatVisible(visible);
+        lastVisible = visible;
       } catch (e) {
         this.error = errMsg(e);
       }

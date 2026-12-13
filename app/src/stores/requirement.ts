@@ -423,6 +423,11 @@ export const useRequirementStore = defineStore("requirement", {
         sizeMB: meta.sizeMB,
       };
       return new Promise((resolve) => {
+        // 单槽 resolver（前端 F5）：并发 askDeploy 时后一次会覆盖前一次，导致前一个
+        // promise 永久悬挂（analyze 卡死、busy 不释放、弹窗回包只唤醒后一次）。
+        // 先取出旧回调并以 degrade 兜底唤醒，再装新 resolver。
+        const stale = takeDeployResolver();
+        stale?.("degrade");
         setDeployResolver(resolve);
       });
     },

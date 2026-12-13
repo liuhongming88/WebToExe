@@ -107,6 +107,11 @@ const CHAT_TURN_SYSTEM = [
   "只有确实缺一个无法自行判断的关键信息时才追问，最多一句；其余情况直接回答。",
 ].join("\n");
 
+/** 后台任务竞态令牌（F1/F4）：每次真正占有流水线的 dispatchInner 自增。非 wait 路径的
+ *  完成回调据此判断是否已被新一轮任务取代——取代则不再回写 phase/检查点/running，
+ *  否则旧任务的迟到结果会把新任务的相位误标（检查点落盘残留「未完成可续跑」）。 */
+let orchTaskSeq = 0;
+
 /** 总控状态机（徽标文案一一对应） */
 export type OrchestratorPhase =
   | "idle" // 待命
@@ -864,6 +869,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         useLogStore().push("ORCHESTRATOR", "👑 总控忙：本句未派发（拆解阶段仍在进行）", "warn");
         return false;
       }
+      // 占有流水线令牌：本次 dispatchInner 真正开工。非 wait 路径的完成回调据此判断
+      // 自己是否已被新一轮任务取代（见下方 generateWithTools/桌面分支）。
+      const mySeq = ++orchTaskSeq;
       // 平台附加的「本次操作目标」只声明作用对象，不代表用户意图：
       // 意图判定 / 闲聊判定 / 需求理解一律用去掉区块后的用户原话；
       // 执行链路仍保留完整 text，目标目录不会丢。
@@ -928,10 +936,26 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           );
           const { useDevmodeStore } = await import("./devmode");
           useDevmodeStore().setEnabled(true);
+          // F7：桌面分支此前不置 running/phase（它位于 970 的 running=true 之前），
+          // 徽标无忙态、闸门在 operate 长跑期间提前放开（可双跑）、检查点不落盘。
+          this.running = true;
+          this.phase = "deploying";
+          this.noteCheckpoint("deploying");
           const pending = useDevmodeStore().operate(body);
           if (wait) return await pending;
-          void pending;
-          this.running = false;
+          void pending
+            .then((ok) => {
+              if (orchTaskSeq !== mySeq) return; // 已被新一轮任务取代
+              this.phase = ok ? "done" : "aborted";
+              this.noteCheckpoint(this.phase, !ok);
+              this.running = false;
+            })
+            .catch(() => {
+              if (orchTaskSeq !== mySeq) return;
+              this.phase = "aborted";
+              this.noteCheckpoint("aborted", true);
+              this.running = false;
+            });
           return true;
         }
       }
@@ -1073,7 +1097,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           );
           if (wait) return await pending;
           void pending;
-          this.running = false;
+          // F4：不再在此置 running=false。startStructuredRun→executeTaskRun 会自行管理
+          // running（启动置 true、结束置 false）；若在这里提前清掉，会在 executeTaskRun
+          // 真正置位前留下「running=false」窗口，第二个 dispatch 趁机过闸双跑。
           return true;
         }
         log.push(
@@ -1104,14 +1130,22 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         // 只在相位仍是 generating 时回写，避免覆盖期间新任务已经置上的 analyzing。
         void pending
           .then((ok) => {
+            // F1：若期间已有新一轮任务占有流水线（orchTaskSeq 已自增），旧任务迟到结果
+            // 必须整体丢弃——否则 noteCheckpoint(当前phase, !ok) 会把新任务的检查点
+            // 误标成「未完成可续跑」，重启后新任务被当成半途而废。
+            if (orchTaskSeq !== mySeq) return;
             if (this.phase === "generating") this.phase = ok ? "done" : "aborted";
             this.noteCheckpoint(this.phase, !ok);
+            // F4：后台任务真正结束才释放闸门（原在 void pending 后立即清 running=false，
+            // 期间第二个 dispatch 过闸，generateWithTools 双跑并发写盘）。
+            this.running = false;
           })
           .catch(() => {
+            if (orchTaskSeq !== mySeq) return;
             if (this.phase === "generating") this.phase = "aborted";
             this.noteCheckpoint("aborted", true);
+            this.running = false;
           });
-        this.running = false;
         return true;
       }
 
