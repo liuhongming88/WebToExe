@@ -123,19 +123,23 @@ fn seed_builtin_to(base: &Path) {
 /// 自定义，应**复制一份**改成独立插件（改 id）或走 `install_plugin_zip` 安装升级包。
 /// 唯一被保留的用户态是 `enabled`（启停开关），见 `read_local_enabled` / `inject_enabled`。
 fn seed_one_builtin(base: &Path, bp: &BuiltinPlugin) {
-    match find_plugin_dir(base, bp.id) {
+    let result = match find_plugin_dir(base, bp.id) {
         Some(dir) => {
             if !builtin_needs_refresh(&dir, bp) {
                 return; // 已是最新，跳过
             }
             // 刷新：保留用户启停状态
             let local_enabled = read_local_enabled(&dir);
-            write_builtin_files(base, bp, local_enabled);
+            write_builtin_files(base, bp, local_enabled)
         }
         None => {
             // 全新安装（默认启用）
-            write_builtin_files(base, bp, None);
+            write_builtin_files(base, bp, None)
         }
+    };
+    if let Err(e) = result {
+        // 如实上报，不再静默吞掉（Rust #10）：磁盘满/权限问题会在这里现形
+        eprintln!("[plugins] 种子内置插件 {} 失败：{e}", bp.id);
     }
 }
 
@@ -226,22 +230,21 @@ fn parse_version(v: &str) -> Vec<u64> {
 /// 写入内置插件文件（清单 + 入口 + 安装回执）。
 ///
 /// `enabled` 传入 Some 时注入 plugin.json（保留用户启停）；None 用打包清单原样（默认启用）。
-fn write_builtin_files(base: &Path, bp: &BuiltinPlugin, enabled: Option<bool>) {
+/// 返回 Err 表示任一文件写入失败：调用方必须如实上报，否则「安装成功」会掩盖磁盘满/权限问题。
+fn write_builtin_files(base: &Path, bp: &BuiltinPlugin, enabled: Option<bool>) -> Result<(), String> {
     let dir = base.join(bp.id);
     if let Some(parent) = dir.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建插件父目录失败：{e}"))?;
     }
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建插件目录失败：{e}"))?;
     let manifest = match enabled {
         Some(e) => inject_enabled(bp.manifest, e).unwrap_or_else(|| bp.manifest.to_string()),
         None => bp.manifest.to_string(),
     };
-    let _ = std::fs::write(dir.join("plugin.json"), manifest);
-    let _ = std::fs::write(dir.join(bp.entry_name), bp.entry);
+    std::fs::write(dir.join("plugin.json"), manifest)
+        .map_err(|e| format!("写 plugin.json 失败：{e}"))?;
+    std::fs::write(dir.join(bp.entry_name), bp.entry)
+        .map_err(|e| format!("写入口 {} 失败：{e}", bp.entry_name))?;
     // 安装回执（契约 §1.4）：审计与幂等识别
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -253,10 +256,10 @@ fn write_builtin_files(base: &Path, bp: &BuiltinPlugin, enabled: Option<bool>) {
         "builtin": true,
         "signatureStatus": "builtin",
     });
-    let _ = std::fs::write(
-        dir.join(".contract.json"),
-        serde_json::to_string(&contract).unwrap_or_else(|_| "{}".into()),
-    );
+    let contract_str = serde_json::to_string(&contract).unwrap_or_else(|_| "{}".into());
+    std::fs::write(dir.join(".contract.json"), contract_str)
+        .map_err(|e| format!("写 .contract.json 失败：{e}"))?;
+    Ok(())
 }
 
 /// 向 manifest 注入 enabled 字段（保留其余内容），失败返回 None（调用方回退原样写入）。
@@ -1895,6 +1898,18 @@ fn secret_dir() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("secrets")
 }
 
+/// 由 plugin_id 派生密钥文件路径，先过白名单校验（防路径穿越：
+/// `plugin_id = "../../x"` 会把 `.bin` 写到 secrets 目录之外——Rust #2）。
+fn secret_path(plugin_id: &str) -> Result<PathBuf, AppError> {
+    if !valid_plugin_id(plugin_id) {
+        return Err(AppError::new(
+            "PLUGIN_ID_INVALID",
+            format!("非法插件 id：{plugin_id}"),
+        ));
+    }
+    Ok(secret_dir().join(format!("{plugin_id}.bin")))
+}
+
 /// DPAPI 加密（仅 Windows；非 Windows 退化为明文前加标记，开发机可测）。
 #[cfg(windows)]
 fn dpapi_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
@@ -1976,7 +1991,7 @@ pub fn secret_save(plugin_id: &str, plaintext: &str) -> Result<(), AppError> {
         v.extend_from_slice(plaintext.as_bytes());
         v
     };
-    let path = dir.join(format!("{plugin_id}.bin"));
+    let path = secret_path(plugin_id)?;
     std::fs::write(&path, &cipher)
         .map_err(|e| AppError::internal().with_detail(format!("写密钥文件失败：{e}")))?;
     Ok(())
@@ -1984,7 +1999,7 @@ pub fn secret_save(plugin_id: &str, plaintext: &str) -> Result<(), AppError> {
 
 /// 读取并解密 API Key；不存在/解密失败返回 None（调用方按"未配置密钥"处理，绝不报明文）。
 pub fn secret_load(plugin_id: &str) -> Option<String> {
-    let path = secret_dir().join(format!("{plugin_id}.bin"));
+    let path = secret_path(plugin_id).ok()?;
     let cipher = std::fs::read(&path).ok()?;
     #[cfg(windows)]
     let plain = dpapi_decrypt(&cipher).ok()?;
@@ -1995,12 +2010,14 @@ pub fn secret_load(plugin_id: &str) -> Option<String> {
 
 /// 密钥是否已存在（只查文件，不解密、不读明文）。
 pub fn secret_exists(plugin_id: &str) -> bool {
-    secret_dir().join(format!("{plugin_id}.bin")).is_file()
+    secret_path(plugin_id).map(|p| p.is_file()).unwrap_or(false)
 }
 
 /// 删除密钥（卸载插件时调用；幂等）。
 pub fn secret_clear(plugin_id: &str) {
-    let _ = std::fs::remove_file(secret_dir().join(format!("{plugin_id}.bin")));
+    if let Ok(p) = secret_path(plugin_id) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// 校验 API 插件输入：rest 必须 http(s):// + 主机名含点；mcp 命令非空。

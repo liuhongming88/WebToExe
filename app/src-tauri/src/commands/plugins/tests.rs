@@ -1581,3 +1581,21 @@ rl.on("line", (line) => {
         let _ = child.wait();
         std::fs::remove_dir_all(&base).ok();
     }
+
+    /// 回归（Rust #2）：插件 id 带路径穿越字符必须被拒，绝不落到 secrets 目录之外。
+    #[test]
+    fn secret_path_rejects_traversal() {
+        for bad in ["../x", "..\\x", "a/b", "a\\b", "../../etc/passwd", "", " ", "a b", ".", ".."] {
+            assert!(
+                secret_path(bad).is_err(),
+                "非法插件 id 必须拒绝：{bad:?}"
+            );
+        }
+        // 合法 id 能落到 secrets/<id>.bin（文件名含 id，无路径分隔）
+        let ok = secret_path("plugin-alpha-1").expect("合法 id 必须通过");
+        assert!(
+            ok.ends_with("plugin-alpha-1.bin"),
+            "路径异常：{}",
+            ok.display()
+        );
+    }
