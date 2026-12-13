@@ -235,346 +235,38 @@ export {
   type TechIntent,
   type TechIntentResult,
 } from "./requirement/intentDecide";
-
-/** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
-export type CapState = "available" | "pending" | "degradable" | "blocked";
-
-export interface CapCheck {
-  id: string;
-  name: string;
-  state: CapState;
-  /** 探测结果（为什么可用 / 为什么不可用） */
-  detail: string;
-  /** 平台将采用的做法（可用路径 / 降级方案 / 阻断提示） */
-  plan: string;
-  /** 降级时是否硬性禁止引用该依赖（默认 true；可先尝试、失败再降级的设 false） */
-  forbid?: boolean;
-}
-
-export interface RequirementSpec {
-  goal: string;
-  language: CodeLanguage;
-  /** WHAT 功能域（data/tool/game/vision/network/audio/""）：主脑生成必须按域锁定，禁止跑偏成其它类型程序 */
-  domain: IntentDomain;
-  deliverable: string;
-  gui: boolean;
-  deps: string[];
-  checks: CapCheck[];
-  /** 编译期归因出来的补充说明（缺头文件 / 已配置但仍失败等） */
-  notes: string[];
-  feasibility: CapState;
-  /** 副脑理解的功能点（计分/倒计时/通关动画…）：主脑生成提示词必须吃到，不只回显 */
-  features?: string[];
-  /** 副脑理解的约束（离线/单文件/免安装/深色…） */
-  constraints?: string[];
-  /** 副脑判定的产物名/操作目标（3D迷宫 / src/main.cpp…）：命名与路径据此，不只靠正则 */
-  target?: string;
-}
-
-export interface BuildDepNote {
-  /** 是否有新信息（新依赖 / 新备注 / 状态变化），有则下一轮 Prompt 需要更新 */
-  touched: boolean;
-  /** 命中的依赖里是否包含已配置环境 */
-  configured: boolean;
-  /** 是否触发了降级 */
-  degraded: boolean;
-  names: string[];
-}
-
-interface EnvState {
-  qt: boolean;
-  opencv: boolean;
-  ffmpeg: boolean;
-  whisper: boolean;
-  qtRoot: string;
-  opencvRoot: string;
-  ffmpegRoot: string;
-}
-
-/** 需要用户决定「部署 or 降级」的重型依赖（前端弹窗用） */
-export interface DeployAsk {
-  /** 依赖 id（opencv / ffmpeg / whisper） */
-  id: string;
-  /** 展示名（OpenCV 图像处理库 …） */
-  name: string;
-  /** install_missing_env 的 libName（opencv / ffmpeg / whisper.cpp） */
-  libName: string;
-  /** 预估大小（MB），未知省略 */
-  sizeMB?: number;
-}
-
-const DEP_META: Record<string, { name: string; kind: "env" | "heavy" }> = {
-  qt: { name: "Qt6 桌面框架", kind: "env" },
-  opencv: { name: "OpenCV 图像处理库", kind: "env" },
-  ffmpeg: { name: "FFmpeg 音视频库", kind: "env" },
-  wasapi: { name: "WASAPI 系统音频捕获（COM 接口）", kind: "heavy" },
-  whisper: { name: "Whisper 语音识别模型", kind: "heavy" },
-};
-
-
-/** 依赖探测规则（顺序稳定，便于卡片展示） */
-const DEP_RULES: Array<{ id: string; re: RegExp }> = [
-  { id: "qt", re: /(qt6?|qt\s*quick|qwidget|qapplication|qml)/i },
-  { id: "opencv", re: /(opencv|cv::|图像识别|人脸识别|视觉识别|车牌识别)/i },
-  {
-    id: "ffmpeg",
-    re: /(ffmpeg|libavcodec|libavformat|libavutil|libswscale|视频转码|音视频转码|视频抽帧|录像转码)/i,
-  },
-  {
-    id: "wasapi",
-    re: /(wasapi|mmdeviceapi|audioclient|音频捕获|音频采集|采集系统声音|系统音频|声卡|录音|麦克风|loopback)/i,
-  },
-  { id: "whisper", re: /(whisper|语音识别|语音转文字|语音转写|转写文字)/i },
-];
-
-
-
-// ---------- 前置意图路由 v2：明确区分「桌面大屏」与「移动端 H5」----------
-// 需求必须在「落盘前」定好技能与产物目标，绝不能等抓取到代码后才事后切换
-// （事后 content 嗅探会把大屏 HTML 误判成 mobile_web → 错误打包成安卓 APK）。
-
-
-
-/** 从需求文本探测依赖 id（去重） */
-export function detectRequirementDeps(text: string): string[] {
-  const out: string[] = [];
-  for (const rule of DEP_RULES) {
-    if (rule.re.test(text) && !out.includes(rule.id)) out.push(rule.id);
-  }
-  return out;
-}
-
-/** 交付形态（给用户看的通俗说法）；skill 用于区分「桌面大屏」与「通用 H5」 */
-export function deliverableOf(language: CodeLanguage, gui: boolean, skill = ""): string {
-  if (language === "html") {
-    // 桌面大屏 / 看板技能 → 明确是 Windows 桌面 Web 应用（.exe），不再含含糊糊说成「手机 APK / 桌面 Web」
-    if (/bigdata|dashboard/i.test(skill)) return "Windows 桌面 Web 大屏应用（.exe）";
-    if (/css|svg|gsap|animation|explainer|anatomy/i.test(skill))
-      return "Windows 桌面 Web 动画演示（.exe）";
-    return "单文件 H5（手机 APK / Windows 桌面 Web 应用）";
-  }
-  if (language === "python") return "Windows 可执行程序（PyInstaller 打包 .exe）";
-  return gui ? "Windows 桌面程序（原生 GUI，.exe）" : "Windows 控制台程序（.exe）";
-}
-
-/** 能力探测 → 三态决策：按语言给出每条依赖的实际做法
- *  degradeMissing=true 表示用户已同意（或设置里强制）降级，缺库直接判 degradable；
- *  否则缺库判 pending —— 先问用户要不要部署，绝不默认阉割功能。 */
-export function buildCapChecks(
-  language: CodeLanguage,
-  deps: string[],
-  env: EnvState,
-  network: boolean,
-  degradeMissing = false,
-): CapCheck[] {
-  const checks: CapCheck[] = [];
-  const push = (c: CapCheck) => checks.push(c);
-
-  for (const id of deps) {
-    const meta = DEP_META[id];
-    if (!meta) continue;
-    if (language === "html") {
-      if (id === "qt") continue; // H5 不涉及 Qt
-      const how =
-        id === "opencv"
-          ? "改用 Canvas / 纯 JavaScript 实现同等效果，禁止引用任何外部库"
-          : id === "ffmpeg"
-            ? "改用浏览器内置视频/音频能力与纯 JS 处理，禁止外部转码库"
-            : "用浏览器内置 Web Audio / 文本模拟，禁止加载模型文件或调用本地 COM";
-      push({
-        id,
-        name: meta.name,
-        state: "degradable",
-        detail: "H5 产物必须离线可用，不能引用本地库或模型",
-        plan: how,
-      });
-      continue;
-    }
-    if (language === "python") {
-      if (id === "qt") {
-        push({
-          id,
-          name: meta.name,
-          state: "degradable",
-          detail: "Python 端只允许标准库与 tkinter 文字/简单界面",
-          plan: "改用 tkinter 或文字菜单实现，禁止 PySide/PyQt",
-        });
-        continue;
-      }
-      push({
-        id,
-        name: meta.name,
-        state: "degradable",
-        detail: "Python 打包只使用标准库，第三方库无法随 exe 稳定携带",
-        plan: "改用标准库模拟同等逻辑，禁止 import 该第三方库",
-      });
-      continue;
-    }
-    // C++ 语言
-    if (id === "qt") {
-      push({
-        id,
-        name: meta.name,
-        state: env.qt ? "available" : "blocked",
-        detail: env.qt ? `已配置：${env.qtRoot}` : "当前未配置 Qt 环境",
-        plan: env.qt
-          ? "使用已配置的 Qt6 环境，编译自动注入 include/lib 路径"
-          : "自动模式会改用 Win32 原生 GUI；也可到「设置 → 环境向导」配置 Qt 后重发",
-      });
-      continue;
-    }
-    if (id === "opencv") {
-      push({
-        id,
-        name: meta.name,
-        state: env.opencv ? "available" : degradeMissing ? "degradable" : "pending",
-        detail: env.opencv ? `已配置：${env.opencvRoot}` : "本地 toolchains/ 未部署 OpenCV",
-        plan: env.opencv
-          ? "使用已配置的 OpenCV，编译自动注入 -I/-L 与导入库"
-          : degradeMissing
-            ? DEGRADE_RULE
-            : "等待用户决定：一键部署 OpenCV（约 95MB）后使用真实图像处理能力",
-      });
-      continue;
-    }
-    if (id === "ffmpeg") {
-      push({
-        id,
-        name: meta.name,
-        state: env.ffmpeg ? "available" : degradeMissing ? "degradable" : "pending",
-        detail: env.ffmpeg ? `已配置：${env.ffmpegRoot}` : "本地 toolchains/ 未部署 FFmpeg",
-        plan: env.ffmpeg
-          ? "使用已配置的 FFmpeg，编译自动注入 -I/-L 与导入库"
-          : degradeMissing
-            ? DEGRADE_RULE
-            : "等待用户决定：一键部署 FFmpeg（约 80MB）后使用真实音视频能力",
-      });
-      continue;
-    }
-    if (id === "wasapi") {
-      push({
-        id,
-        name: meta.name,
-        state: "available",
-        detail: "Windows 自带 WASAPI；平台会自动补 ole32 / uuid / mmdevapi / ksuser / avrt，并在需要时启用 INITGUID",
-        plan: "按标准 COM 方式实现即可；链接库与 IID 符号由平台自动补齐，无需手写 -l 参数",
-        forbid: false,
-      });
-      continue;
-    }
-    if (id === "whisper") {
-      push({
-        id,
-        name: meta.name,
-        state: env.whisper ? "available" : degradeMissing ? "degradable" : "pending",
-        detail: env.whisper
-          ? "头文件/库已部署到 toolchains/"
-          : "本地 toolchains/ 未部署 whisper.cpp；模型文件仍需另行导入",
-        plan: env.whisper
-          ? "使用已部署的 whisper.cpp，编译自动注入 -I/-L；模型缺失时保留演示模式兜底"
-          : degradeMissing
-            ? DEGRADE_RULE
-            : "等待用户决定：一键部署 whisper.cpp 头文件与库，模型文件可之后再导入",
-        forbid: false,
-      });
-    }
-  }
-
-  if (network) {
-    if (language === "html") {
-      push({
-        id: "network",
-        name: "网络请求",
-        state: "degradable",
-        detail: "H5 产物要求完全离线，不能依赖任何网络接口",
-        plan: "全部逻辑本地实现，禁止 fetch/XHR 请求外部服务",
-      });
-    } else if (language === "cpp") {
-      push({
-        id: "network",
-        name: "网络请求",
-        state: "available",
-        detail: "平台已自动链接 WinSock（-lws2_32）",
-        plan: "可使用 <winsock2.h> / <ws2tcpip.h>，无需手写链接参数",
-      });
-    } else {
-      push({
-        id: "network",
-        name: "网络请求",
-        state: "available",
-        detail: "Python 标准库自带 urllib / socket",
-        plan: "只使用标准库 urllib / socket，禁止 requests 等第三方库",
-      });
-    }
-  }
-  return checks;
-}
-
-/** 三态汇总：阻断 > 待部署 > 可降级 > 可用 */
-export function feasibilityOf(checks: CapCheck[]): CapState {
-  if (checks.some((c) => c.state === "blocked")) return "blocked";
-  if (checks.some((c) => c.state === "pending")) return "pending";
-  if (checks.some((c) => c.state === "degradable")) return "degradable";
-  return "available";
-}
-
-function goalSummary(goal: string): string {
-  const t = goal.replace(/\s+/g, " ").trim();
-  return t.length > 200 ? `${t.slice(0, 200)}…` : t;
-}
-
-/** 外部模型缺失时的降维编译约束：保证没有模型也能编译、启动并显示 UI */
-export const MODEL_FALLBACK_RULE = [
-  "【外部模型降维 · 编译期硬约束】",
-  "如果代码依赖外部模型/权重文件（ggml-*.bin、*.gguf、*.onnx、*.pt、*.tflite、*.safetensors 等）：",
-  "① 启动时先检测模型是否存在；缺失就进入内置演示模式（示例文本 / 演示数据 / 进度条），UI 与按钮必须完整可用；",
-  "② 绝不能因缺模型而编译失败、启动崩溃或直接退出；真实模型代码路径保留并隔离；",
-  "③ 界面明确提示「演示模式（未检测到模型文件）」；",
-  "④ 禁止把模型二进制写死进源码，也禁止依赖平台自动下载超大模型。",
-].join("\n");
-
-export function buildPromptBlock(spec: RequirementSpec): string {
-  const lines = [
-    "【需求理解 · 环境契约（平台已完成能力探测，必须严格遵守）】",
-    `目标：${goalSummary(spec.goal)}`,
-    `交付形态：${spec.deliverable}`,
-  ];
-  if (spec.domain) {
-    lines.push(`功能域：${spec.domain}——必须按该域实现，严禁跑偏成其它类型的程序。`);
-  }
-  // 【语义接住 · 执行侧】副脑理解的功能点/约束/产物名必须进生成提示词，不能只停留在回显。
-  // 例：做 3D 迷宫、要通关动画、离线单文件 → 这些写进 prompt，模型照着做，不用再猜。
-  if (spec.features?.length) {
-    lines.push(`功能点（大脑已理解，必须实现）：${spec.features.join("、")}。`);
-  }
-  if (spec.constraints?.length) {
-    lines.push(`约束（大脑已理解，必须遵守）：${spec.constraints.join("、")}。`);
-  }
-  if (spec.target) {
-    lines.push(`产物名（大脑已理解，按此命名）：${spec.target}。`);
-  }
-  const avail = spec.checks.filter((c) => c.state === "available");
-  const degraded = spec.checks.filter((c) => c.state === "degradable");
-  const blocked = spec.checks.filter((c) => c.state === "blocked");
-  if (avail.length) {
-    lines.push(`已确认可用：${avail.map((c) => c.name).join("、")}（按现有约束正常使用）`);
-  }
-  // 降级只可能来自「用户点了强制降级」或「设置里强制降级」，话术必须如实说明，避免模型自行阉割
-  for (const c of degraded) {
-    lines.push(
-      c.forbid === false
-        ? `降级 · ${c.name}：${DEGRADE_RULE}`
-        : `降级 · ${c.name}：${DEGRADE_RULE}；禁止 #include 其头文件、禁止调用其 API/COM 接口。`,
-    );
-  }
-  for (const c of blocked) {
-    lines.push(`环境阻断 · ${c.name}：${c.plan}；禁止依赖该能力，输出不依赖它的替代实现。`);
-  }
-  if (spec.notes.length) {
-    lines.push(`平台备注：${spec.notes.join("；")}`);
-  }
-  return lines.join("\n");
-}
+import {
+  DEP_META,
+  type CapState,
+  type CapCheck,
+  type RequirementSpec,
+  type BuildDepNote,
+  type EnvState,
+  type DeployAsk,
+} from "./requirement/capabilityTypes";
+import {
+  detectRequirementDeps,
+  deliverableOf,
+  buildCapChecks,
+  feasibilityOf,
+  buildPromptBlock,
+  MODEL_FALLBACK_RULE,
+} from "./requirement/capability";
+export {
+  type CapState,
+  type CapCheck,
+  type RequirementSpec,
+  type BuildDepNote,
+  type DeployAsk,
+} from "./requirement/capabilityTypes";
+export {
+  detectRequirementDeps,
+  deliverableOf,
+  buildCapChecks,
+  feasibilityOf,
+  MODEL_FALLBACK_RULE,
+  buildPromptBlock,
+} from "./requirement/capability";
 
 export const useRequirementStore = defineStore("requirement", {
   state: () => ({
