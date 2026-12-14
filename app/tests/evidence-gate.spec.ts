@@ -44,7 +44,7 @@ describe("evidenceGate（报告数字必须有本轮证据出处）", () => {
   });
 
   it("版本号 / 列表序号 / 百分比与耗时不参与审计（P2-6）", () => {
-    const a = auditReportNumbers("V9.2.0 版本，成功率 95%，延迟 200ms，共 92 份文档", "docCount: 92");
+    const a = auditReportNumbers("V9.3.0 版本，成功率 95%，延迟 200ms，共 92 份文档", "docCount: 92");
     expect(a.total).toBe(1);
     expect(a.unverified).toEqual([]); // 92 有出处
     expect(evidenceFooter(a)).not.toContain("95");

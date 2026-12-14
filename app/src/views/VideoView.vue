@@ -367,7 +367,7 @@ onUnmounted(() => {
     <header class="vtop">
       <div class="vtitle">
         <h1>视频生成终端</h1>
-        <span class="badge acc">V9.2</span>
+        <span class="badge acc">V9.3</span>
         <span class="badge">外部 CLI 渲染</span>
         <span class="badge gold">真人实拍质感</span>
       </div>

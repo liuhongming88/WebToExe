@@ -15,11 +15,11 @@ beforeEach(() => {
 
 describe("System Matrix 数据大屏", () => {
   it("渲染的数量与 qa-stats.json 完全一致（无手填死值）", () => {
-    const w = mount(SystemMatrix, { props: { visible: true, version: "9.2.0" } });
+    const w = mount(SystemMatrix, { props: { visible: true, version: "9.3.0" } });
     const text = w.text();
     const n = (x: number) => x.toLocaleString("en-US");
 
-    expect(text).toContain("V9.2");
+    expect(text).toContain("V9.3");
     // 核心指标 tag（静态完整数字，不走进度动画——动画只作用于 hero 数值）
     expect(text).toContain(`${n(qaStats.rustTests)} Rust`);
     expect(text).toContain(`${n(qaStats.frontendTests)} 前端`);
