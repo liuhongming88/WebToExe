@@ -1352,6 +1352,64 @@ Get-ChildItem *.mp4 | ForEach-Object { uv run cli.py --task vtv --name $_.FullNa
 5. 只做翻译/配音/字幕，不做再分发；报告输出文件绝对路径。
 "#;
 
+pub(super) const VIDEO_REVERSE_ENGINEER_MD: &str = r#"---
+name: video-reverse-engineer
+description: 视频逆向拆解/复刻（rea-video 外部工具）。逐个镜头判定视频是实拍/AI生成/3D代码渲染，拆字幕/剪辑/音频做法，输出 VIDEO.md（给 AI 分层读，省 token）+ report.html/md（给人），并给出复刻配方。用户提供视频并要求「逆向视频 / 拆解视频 / 视频怎么做出来的 / 是不是 AI 生成 / 怎么复刻这个视频 / 逐镜头分析视频」时使用。触发词：逆向视频、拆解视频、视频分析、AI检测、复刻视频、逐镜头、视频怎么做、VIDEO.md、rea-video。
+---
+
+# 技能：视频逆向拆解与复刻（rea-video 外部工具）
+
+用 rea-video（开源逆向视频工具，Apache-2.0）逐个镜头判定视频怎么做的、怎么复刻，输出 VIDEO.md（给 AI 分层读）+ report.html/md（给人）。
+**边界：只分析有权处理的视频；拆解结论是「证据+测量」支撑的判定，不确定的镜头标给 agent 视觉复核，不编造。**
+
+## 前置检查（每次先做，缺失只提示一次）
+- `python --version` ≥3.10；`where ffmpeg`（缺则提示平台 FFmpeg 静默安装链路）
+- `rea-video --help`：缺则接入（下面），装好后首次拆解下载音频分离模型 ~67+149MB 到 `~/.cache/rea-video/models`
+
+## 接入（一次）
+```
+git clone https://github.com/JuneYaooo/rea-video && cd rea-video
+pip install -e ".[ocr]"        # numpy/opencv/pillow/pyyaml/onnxruntime + OCR
+rea-video --help
+```
+可选：`bash scripts/install_skill.sh` 把 skill 链进 agent 目录（~/.claude、~/.codex 等）。
+
+## 核心：逐镜头拆解
+```
+rea-video decompose "视频.mp4" -o out/ref [--lang zh|en] [--vlm] [--ocr-lang zh|en|ja|ko] [--max-vlm-shots 60] [--no-asr]
+```
+- 默认中文报告；`--lang en` 英文；`rea-video prefs lang en` 设默认
+- 输出：`breakdown.json`（判定+证据）、`report.html/md`（给人）、`VIDEO.md + video/`（给 AI，分层）、`storyboard.jpg`、`packaging/`（字幕 SRT/样式 ASS）、`sfx/`（音效片段）
+- `--vlm` 用视觉模型提准实拍/AI/3D 判定（需 GEMINI_API_KEY 或 REA_VLM_*）；无 VLM 但 agent 能看图 → 用 survey/review/apply-review 让 agent 当视觉复核
+- 示例输出：`Verdict: mixed production: code/template render 59% + AI-generated video 41%`，每镜一行 `#N 时长 类型 → 复刻方案`
+
+## 无 VLM 时 agent 视觉复核（agent 能看图时）
+```
+rea-video survey "视频.mp4" -o out/ref   # 先概览找切点（可多次重跑）
+rea-video decompose "视频.mp4" -o out/ref
+rea-video review out/ref                 # 写逐镜复核任务+答案模板
+rea-video apply-review out/ref --by zcode # agent 填完答案后合并进判定
+```
+
+## 复刻配方（接 capsule-cinema，计费）
+```
+rea-video plan out/ref --model seedance-2.5    # 建复刻计划（报告部分二）
+rea-video remake-run out/ref/remake/jobs.json --dry-run  # 先干跑，再真跑
+rea-video assemble out/ref/breakdown.json out/ref/remake/results.json --overlays  # 合成+校验
+```
+
+## 判定类型（逐镜头）
+实拍（机位/构图/运镜/布光 12 套+调色）/ AI 生成（证据+每镜逆向提示词）/ 3D 动画（Blender/C4D 或代码渲染）/ 代码模板（kinetic type/图表/UI 动效→Remotion 重建）/ 录屏（需自己补拍素材）/ 混合（逐镜分别判再重组）。另覆盖：字幕样式、贴纸/画中画、剪辑节奏、音频（人声/AI声/曲库BPM/音效落点）。
+
+## 边界与硬性约束
+1. 只分析有权处理的视频；不绕过付费/DRM；不编造结论（无证据的镜头标「待复核」）。
+2. 首次拆解下载分离模型（~67MB 人声音乐 + ~149MB 音效）到 `~/.cache/rea-video/models`，耗时较长，如实说明。
+3. 平台编码视频（转码后）会冲掉噪点证据 → 判定需视觉复核才回 99%+；原片工具单独 98-99.6%。
+4. `--lang` 控制报告/判定语言；breakdown.json 的 `*_zh` 字段保留，内容随报告语言。
+5. 复刻接 capsule-cinema 会调生成模型（计费），必须先 `--dry-run`；只拆解不复刻则零成本零账号。
+6. 报告输出绝对路径；VIDEO.md 是开放格式（videomd），下游 agent/工具可读。
+"#;
+
 pub(super) const PPT_MAKER_MD: &str = r#"---
 name: ppt_maker
 description: 直接控制本机 WPS 演示（KWPP）生成、修改 PowerPoint(.pptx) 演示文稿——先判演示场景与叙事主线，再逐页生成可编辑的原生形状/文本框/图表，附演讲备注，最后自检可讲/可改/可交付。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片 / 做个汇报 / 路演稿 / 答辩 / 述职 / 培训课件 / 项目复盘 / 客户方案」时使用。触发词：PPT、pptx、幻灯片、演示文稿、汇报、路演、答辩、述职、培训课件、复盘、方案。

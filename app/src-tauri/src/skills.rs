@@ -146,7 +146,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 51] = [
+const BUILTIN_SKILLS: [&str; 52] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -170,6 +170,8 @@ const BUILTIN_SKILLS: [&str; 51] = [
     "yt_dlp_downloader",
     // 视频翻译/配音/字幕（pyVideoTrans 外部工具）：识别→翻译→配音→对齐→合成，CLI 无人值守
     "video_translate",
+    // 视频逆向拆解/复刻（rea-video 外部工具）：逐镜头判定实拍/AI/3D/代码，输出 VIDEO.md + 复刻配方
+    "video_reverse_engineer",
     // 界面材质设计：八种可渲染材质 + CSS 参数，UI 任务自动挂载
     "html_material_design",
     // Logo 设计：标志类任务自动挂载（先定方向 → 纯黑 / 小尺寸验证 → 纯矢量 SVG 四套变体）
@@ -707,6 +709,8 @@ pub fn ensure_default_skills() {
         ("yt_dlp_downloader.md", YT_DLP_DOWNLOADER_MD),
         // 视频翻译/配音/字幕（pyVideoTrans 外部工具）
         ("video_translate.md", VIDEO_TRANSLATE_MD),
+        // 视频逆向拆解/复刻（rea-video 外部工具）
+        ("video_reverse_engineer.md", VIDEO_REVERSE_ENGINEER_MD),
         // 游戏开发路由（v2.0.0 技能包入口）：79 个技能正文在 skills/gamedev/<id>/SKILL.md
         ("gamedev_router.md", GAMEDEV_ROUTER_MD),
         // 工程流程路由（技能包入口）：11 个工程纪律技能正文在 skills/eng/<id>/SKILL.md
@@ -2668,6 +2672,16 @@ mod tests {
         assert!(VIDEO_TRANSLATE_MD.contains("硬字幕"));
         assert!(VIDEO_TRANSLATE_MD.contains("uv sync"));
         assert!(VIDEO_TRANSLATE_MD.chars().count() <= 10_000);
+        // 视频逆向拆解/复刻（rea-video）：注册进内置清单，decompose 命令/VIDEO.md/复刻干跑/判定/边界齐全
+        assert!(BUILTIN_SKILLS.contains(&"video_reverse_engineer"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.starts_with("---\nname: video-reverse-engineer\n"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.contains("rea-video decompose"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.contains("VIDEO.md"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.contains("--dry-run"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.contains("实拍"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.contains("不编造"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.contains("DRM"));
+        assert!(VIDEO_REVERSE_ENGINEER_MD.chars().count() <= 10_000);
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
