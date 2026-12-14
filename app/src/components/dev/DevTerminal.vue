@@ -37,6 +37,7 @@ import { useWebchatStore } from "../../stores/webchat";
 import DevTimeline from "./DevTimeline.vue";
 import FloatingDock from "../workbench/FloatingDock.vue";
 import TerminalPanel from "../code/TerminalPanel.vue";
+import { matchQuickReply } from "../../stores/devmodePure";
 
 /**
  * 🧪 测试不限流：只跳过本机内置网关的「平台每日赠送额度」闸，便于联调；
@@ -732,6 +733,10 @@ async function scrollToEnd() {
 }
 watch([() => centerLines.value.length, tailLen], scrollToEnd);
 
+/** L1 秒回防抖：2 秒内重复同样输入只回一次（不连弹同样话术） */
+let lastQuickText = "";
+let lastQuickTime = 0;
+
 async function send() {
   const text = draft.value.trim();
   if (!canSend.value) return;
@@ -765,6 +770,49 @@ async function send() {
     : text;
   draft.value = "";
   analysisTargets.value = [];
+  // L1 调度层 · 秒回/路由拦截（用户交付消息框）：常见聊天/短指令本地秒回，
+  // Regex+关键词槽位毫秒级、不连大模型（降首字延迟/省 API/防幻觉）：
+  //   纯聊天/咨询/兜底 → 只回话术拦截；系统控制 → 取消/重置/查进度；
+  //   任务确认（分析项目/生成游戏）→ 秒回后继续走下方 dispatch。
+  const quick = matchQuickReply(text);
+  if (quick) {
+    const now = Date.now();
+    const dup = lastQuickText === text && now - lastQuickTime < 2000;
+    lastQuickText = text;
+    lastQuickTime = now;
+    if (dup && (quick.action === "block" || quick.action === "help")) {
+      dev.log("stream", "我在呢，请讲～");
+      sending.value = false;
+      return;
+    }
+    if (!dup) dev.log("stream", quick.reply);
+    if (quick.action === "block" || quick.action === "help") {
+      sending.value = false;
+      return;
+    }
+    if (quick.action === "status") {
+      const q = useTaskQueueStore();
+      const extra = dev.busy
+        ? q.pending.length
+          ? `（前面还有 ${q.pending.length} 个任务排队）`
+          : "（正在执行中）"
+        : "（当前空闲，可随时发新需求）";
+      dev.log("stream", extra);
+      sending.value = false;
+      return;
+    }
+    if (quick.action === "abort") {
+      dev.cancelCurrent("用户取消（秒回）");
+      sending.value = false;
+      return;
+    }
+    if (quick.action === "reset") {
+      dev.clear();
+      sending.value = false;
+      return;
+    }
+    // passthrough：已秒回「请稍等」，继续走下方 dispatch 真任务
+  }
   // 发新需求就重新贴底：以前若上翻过内容，stick=false 会一直不跟随，
   // 流式正文只能往下堆、看不到新行（用户报「代码向下出不是向上」）。
   stick.value = true;

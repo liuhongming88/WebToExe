@@ -824,6 +824,93 @@ export interface DevLine {
   text: string;
 }
 
+/* ── L1 调度层 · 秒回/路由拦截（用户交付消息框）──────────────
+ * 核心价值：降低首字延迟（TTFT）、节省 API 成本、防止模型幻觉。
+ * 实现：Regex + 关键词槽位（毫秒级），绝不用大模型做意图识别。
+ * 优先级：系统控制（停/清空/help）> 任务关键词（透传）> 状态/安抚 >
+ *         咨询/能力边界 > 寒暄 > 乱码兜底 > null（交大模型）。
+ * 防「你好帮我生成游戏太慢了」误判：任务关键词高于寒暄/安抚，绝不先拦。 */
+export type QuickReplyAction =
+  | "block" // 纯拦截：只回话术，不调模型
+  | "passthrough" // 秒回后继续 dispatch（任务确认 / 预热）
+  | "status" // 查队列状态：回话术 + 读任务池返回进度
+  | "abort" // 中断信号：取消当前 + 清空排队
+  | "reset" // 清理上下文：重置状态机
+  | "help"; // 功能菜单（拦截）
+
+export interface QuickReply {
+  reply: string;
+  action: QuickReplyAction;
+}
+
+/** /help 功能菜单文案（拦截返回，不调模型） */
+export const QUICK_HELP_TEXT = [
+  "您可以输入：『做个类似 xx 的网页』『生成一个 xx 游戏』『分析项目』『做个 xx 软件』",
+  "示例：",
+  "· 做个贪吃蛇游戏",
+  "· 生成一个类似 bilibili 的网页",
+  "· 分析项目（需先附加项目目录胶囊）",
+  "· 生成一个数据大屏看板",
+].join("\n");
+
+/** 系统控制强正则（绝对拦截，优先级最高，防队列混乱） */
+const SYSTEM_PATTERNS: Array<{ re: RegExp; reply: string; action: QuickReplyAction }> = [
+  { re: /^\s*\/help\s*$|^(怎么用|使用说明|帮助文档|help)$/i, reply: QUICK_HELP_TEXT, action: "help" },
+  { re: /^(停|停下|停止|取消|暂停|stop|cancel|别写了|别做了|不要了|别继续)/i, reply: "好的，已为您终止当前操作。还需要我做什么？", action: "abort" },
+  { re: /^(清空|重新开始|重置|重来|重头开始|重新来)\s*[。.!！]?$/i, reply: "当前会话已重置，我们重新开始吧！", action: "reset" },
+];
+
+/** 任务关键词 → 透传（秒回 + 继续 dispatch；优先级高于寒暄/安抚） */
+const TASK_PATTERNS: Array<{ re: RegExp; reply: string }> = [
+  { re: /(?:生成|做个|做|写个|写|制作|搞个|搞|来一个|开发|做一个|建个|建一个).{0,16}(?:游戏|小游戏|贪吃蛇|俄罗斯方块|飞机大战|射击游戏|太空游戏|闯关|跑酷)/i, reply: "请稍等，正在为你生成游戏" },
+  { re: /(?:生成|做个|做|写个|写|制作|搞个|搞|开发|做一个|建个|建一个).{0,16}(?:网页|网站|页面|官网|落地页|首页|大屏|数据大屏|看板|dashboard)/i, reply: "好的，正在为你生成网页，请稍等" },
+  { re: /(?:生成|做个|做|写个|写|制作|搞个|搞|开发|做一个).{0,16}(?:软件|工具|程序|应用|app|桌面程序)/i, reply: "好的，正在为你生成软件，请稍等" },
+  { re: /(?:分析|看看|检查|讲解|介绍|理解|摸清).{0,16}(?:项目|代码|结构|这个|目录)/i, reply: "好哒，马上进行项目分析，请稍等" },
+  { re: /(?:帮我准备|我要做个|我想做个|准备做).{0,16}(?:网页|游戏|软件|大屏)/i, reply: "好的，您想做什么类型？直接描述需求，我马上开工~" },
+];
+
+/** 状态 / 情绪安抚（回进度，不调模型） */
+const STATUS_RE = /(好了吗|进度|到哪了|还在吗|进行到哪|多久能好|还要多久|太慢了|卡死了|怎么这么久|好慢|等好久|太卡|不动了|没反应)/i;
+
+/** 功能咨询 / 能力边界（拦截，防模型幻觉） */
+const CONSULT_RE = /(你能做什么|有什么功能|会做什么|能干嘛|要钱吗|怎么收费|免费吗|收费吗|要付费吗|这是什么模型|用的什么模型|你是gpt|用的什么模型写的|能帮我写文案|能画画吗|会画画吗|能写小说吗|能写文章吗)/i;
+
+/** 纯聊天寒暄（拦截） */
+const GREET_RE = /^(你好|您好|hi|hello|嗨|哈喽|在吗|在不在|早上好|中午好|晚上好|晚安|嗯|好的|ok|收到|谢谢|感谢|多谢|不客气|再见|拜拜|回见|你是谁|你叫什么|你叫什么名字|干嘛呢|在干嘛|干啥呢)\s*[。.!！~～]?$/i;
+
+/** 乱码 / 无意义字符兜底（低置信度拦截，引导用户）：纯符号串 或 纯字母无意义串 */
+const GARBAGE_RE = /^[^\u4e00-\u9fa5a-zA-Z0-9\s]{3,}$|^[a-zA-Z]{5,}$/;
+
+function greetReply(t: string): string {
+  if (/(你好|您好|hi|hello|嗨|哈喽|早上好|中午好|晚上好|晚安)/i.test(t)) return "你好呀，我在的～";
+  if (/(在吗|在不在)/i.test(t)) return "在的～有什么需要帮忙的吗？";
+  if (/(谢谢|感谢|多谢|不客气)/i.test(t)) return "不客气，随时喊我～";
+  if (/(再见|拜拜|回见)/i.test(t)) return "好的，下次见～";
+  if (/(你是谁|你叫什么)/i.test(t)) return "我是 WebToExeLhm 的 AI 软件工厂助手～";
+  if (/(干嘛呢|在干嘛|干啥呢)/i.test(t)) return "我在待命～您想做什么，直接说需求就行。";
+  return "好的～";
+}
+
+/** L1 秒回判定：命中返回 {reply, action}，未命中返回 null（交大模型）。 */
+export function matchQuickReply(text: string): QuickReply | null {
+  const t = String(text || "").trim();
+  if (!t) return null;
+  // 1) 系统控制（绝对拦截，优先级最高）
+  for (const p of SYSTEM_PATTERNS) if (p.re.test(t)) return { reply: p.reply, action: p.action };
+  // 2) 任务关键词（透传：秒回后继续 dispatch）
+  for (const p of TASK_PATTERNS) if (p.re.test(t)) return { reply: p.reply, action: "passthrough" };
+  // 3) 状态 / 安抚
+  if (STATUS_RE.test(t)) return { reply: "正在全力以赴为您构建中，请稍候片刻哦~", action: "status" };
+  // 4) 咨询 / 能力边界
+  if (CONSULT_RE.test(t))
+    return { reply: "我是 WebToExe AI 助手，可以为您生成网页、小游戏、分析项目代码。您可以直接告诉我您的需求~", action: "block" };
+  // 5) 寒暄
+  if (GREET_RE.test(t)) return { reply: greetReply(t), action: "block" };
+  // 6) 乱码兜底
+  if (GARBAGE_RE.test(t)) return { reply: "抱歉，我没太理解您的意思。您可以说『做个贪吃蛇游戏』来试试我的能力~", action: "block" };
+  return null;
+}
+
 export interface DevHistoryMessage {
   role: "user" | "assistant";
   content: string;
