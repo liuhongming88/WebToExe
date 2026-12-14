@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-14 16:36",
+  "generatedAt": "2026-12-14 17:16",
   "rustTests": 1392,
   "rustIgnored": 42,
-  "frontendTests": 3133,
+  "frontendTests": 3175,
   "specFiles": 285,
   "ipcCommands": 435,
   "toolCount": 63,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1200,
-  "commitsLast7d": 137,
-  "commitsToday": 18,
+  "gitCommits": 1203,
+  "commitsLast7d": 140,
+  "commitsToday": 21,
   "recentCommits": [
+    {
+      "hash": "bb63c901",
+      "date": "2026-12-14",
+      "subject": "fix(dev): L1 秒回层实测优化——同类型语句/短语变体全触发\\n\\n实测 quick-reply 变体用例发现 21 处漏网，修正 6 组正则：\\n-"
+    },
+    {
+      "hash": "22be4d72",
+      "date": "2026-12-14",
+      "subject": "docs: 同步 FEATURE_SUMMARY 统计附注至最新（秒回层 + V9.3 口径）"
+    },
+    {
+      "hash": "bb61b414",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径 qa-stats/dashboard 至秒回层落地"
+    },
     {
       "hash": "64af929c",
       "date": "2026-12-14",
@@ -56,27 +71,12 @@
       "hash": "0d4bbb58",
       "date": "2026-12-14",
       "subject": "chore(release): 全仓版本统一 9.3.0（V9.3）"
-    },
-    {
-      "hash": "c829808f",
-      "date": "2026-12-14",
-      "subject": "docs(ui): 重建全量分析数据大屏 + 更新新手引导功能列表 + 版本统一 9.2.0"
-    },
-    {
-      "hash": "5be55767",
-      "date": "2026-12-14",
-      "subject": "fix(video): C 档视频工具探测复用平台已配置的 ffmpeg 路径"
-    },
-    {
-      "hash": "f87fa8ea",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至 C 档落地（IPC 435/工具 63/Rust 1392）+ 归档更新"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-01",
-      "n": 17
+      "n": 16
     },
     {
       "date": "12-02",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-14",
-      "n": 18
+      "n": 21
     }
   ],
   "tags": [
     {
       "tag": "v9.3.0",
       "date": "2026-12-14",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 202 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 205 次提交",
       "untagged": true
     },
     {
