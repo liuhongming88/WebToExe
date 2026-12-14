@@ -1,10 +1,10 @@
 {
   "version": "9.3.0",
   "notes": "V9.3 版本：视频制作链路接入（pyVideoTrans 翻译配音 / rea-video 逆向拆解 / OpenCut 代码渲染 / short_drama 四件套 / C 档 CLI 封装）；数据大屏重建 + 新手引导功能列表 + 版本全仓统一。",
-  "pub_date": "2026-12-14T06:37:58Z",
+  "pub_date": "2026-12-14T07:28:57Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTBhM1hxVDNWSm1rWExiajBvdkkxRU5UbHZET3dCR2swTTA5dml2Y3NjRzkyNHZoK293SG1ENCtIODY3SlQwODFsenIwTmFQOVRSdXQ5RDlldFZWSHcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI5OTIxCWZpbGU6V2ViVG9FeGVMaG1fOS4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuMy4wCmh2eTJkYzN6S0JNSm9maFFENXdYZ2E1NmNTVFpDY29OekU2YTZNTXhNZ01Nd1RDVXZRajVJTGxMYWRiak9pQ3kwdW9RaUtlTGFieFVPRzFHOU5qdkJBPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTdwT3dZNE91aTZ5ZFpwT212aExjQm8yN2lLM1NlOWJQbHpGam1TU1RxTUozMFJmSFhoVmhscWRXM1lRNC85TThPZkFsMnY4U25rMW5SOGQ4dHp5Z0FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjMzMzA1CWZpbGU6V2ViVG9FeGVMaG1fOS4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuMy4wClhHbnR0NXVNenZreHZKOVhKQlI5RXM2cUJZVDhyS0tQd2ZldFNLMTJUUFlWVjVqaHR5WlBZNWxjNkhNRGgwQWh0Y3ZlTEZ3TDhXdmttU2I4QXNmc0FnPT0K",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v9.3.0/WebToExeLhm_9.3.0_x64-setup.exe"
     }
   }
