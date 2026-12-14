@@ -64,6 +64,8 @@ pub mod ui_tree;
 pub mod ui_tree_win;
 pub mod upgrade_center;
 pub mod video;
+
+pub mod video_tools;
 pub mod web_acquire;
 pub mod welfare;
 pub mod write_guard;

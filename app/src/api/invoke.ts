@@ -19,6 +19,7 @@ import { lspApi } from "./modules/lsp";
 import { personalityApi } from "./modules/personality";
 import { scheduleApi } from "./modules/schedule";
 import { officeApi } from "./modules/office";
+import { videoToolsApi } from "./modules/videoTools";
 
 export * from "./base";
 export * from "./types";
@@ -46,6 +47,7 @@ export const api = {
   ...personalityApi,
   ...scheduleApi,
   ...officeApi,
+  ...videoToolsApi,
 };
 
 /**

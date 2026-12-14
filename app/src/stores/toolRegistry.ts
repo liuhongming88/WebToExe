@@ -4,6 +4,7 @@
 // P0 范围：只做注册、参数校验、统一结果结构与真实执行；不接入模型 tool_calls。
 // ask_user 等需要 UI 介入的工具通过 ToolContext 注入回调（上层未注入时返回 TOOL_UNAVAILABLE）。
 import { api, errMsg } from "../api/invoke";
+import { videoToolsApi } from "../api/modules/videoTools";
 import type { BuildDone } from "../api/events";
 import type { DshPluginLite } from "../api/invoke";
 import { buildDshNpxCommand, dshRiskLevel, suggestMcpPreset, useAutoScavengeStore } from "./autoScavenge";
@@ -1169,6 +1170,42 @@ register(
       stdout: out,
       stderr: err,
     };
+  },
+);
+
+// ---------- 视频外部工具 CLI（C 档）：按钮级调用 pyVideoTrans / rea-video ----------
+// 与内置技能（video_translate / video_reverse_engineer）互补：技能引导 agent 跑 CLI，
+// 本工具把「跑 CLI」结构化 —— 后台 spawn（§2.6 四要素）+ 分批进度事件 + 可取消。
+// 高危：白名单外命令拒绝；返回 jobId，进度/终态经事件推送（前端订阅）。
+
+register(
+  {
+    name: "video_tool_run",
+    tier: "on-demand",
+    description:
+      "后台运行视频外部工具 CLI（pyVideoTrans 翻译配音 / rea-video 逆向拆解），" +
+      "返回 jobId（立即受理），进度经 video-tools://progress、终态经 video-tools://done 推送。" +
+      "高危操作，执行前弹安全确认框；argv[0] 按工具白名单放行（rea-video / uv / python / py），" +
+      "pyvideotrans 必须带 cli.py。运行中可用 video_tools_cancel 取消。",
+    args: {
+      tool: { type: "string", description: "pyvideotrans | rea-video（白名单 + 进度标签）", required: true },
+      argv: { type: "array", description: "完整 argv：argv[0]=程序（rea-video / uv run cli.py），argv[1..]=参数", required: true },
+      cwd: { type: "string", description: "工作目录（可选）" },
+      outputDir: { type: "string", description: "输出目录（可选，done 事件回扫 report/VIDEO.md/mp4）" },
+      timeoutSec: { type: "number", description: "超时秒，默认 1800，上限 7200" },
+    },
+    available: true,
+  },
+  async (args, _ctx) => {
+    const tool = str(args, "tool");
+    const argv = Array.isArray(args.argv) ? args.argv.map(String).filter(Boolean) : [];
+    if (!argv.length) {
+      throw Object.assign(new Error("video_tool_run 缺少 argv（argv[0]=程序）"), { code: "BAD_ARGS" });
+    }
+    const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : undefined;
+    const outputDir = typeof args.outputDir === "string" && args.outputDir.trim() ? args.outputDir : undefined;
+    const timeoutSec = Number.isFinite(Number(args.timeoutSec)) ? Number(args.timeoutSec) : undefined;
+    return videoToolsApi.videoToolsRun({ tool, argv, cwd, outputDir, timeoutSec });
   },
 );
 
@@ -3401,6 +3438,7 @@ const HIGH_RISK_TOOLS = new Set([
   "delete_entry", // L7 红线：真实删除文件/目录，后端还有一次性审批 + 频次熔断
   "batch_tool", // V9.5 批量写盘：仅在 apply:true 时按 high 处理（dry-run 只读，见 checkPermissionGate）
   "git_commit", // 写入提交历史，必须过黄卡确认
+  "video_tool_run", // C 档：后台 spawn 外部视频 CLI（pyVideoTrans/rea-video），高危，必须过黄卡
 ]);
 
 /** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */

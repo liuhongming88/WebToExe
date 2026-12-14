@@ -694,9 +694,14 @@ pub fn run() {
             commands::video::video_take_handoff,
             commands::video::video_handoff_pending,
             commands::video::video_load_plan,
+
             commands::video::video_set_deps,
             commands::video::video_deps_config,
             commands::video::video_build_project,
+            // 视频外部工具 CLI 封装（C 档）：探测依赖 + 后台 spawn + 取消
+            commands::video_tools::video_tools_probe,
+            commands::video_tools::video_tools_run,
+            commands::video_tools::video_tools_cancel,
             commands::openmotion::openmotion_install,
             commands::openmotion::openmotion_set_root,
             commands::openmotion::openmotion_start,

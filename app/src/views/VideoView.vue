@@ -2,12 +2,14 @@
 // 视频生成终端 —— 独立板块。
 // 定位：本平台不内置视频运行时；这里是「依赖真相 + 出片前两道门 + 外部 CLI 渲染」的界面。
 // 数据来源两种：本机手动填分镜路径，或外部客户端（文影工坊）通过 8792 /video/open 推交接单。
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { errMsg } from "../api/base";
 import { videoApi } from "../api/modules/video";
+import { videoToolsApi } from "../api/modules/videoTools";
+import type { VideoToolProbe, VideoToolDone } from "../api/modules/videoTools";
 import type {
   QualityGateResult,
   RenderResult,
@@ -255,6 +257,82 @@ const videoSrc = computed(() => {
   return out && renderResult.value?.ok ? convertFileSrc(out) : "";
 });
 
+// ---- 视频外部工具（C 档）：pyVideoTrans / rea-video 按钮级调用 ----
+// 与内置技能（video_translate / video_reverse_engineer）互补：技能引导 agent 跑 CLI，
+// 这里给人类按钮直接触发 —— 后台 spawn（§2.6 四要素）+ 进度事件 + 可取消。
+const toolProbe = ref<VideoToolProbe | null>(null);
+const toolRunning = ref(false);
+const toolJob = ref("");
+const toolLog = ref("");
+const toolResult = ref<VideoToolDone | null>(null);
+const toolVideoPath = ref("");
+const toolOutDir = ref("");
+const toolRepoPath = ref("");
+const toolTargetLang = ref("en");
+let unlistenToolProgress: (() => void) | null = null;
+let unlistenToolDone: (() => void) | null = null;
+
+const toolProbeRows = computed(() => toolProbe.value?.deps ?? []);
+
+async function refreshToolsProbe() {
+  try {
+    toolProbe.value = await videoToolsApi.videoToolsProbe();
+  } catch (e) {
+    say("err", `视频工具探测失败：${errMsg(e)}`);
+  }
+}
+
+async function runVideoTool(tool: "rea-video" | "pyvideotrans") {
+  if (toolRunning.value) return;
+  const video = toolVideoPath.value.trim();
+  if (!video) {
+    say("warn", "先填视频路径");
+    return;
+  }
+  let argv: string[];
+  let cwd: string | undefined;
+  let outDir: string | undefined;
+  if (tool === "rea-video") {
+    outDir = toolOutDir.value.trim() || video.replace(/[\\/][^\\/]+$/, "") + "/out-ref";
+    argv = ["rea-video", "decompose", video, "-o", outDir];
+  } else {
+    cwd = toolRepoPath.value.trim() || undefined;
+    if (!cwd) {
+      say("warn", "先填 pyVideoTrans 仓库路径（含 cli.py）");
+      return;
+    }
+    const name = video.replace(/\\/g, "/").split("/").pop()?.replace(/\.[^.]+$/, "") || "vtv";
+    argv = [
+      "uv", "run", "cli.py",
+      "--task", "vtv",
+      "--name", `${name}_vtv`,
+      "--source_language_code", "auto",
+      "--target_language_code", toolTargetLang.value.trim() || "en",
+    ];
+  }
+  toolLog.value = "";
+  toolResult.value = null;
+  toolRunning.value = true;
+  try {
+    const acc = await videoToolsApi.videoToolsRun({ tool, argv, cwd, outputDir: outDir, timeoutSec: 1800 });
+    toolJob.value = acc.jobId;
+    say("info", tool === "rea-video" ? "rea-video 逆向拆解已启动（后台）…" : "pyVideoTrans 翻译配音已启动（后台）…");
+  } catch (e) {
+    toolRunning.value = false;
+    say("err", `启动失败：${errMsg(e)}`);
+  }
+}
+
+async function cancelVideoTool() {
+  if (!toolJob.value) return;
+  try {
+    await videoToolsApi.videoToolsCancel(toolJob.value);
+    say("info", "已请求取消…");
+  } catch (e) {
+    say("err", `取消失败：${errMsg(e)}`);
+  }
+}
+
 // 分镜一变，旧门作废（避免用 A 的门放行 B 的片子）
 watch(scenes, () => {
   gate.value = null;
@@ -262,7 +340,25 @@ watch(scenes, () => {
 });
 
 onMounted(async () => {
-  await Promise.all([refreshDeps(), pullHandoff()]);
+  await Promise.all([refreshDeps(), pullHandoff(), refreshToolsProbe()]);
+  unlistenToolProgress = await videoToolsApi.onProgress((p) => {
+    if (p.jobId !== toolJob.value) return;
+    toolLog.value = (toolLog.value + p.text).slice(-8000);
+  });
+  unlistenToolDone = await videoToolsApi.onDone((d) => {
+    if (d.jobId !== toolJob.value) return;
+    toolRunning.value = false;
+    toolResult.value = d;
+    if (d.cancelled) say("warn", "视频工具任务已取消");
+    else if (d.timedOut) say("err", "视频工具任务超时");
+    else if (d.ok) say("ok", `视频工具完成（exit 0）${d.outputs.length ? " · 产物：" + d.outputs.join("、") : ""}`);
+    else say("err", `视频工具失败（exit ${d.exitCode ?? "?"}）`);
+  });
+});
+
+onUnmounted(() => {
+  unlistenToolProgress?.();
+  unlistenToolDone?.();
 });
 </script>
 
@@ -415,6 +511,55 @@ onMounted(async () => {
           <p v-if="deps" class="dep-note">
             {{ deps.ready ? "四项齐全，可以出片。" : "缺项：" + deps.missing.join(" / ") }}
           </p>
+        </div>
+
+        <div class="card">
+          <div class="pane-head">
+            <h2>视频外部工具</h2>
+            <button class="btn sm" title="探测 Python / FFmpeg / rea-video" @click="refreshToolsProbe">重探</button>
+          </div>
+          <ul class="deps">
+            <li v-for="d in toolProbeRows" :key="d.name">
+              <span class="dot" :class="{ ok: d.found }" />
+              <span class="dep-name">{{ d.name }}</span>
+              <span class="dep-path" :title="d.version || d.path">{{ d.found ? (d.version || "就绪") : "缺失" }}</span>
+            </li>
+          </ul>
+          <p class="dep-note">
+            {{ toolProbe?.readyReaVideo ? "rea-video 可立即拆解。" : toolProbe?.readyPyvideotrans ? "缺 rea-video（pip install rea-video）。" : "缺 Python 或 FFmpeg。" }}
+          </p>
+          <div class="tool-fields">
+            <label><span>视频路径</span><input v-model="toolVideoPath" placeholder="D:\素材\demo.mp4" /></label>
+            <label><span>输出目录（rea-video）</span><input v-model="toolOutDir" placeholder="默认视频同目录/out-ref" /></label>
+            <label><span>pyVideoTrans 仓库</span><input v-model="toolRepoPath" placeholder="pyvideotrans 目录（含 cli.py）" /></label>
+            <label><span>目标语言</span><input v-model="toolTargetLang" placeholder="en" /></label>
+          </div>
+          <div class="tool-row">
+            <button
+              class="btn sm"
+              :disabled="toolRunning || !toolProbe?.readyReaVideo"
+              title="rea-video decompose 逐镜头逆向"
+              @click="runVideoTool('rea-video')"
+            >
+              rea-video 逆向拆解
+            </button>
+            <button
+              class="btn sm"
+              :disabled="toolRunning || !toolProbe?.readyPyvideotrans"
+              title="uv run cli.py --task vtv 翻译配音"
+              @click="runVideoTool('pyvideotrans')"
+            >
+              pyVideoTrans 翻译
+            </button>
+          </div>
+          <div v-if="toolRunning" class="tool-row">
+            <button class="btn sm" @click="cancelVideoTool">取消</button>
+            <span class="muted">运行中…（进度见下）</span>
+          </div>
+          <pre v-if="toolLog" class="log tool-log">{{ toolLog }}</pre>
+          <pre v-if="toolResult && !toolResult.ok" class="log tool-log err">
+{{ toolResult.stderrTail || toolResult.stdoutTail }}
+          </pre>
         </div>
       </section>
     </div>
@@ -710,6 +855,38 @@ onMounted(async () => {
   background: var(--surface-2);
   border-radius: var(--r-sm);
   white-space: pre-wrap;
+}
+.tool-fields {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.tool-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--fs-12);
+  color: var(--t2);
+}
+.tool-fields input {
+  font: inherit;
+  font-size: var(--fs-13);
+  color: var(--t1);
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 5px 8px;
+}
+.tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.tool-log.err {
+  color: var(--c-alert);
+  border-left: 2px solid var(--c-alert);
 }
 
 .card {
