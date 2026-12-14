@@ -1270,6 +1270,88 @@ description: 从 YouTube/B站/抖音/Twitter 等上千站点下载视频、提�
 5. 下载完成后报告文件绝对路径与大小；全链路只做获取/解析，不做转码再分发。
 "#;
 
+pub(super) const VIDEO_TRANSLATE_MD: &str = r#"---
+name: video-translate
+description: 视频翻译/配音/字幕（pyVideoTrans 外部工具）。把视频从一种语言翻译为另一种语言并配目标语音：语音识别→字幕翻译→配音→音画对齐→合成 MP4；也支持单独转录字幕(stt)、字幕翻译(sts)、文字配音(tts)。用户提供视频/SRT 并要求「翻译视频 / 视频配音 / 字幕翻译 / 视频转字幕 / 换语言配音 / 加双语字幕 / 视频加字幕」时使用。触发词：视频翻译、视频配音、字幕翻译、视频转字幕、加字幕、双语字幕、换语言、pyVideoTrans、配音、stt、sts、tts、vtv。
+---
+
+# 技能：视频翻译与配音（pyVideoTrans 外部工具）
+
+用 pyVideoTrans（开源视频翻译配音软件）处理视频翻译/配音/字幕，CLI 无界面、可无人值守。
+**边界：只处理有权转译的内容；画面内嵌的硬字幕本工具不抹除、不提取（先走 OCR 工具提取，如 video-subtitle-extractor），也不绕过任何付费/DRM 限制。**
+
+## 前置检查（每次先做，缺失只提示一次，不反复重试）
+- `uv --version`（包管理）；`python --version` 需 ≥3.10（源码部署）
+- `where ffmpeg`：缺则提示装 ffmpeg（**平台已有 FFmpeg 静默安装链路，优先走平台能力**）
+- `cli.py` 存在（源码）或 `cli.exe`（Windows 打包版，无需 Python）；两者都没有 → 先接入
+- **接入（源码部署，国内加速）**：
+  ```
+  git clone https://github.com/jianchang512/pyvideotrans && cd pyvideotrans
+  uv sync --index https://mirrors.aliyun.com/pypi/simple/
+  ```
+  Windows 预打包版：解压官方 `.7z`（含 ffmpeg），直接跑 `cli.exe`，无需装 Python。
+
+## 任务路由表（按用户诉求选任务，`--name` 一律英文双引号 + 绝对路径）
+
+| 诉求 | 任务 |
+|---|---|
+| 视频/音频 → 字幕（转写） | `stt` |
+| SRT 字幕 → 目标语言字幕 | `sts` |
+| SRT/文本 → 配音音频 | `tts` |
+| 视频 → 目标语言视频（识别+翻译+配音+合成） | `vtv` |
+
+## STT — 语音转录（视频/音频 → SRT）
+```
+uv run cli.py --task stt --name "视频.mp4" [--recogn_type 0] [--detect_language zh-cn|auto] [--model_name large-v3|tiny|base|small|medium|large-v3-turbo] [--cuda] [--remove_noise] [--enable_diariz --nums_diariz 2] [--rephrase 1] [--fix_punc]
+```
+默认 faster-whisper+tiny；`--cuda` 需 N 卡 + CUDA12.8 + cuDNN9.11（无则 CPU，较慢）。输出 `output/<文件名>-<后缀>/`.
+
+## STS — 字幕翻译（SRT → SRT）
+```
+uv run cli.py --task sts --name "字幕.srt" --source_language_code zh-cn --target_language_code en [--translate_type 0]
+```
+默认 Google 翻译；`--list providers` 查渠道编号（如 DeepSeek/百度）。
+
+## TTS — 文字配音（SRT/文本 → 音频）
+```
+uv run cli.py --task tts --name "字幕.srt" --voice_role "en-US-GuyNeural" [--target_language_code en] [--voice_rate +0%] [--volume +0%] [--pitch +0Hz] [--voice_autorate] [--tts_type 0]
+```
+默认 Edge-TTS；`--voice_role` 必选。
+
+## VTV — 视频翻译全流程（最常用）
+```
+uv run cli.py --task vtv --name "视频.mp4" --source_language_code zh-cn --target_language_code en --voice_role "en-US-GuyNeural" [--cuda] [--subtitle_type 1] [--is_separate] [--recogn2pass] [--voice_autorate] [--video_autorate] [--no-clear-cache] [--output-dir "D:/out"]
+```
+- `--source_language_code`/`--target_language_code` 必选（源不可为 auto）；`--voice_role No` = 只翻译不配音
+- `--subtitle_type`：0=无 1=硬字幕(默认) 2=软字幕 3=硬字幕双语 4=软字幕双语
+- 只翻译不配音：省略 `--voice_role` 或设 `No`
+- 同步：`--voice_autorate`（配音超长时加速）/ `--video_autorate`（放慢视频）
+
+## 常用 Edge-TTS 音色（`--list providers` 查全部）
+| 音色 | 性别 | 语言 |
+|---|---|---|
+| `zh-CN-YunyangNeural` | 男 | 中文（新闻） |
+| `zh-CN-XiaoxiaoNeural` | 女 | 中文（自然） |
+| `en-US-GuyNeural` / `en-US-BrianNeural` | 男 | 英文 |
+| `en-US-JennyNeural` / `en-US-AriaNeural` / `en-US-EmmaNeural` | 女 | 英文 |
+| `ja-JP-KeitaNeural` / `ko-KR-InJoonNeural` | — | 日 / 韩 |
+
+## 语言代码（`--list languages` 查全部）
+`zh-cn 简体中文 / zh-tw 繁体 / yue 粤语 / en 英语 / ja 日语 / ko 韩语 / fr 法语 / de 德语 / es 西语 / ru 俄语 / vi 越南语 / th 泰语 / ar 阿拉伯语 / hi 印地语 / pt 葡语 ...`
+
+## 批量处理（PowerShell，逐文件跑 vtv）
+```powershell
+Get-ChildItem *.mp4 | ForEach-Object { uv run cli.py --task vtv --name $_.FullName --source_language_code zh-cn --target_language_code en --voice_role "en-US-GuyNeural" --cuda }
+```
+
+## 硬性约束
+1. `--name` 路径含空格必须英文双引号；输出默认 `output/<文件名>-<后缀>/`，用户指定 `--output-dir` 优先。
+2. 本地模型首次使用需在线下载（几百 MB~10G+），耗时较长；`--cuda` 无 N 卡/未装 CUDA 会退 CPU（慢数倍），如实说明不硬推。
+3. 退出码：0 成功 / 1 出错 / 130 用户中断 / 2 参数错误（argparse）。失败先看尾部日志再重试。
+4. 小语种（后 50 种）翻译渠道用 AI 大模型（DeepSeek/OpenAI），传统接口可能不支持或语言码不匹配。
+5. 只做翻译/配音/字幕，不做再分发；报告输出文件绝对路径。
+"#;
+
 pub(super) const PPT_MAKER_MD: &str = r#"---
 name: ppt_maker
 description: 直接控制本机 WPS 演示（KWPP）生成、修改 PowerPoint(.pptx) 演示文稿——先判演示场景与叙事主线，再逐页生成可编辑的原生形状/文本框/图表，附演讲备注，最后自检可讲/可改/可交付。用户要求「做 PPT / 生成演示文稿 / 制作幻灯片 / 做个汇报 / 路演稿 / 答辩 / 述职 / 培训课件 / 项目复盘 / 客户方案」时使用。触发词：PPT、pptx、幻灯片、演示文稿、汇报、路演、答辩、述职、培训课件、复盘、方案。

@@ -146,7 +146,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 50] = [
+const BUILTIN_SKILLS: [&str; 51] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -168,6 +168,8 @@ const BUILTIN_SKILLS: [&str; 50] = [
     "knowledge-work-md",
     // V8.5 内置工具技能：yt-dlp 音视频获取与解析（搜/下/字幕/transcript/元数据/评论）
     "yt_dlp_downloader",
+    // 视频翻译/配音/字幕（pyVideoTrans 外部工具）：识别→翻译→配音→对齐→合成，CLI 无人值守
+    "video_translate",
     // 界面材质设计：八种可渲染材质 + CSS 参数，UI 任务自动挂载
     "html_material_design",
     // Logo 设计：标志类任务自动挂载（先定方向 → 纯黑 / 小尺寸验证 → 纯矢量 SVG 四套变体）
@@ -703,6 +705,8 @@ pub fn ensure_default_skills() {
         ("knowledge-work-md.md", KNOWLEDGE_WORK_MD),
         // V8.5 内置工具技能：yt-dlp 音视频获取与解析
         ("yt_dlp_downloader.md", YT_DLP_DOWNLOADER_MD),
+        // 视频翻译/配音/字幕（pyVideoTrans 外部工具）
+        ("video_translate.md", VIDEO_TRANSLATE_MD),
         // 游戏开发路由（v2.0.0 技能包入口）：79 个技能正文在 skills/gamedev/<id>/SKILL.md
         ("gamedev_router.md", GAMEDEV_ROUTER_MD),
         // 工程流程路由（技能包入口）：11 个工程纪律技能正文在 skills/eng/<id>/SKILL.md
@@ -2654,6 +2658,16 @@ mod tests {
         assert!(PDF_MATH_TRANSLATE_MD.contains("-dual.pdf"));
         assert!(PDF_MATH_TRANSLATE_MD.contains("hf-mirror.com"));
         assert!(PDF_MATH_TRANSLATE_MD.chars().count() <= 10_000);
+        // 视频翻译/配音（pyVideoTrans）：注册进内置清单，VTV 全流程命令/字幕类型/音色/边界齐全
+        assert!(BUILTIN_SKILLS.contains(&"video_translate"));
+        assert!(VIDEO_TRANSLATE_MD.starts_with("---\nname: video-translate\n"));
+        assert!(VIDEO_TRANSLATE_MD.contains("--task vtv"));
+        assert!(VIDEO_TRANSLATE_MD.contains("--subtitle_type"));
+        assert!(VIDEO_TRANSLATE_MD.contains("en-US-GuyNeural"));
+        assert!(VIDEO_TRANSLATE_MD.contains("Edge-TTS"));
+        assert!(VIDEO_TRANSLATE_MD.contains("硬字幕"));
+        assert!(VIDEO_TRANSLATE_MD.contains("uv sync"));
+        assert!(VIDEO_TRANSLATE_MD.chars().count() <= 10_000);
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
