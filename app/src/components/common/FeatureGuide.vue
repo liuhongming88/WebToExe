@@ -2,7 +2,9 @@
      入口：设置页分组导航打头的「🎓 功能引导」按钮、控制坞 🎓 新手引导气泡；首次启动（已登录且未看过）自动弹一次。
      2026-12-03 V9.2 同步：扩展中心 10 个页签、福利与巡航并入算力调度、
      内嵌系统终端、逐块 Diff、语义代码索引、并行只读子代理、离线构建、
-     APK 签名验签、插件验签与权限边界；OpenMotion 保持显式可选。 -->
+     APK 签名验签、插件验签与权限边界；OpenMotion 保持显式可选。
+     2026-12-14 同步：新增「视频制作」分组——yt-dlp 下载、pyVideoTrans 翻译配音、
+     rea-video 逆向拆解、OpenCut 代码驱动渲染、short_drama 四件套、C 档按钮级调用。 -->
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from "vue";
 import { useWebchatStore } from "../../stores/webchat";
@@ -200,6 +202,44 @@ const GROUPS: Group[] = [
         icon: "06",
         name: "视频能力显式可选",
         text: "只有在 MCP 推荐中显式接入 OpenMotion，且源码与技能包均就位后才显示视频工作台；核心界面不默认启动视频服务。",
+      },
+    ],
+  },
+  {
+    id: "video",
+    icon: "🎬",
+    title: "视频制作",
+    desc: "下载 / 翻译配音 / 逆向拆解 / 代码渲染 / 短剧全流程",
+    items: [
+      {
+        icon: "⬇️",
+        name: "素材下载（yt-dlp）",
+        text: "1000+ 站点视频/音频/字幕/transcript，复用平台 FFmpeg 静默安装链路；技能引导 agent 跑 CLI，不占内核。",
+      },
+      {
+        icon: "🌍",
+        name: "翻译配音（pyVideoTrans）",
+        text: "识别 → 翻译 → 配音 → 音画对齐 → 合成 MP4，CLI 无人值守；Edge-TTS/Google 免费渠道默认可用，零账号零订阅。",
+      },
+      {
+        icon: "🔍",
+        name: "逆向拆解（rea-video）",
+        text: "逐镜头判定实拍 / AI 生成 / 3D / 代码 / 录屏，输出 VIDEO.md（给 AI 分层读省 token）+ report（给人）+ 复刻配方；无 VLM 时让 agent 看图复核。",
+      },
+      {
+        icon: "🎞️",
+        name: "代码驱动渲染（OpenCut）",
+        text: "TypeScript 时间线 + Whisper 字级字幕 + Remotion 渲染出 MP4；视频即代码可 diff / 批量，与平台 hyperframes 渲染互补。",
+      },
+      {
+        icon: "📖",
+        name: "短剧四件套",
+        text: "剧本 → 分镜 → 图生视频 → 生产流程组织；生产技能把策划到出片串成闭环，角色/场景/道具资产卡统一管理。",
+      },
+      {
+        icon: "🖱️",
+        name: "C 档按钮级调用",
+        text: "视频生成终端「视频外部工具」卡：探测 Python/FFmpeg/rea-video，一键跑 pyVideoTrans 翻译 / rea-video 拆解，后台 + 进度 + 可取消。",
       },
     ],
   },

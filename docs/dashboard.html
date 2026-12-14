@@ -3,73 +3,84 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WebToExeLhm V9.0.1 · 数据大屏看板</title>
+<title>WebToExeLhm V9.2.0 · 全量分析数据大屏</title>
 <style>
   :root{
-    --bg:#060b1a; --bg2:#0a1226; --card:#0e1832cc; --line:#1d2c52;
-    --cy:#22d3ee; --cy2:#0891b2; --vio:#a78bfa; --grn:#34d399; --amb:#fbbf24; --red:#f87171;
-    --t1:#e6f1ff; --t2:#9fb3d9; --t3:#647aa8;
+    --bg:#050a18; --bg2:#0a1330; --card:#0d1a3acc; --line:#1d2f5c;
+    --cy:#22d3ee; --cy2:#0e7490; --vio:#a78bfa; --grn:#34d399; --amb:#fbbf24; --red:#f87171;
+    --t1:#eaf3ff; --t2:#9db2dc; --t3:#63799f;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   body{
     font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;
     background:
-      radial-gradient(1200px 600px at 15% -10%, #0e2a5555, transparent 60%),
-      radial-gradient(1000px 500px at 90% 0%, #123a6b44, transparent 60%),
+      radial-gradient(1100px 560px at 12% -8%, #0f2d5f55, transparent 60%),
+      radial-gradient(900px 480px at 92% -4%, #16386f44, transparent 60%),
+      radial-gradient(800px 500px at 50% 108%, #2a1a5e33, transparent 62%),
       linear-gradient(180deg,var(--bg),var(--bg2));
     color:var(--t1); min-height:100vh; padding:22px 26px 40px;
   }
-  .grid-bg{position:fixed;inset:0;pointer-events:none;opacity:.16;
+  .grid-bg{position:fixed;inset:0;pointer-events:none;opacity:.14;
     background-image:linear-gradient(#22d3ee22 1px,transparent 1px),linear-gradient(90deg,#22d3ee22 1px,transparent 1px);
-    background-size:44px 44px;}
-  header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;position:relative}
+    background-size:46px 46px;}
+  header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;position:relative}
   h1{font-size:30px;letter-spacing:1px;
-    background:linear-gradient(90deg,#7dd3fc,#22d3ee 40%,#a78bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
+    background:linear-gradient(90deg,#7dd3fc,#22d3ee 40%,#a78bfa 75%,#f9a8d4);-webkit-background-clip:text;background-clip:text;color:transparent}
   .tag{font-size:12px;color:var(--cy);border:1px solid #22d3ee55;border-radius:999px;padding:3px 10px;background:#22d3ee14}
   .tag.g{color:var(--grn);border-color:#34d39955;background:#34d39914}
   .tag.a{color:var(--amb);border-color:#fbbf2455;background:#fbbf2414}
-  .sub{width:100%;color:var(--t2);font-size:13px;margin-top:2px}
+  .tag.v{color:var(--vio);border-color:#a78bfa55;background:#a78bfa14}
+  .sub{width:100%;color:var(--t2);font-size:13px;margin-top:3px;line-height:1.6}
   .sub b{color:var(--t1)}
 
-  .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-top:20px;position:relative}
-  .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
+  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:13px;margin-top:20px;position:relative}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px 17px;
     backdrop-filter:blur(6px);position:relative;overflow:hidden}
   .kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(180deg,var(--cy),var(--vio))}
-  .kpi .v{font-size:32px;font-weight:800;color:#fff;line-height:1.1}
-  .kpi .v small{font-size:15px;color:var(--t2);font-weight:600;margin-left:3px}
-  .kpi .k{font-size:12.5px;color:var(--t2);margin-top:7px}
-  .kpi .d{font-size:11px;margin-top:5px;color:var(--grn)}
+  .kpi .v{font-size:30px;font-weight:800;color:#fff;line-height:1.1}
+  .kpi .v small{font-size:14px;color:var(--t2);font-weight:600;margin-left:3px}
+  .kpi .k{font-size:12.5px;color:var(--t2);margin-top:6px}
+  .kpi .d{font-size:11px;margin-top:4px;color:var(--grn)}
   .kpi .d.warn{color:var(--amb)}
 
   section{position:relative;margin-top:22px}
-  .sec-t{font-size:15px;color:var(--t1);margin-bottom:11px;display:flex;align-items:center;gap:9px}
+  .sec-t{font-size:15px;color:var(--t1);margin-bottom:12px;display:flex;align-items:center;gap:9px}
   .sec-t::before{content:"";width:6px;height:16px;border-radius:2px;background:linear-gradient(180deg,var(--cy),var(--vio))}
   .sec-t span{color:var(--t3);font-size:12px;font-weight:400}
 
-  .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-  .mode{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
-  .mode h3{font-size:16px;display:flex;align-items:center;gap:8px}
-  .mode .ic{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:14px}
-  .mode p{font-size:12.5px;color:var(--t2);line-height:1.75;margin-top:9px}
-  .mode .out{margin-top:10px;font-size:12px;color:var(--cy);border-top:1px dashed #1d2c52;padding-top:9px}
-
-  .cols{display:grid;grid-template-columns:1.35fr 1fr;gap:14px}
+  .cols{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}
   .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
-  .cap{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-  .cap .c{border:1px solid #1d2c52;border-radius:11px;padding:11px 12px;background:#0b1428aa}
-  .cap .c .n{font-size:19px;font-weight:800;color:#fff}
-  .cap .c .l{font-size:11.5px;color:var(--t2);margin-top:4px}
+  .panel h3{font-size:14.5px;margin-bottom:11px;color:#fff;display:flex;align-items:center;gap:8px}
+  .panel h3 .pip{width:7px;height:7px;border-radius:50%;background:var(--cy);box-shadow:0 0 8px var(--cy)}
 
   table{width:100%;border-collapse:collapse;font-size:12.6px}
-  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid #16233f}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid #16233f;vertical-align:top}
   th{color:var(--t3);font-weight:600;font-size:11.5px}
   td .ok{color:var(--grn);font-weight:700}
   td .warn{color:var(--amb);font-weight:700}
-  td .bad{color:var(--red);font-weight:700}
   td .st{color:var(--t2)}
   tr:last-child td{border-bottom:0}
 
-  .bars{display:flex;flex-direction:column;gap:12px;margin-top:4px}
+  .caps{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .cap{border:1px solid var(--line);border-radius:11px;padding:11px 12px;background:#0b1428aa}
+  .cap .n{font-size:19px;font-weight:800;color:#fff}
+  .cap .n small{font-size:12px;color:var(--t2);font-weight:600}
+  .cap .l{font-size:11.5px;color:var(--t2);margin-top:4px}
+
+  .feat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}
+  .feat{background:#0b1428aa;border:1px solid var(--line);border-radius:11px;padding:11px 12px}
+  .feat .fi{font-size:11px;color:var(--cy);letter-spacing:.5px}
+  .feat .ft{font-size:13px;color:#fff;font-weight:700;margin-top:4px}
+  .feat .fs{font-size:11.5px;color:var(--t2);margin-top:4px;line-height:1.55}
+
+  .flow{display:flex;align-items:stretch;gap:8px;overflow-x:auto;padding-bottom:4px}
+  .step{flex:1;min-width:138px;border:1px solid var(--line);border-radius:11px;padding:11px 12px;background:#0b1428aa;position:relative}
+  .step .i{font-size:11px;color:var(--cy);letter-spacing:1px}
+  .step .t{font-size:13px;color:#fff;font-weight:700;margin-top:5px}
+  .step .s{font-size:11.5px;color:var(--t2);margin-top:5px;line-height:1.6}
+  .arrow{display:grid;place-items:center;color:var(--t3);font-size:15px}
+
+  .bars{display:flex;flex-direction:column;gap:11px;margin-top:4px}
   .bar .h{display:flex;justify-content:space-between;font-size:12.5px;color:var(--t2);margin-bottom:5px}
   .bar .h b{color:#fff;font-weight:700}
   .track{height:9px;border-radius:6px;background:#0b1428;overflow:hidden;border:1px solid #16233f}
@@ -78,92 +89,97 @@
   .fill.a{background:linear-gradient(90deg,#fbbf24,#f87171)}
   @keyframes grow{from{width:0!important}}
 
-  .flow{display:flex;align-items:stretch;gap:8px;overflow-x:auto;padding-bottom:4px}
-  .step{flex:1;min-width:132px;border:1px solid #1d2c52;border-radius:11px;padding:11px 12px;background:#0b1428aa;position:relative}
-  .step .i{font-size:11px;color:var(--cy);letter-spacing:1px}
-  .step .t{font-size:13px;color:#fff;font-weight:700;margin-top:5px}
-  .step .s{font-size:11.5px;color:var(--t2);margin-top:5px;line-height:1.6}
-  .arrow{display:grid;place-items:center;color:var(--t3);font-size:15px}
-
-  footer{margin-top:26px;display:flex;flex-wrap:wrap;gap:10px 18px;font-size:12px;color:var(--t3);
+  footer{margin-top:26px;display:flex;flex-wrap:wrap;gap:10px 20px;font-size:12px;color:var(--t3);
     border-top:1px solid #16233f;padding-top:14px}
   footer b{color:var(--t2);font-weight:600}
-  @media(max-width:1100px){.kpis{grid-template-columns:repeat(2,1fr)}.cols{grid-template-columns:1fr}.cap{grid-template-columns:repeat(2,1fr)}.modes{grid-template-columns:1fr}}
+  @media(max-width:1200px){.kpis{grid-template-columns:repeat(3,1fr)}.feat-grid{grid-template-columns:repeat(2,1fr)}.caps{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:900px){.cols{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}.feat-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <div class="grid-bg"></div>
 
 <header>
-  <h1>WebToExeLhm V9.2 · AI 软件工厂数据大屏</h1>
-  <span class="tag g">V9.2 质量底账已刷新</span>
+  <h1>WebToExeLhm V9.2.0 · AI 软件工厂数据大屏</h1>
   <span class="tag g">版本口径统一 9.2.0</span>
-  <span class="tag a">P0–P2 本轮修复已落地</span>
-  <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows / 安卓软件</b>。本屏数据取自 <b>app/src/data/qa-stats.json（2026-12-12 19:15 生成）</b> 与源码逐项核对，已废弃旧报告虚数口径。</div>
+  <span class="tag v">全量分析已刷新</span>
+  <span class="tag a">视频制作链路已接入</span>
+  <div class="sub">一句话需求 → 主脑自主拆任务 → 写码 / 编译 / 修错 → 直接产出<b>可双击运行的 Windows / 安卓软件</b>。本屏为全量分析总结，数据取自 <b>app/src/data/qa-stats.json（2026-12-14 11:00 生成）</b>，所有数字为真实统计（非估算）。</div>
 </header>
 
-<!-- KPI：全部为真实统计 -->
+<!-- KPI：真实统计 -->
 <div class="kpis">
-  <div class="kpi"><div class="v">1390<small>条</small></div><div class="k">Rust 单元测试</div><div class="d">ignored 42 · 编译/回归以本轮最后一遍为准</div></div>
-  <div class="kpi"><div class="v">3107<small>条</small></div><div class="k">前端 vitest</div><div class="d">284 个 spec 文件</div></div>  <div class="kpi"><div class="v">432<small>个</small></div><div class="k">IPC 注册命令</div><div class="d">lib.rs generate_handler 实注册</div></div>
-  <div class="kpi"><div class="v">62<small>个</small></div><div class="k">Agent 工具</div><div class="d">toolRegistry register() 计数</div></div>
-  <div class="kpi"><div class="v">28+N<small>款</small></div><div class="k">统一算力池</div><div class="d">私有优先 · 免费兜底 · auto/fast</div></div>
+  <div class="kpi"><div class="v">1392<small>条</small></div><div class="k">Rust 单元测试</div><div class="d">ignored 42</div></div>
+  <div class="kpi"><div class="v">3107<small>条</small></div><div class="k">前端 vitest</div><div class="d">284 个 spec 文件</div></div>
+  <div class="kpi"><div class="v">435<small>个</small></div><div class="k">IPC 注册命令</div><div class="d">lib.rs generate_handler 实注册</div></div>
+  <div class="kpi"><div class="v">63<small>个</small></div><div class="k">Agent 工具</div><div class="d">toolRegistry register() 计数</div></div>
+  <div class="kpi"><div class="v">54<small>+80</small></div><div class="k">内置技能</div><div class="d">gamedev 技能 80</div></div>
+  <div class="kpi"><div class="v">1190<small>次</small></div><div class="k">Git 提交</div><div class="d">近 7 天 127 · 今日 8</div></div>
 </div>
 
-<!-- 三模式：真实能力保持 -->
+<!-- 视频制作链路（新接入） -->
 <section>
-  <div class="sec-t">三大工作台模式 <span>顶栏一键切换，同一套流水线</span></div>
-  <div class="modes">
-    <div class="mode">
-      <h3><span class="ic" style="background:#f9a8d422;color:#f9a8d4">🧒</span>儿童模式</h3>
-      <p>极简漂亮 UI，🎮 标题 + 儿童图标注入，编译产物自带 Base64 favicon，双击即玩。</p>
-      <div class="out">实测产物：猜数字大挑战.exe</div>
-    </div>
-    <div class="mode">
-      <h3><span class="ic" style="background:#22d3ee22;color:#22d3ee">💼</span>专业模式</h3>
-      <p>网页 AI 白嫖：内置桥接自动填词、分段发送、验证码等待、代码围栏完整性判定。</p>
-      <div class="out">45s 无输出熔断 · 3 次提取失败中止 · 拒绝旧代码当结果</div>
-    </div>
-    <div class="mode">
-      <h3><span class="ic" style="background:#a78bfa22;color:#a78bfa">🧑‍💻</span>开发者模式</h3>
-      <p>API 极速直连，免 Key 网关 127.0.0.1:8787，多通道自定义模型 + 免费模型池，按语言兜底生成。</p>
-      <div class="out">网关未启动自动拉起 · 20s 冷启动就绪 · 硅基流动仅保留福利领取</div>
-    </div>
+  <div class="sec-t">视频制作链路 <span>平台不内置视频运行时；下载 / 翻译配音 / 逆向拆解 / 代码渲染 / 短剧全流程，均走「内置技能引导 + C 档 CLI 封装」</span></div>
+  <div class="feat-grid">
+    <div class="feat"><div class="fi">下载</div><div class="ft">yt-dlp 下载器</div><div class="fs">1000+ 站点视频/音频/字幕/transcript，复用平台 FFmpeg 静默安装链路。</div></div>
+    <div class="feat"><div class="fi">翻译配音</div><div class="ft">video_translate（pyVideoTrans）</div><div class="fs">ASR → 翻译 → TTS 配音 → 音画对齐 → 合成 MP4，CLI 无人值守，零账号渠道默认可用。</div></div>
+    <div class="feat"><div class="fi">逆向拆解</div><div class="ft">video_reverse_engineer（rea-video）</div><div class="fs">逐镜头判定实拍/AI/3D/代码/录屏，输出 VIDEO.md（给 AI 分层读）+ report（给人）+ 复刻配方。</div></div>
+    <div class="feat"><div class="fi">代码渲染</div><div class="ft">opencut_production（OpenCut）</div><div class="fs">TS 时间线 + Whisper 字级字幕 + Remotion 渲染出 MP4，视频即代码可 diff/批量。</div></div>
+    <div class="feat"><div class="fi">短剧</div><div class="ft">short_drama 四件套</div><div class="fs">剧本 → 分镜 → 图生视频 → 生产流程组织（策划到出片闭环 + 资产卡统一管理）。</div></div>
+    <div class="feat"><div class="fi">C 档</div><div class="ft">video_tool_run 结构化调用</div><div class="fs">按钮级跑 pyVideoTrans/rea-video CLI：后台线程 + 分批进度 + 可取消 + 缓冲复用（§2.6），argv[0] 白名单。</div></div>
   </div>
 </section>
 
-<!-- V9.0 验收矩阵 + 红线 -->
+<!-- 验收矩阵 + 规模 -->
 <section>
   <div class="cols">
     <div class="panel">
-      <div class="sec-t">V9.0 蓝图验收矩阵 <span>三优先功能 + MCP Hub，逐项源码核对</span></div>
+      <h3><span class="pip"></span>编码闭环能力（真实实现）</h3>
       <table>
-        <tr><th>功能</th><th>真实实现</th><th>判定</th></tr>
-        <tr><td>① 托盘挂机</td><td class="st">tray_idle 8 命令 + trayQueue 全状态机 + 授权闸门 + 点击唤起主窗</td><td><span class="ok">✓ 通过</span></td></tr>
-        <tr><td>② 圆桌讨论日志</td><td class="st">4 角色 + 主席裁定 → debate.jsonl 逐条落盘 → 前端群聊式回放</td><td><span class="ok">✓ 通过</span></td></tr>
-        <tr><td>③ 剪贴板侦测</td><td class="st">0.5s 序列号探测 + 哈希去重 + 静默失败 + 图片 + 隐私模式持久化</td><td><span class="ok">✓ 通过</span></td></tr>
-        <tr><td>④ 万物互联 MCP Hub</td><td class="st">自定义 MCP 注册/删除/路由/挂载 + 插件扫描（5 预设）</td><td><span class="ok">✓ 通过</span></td></tr>
-        <tr><td>红线：多 Agent token 限额</td><td class="st">roundtable 仅统计 tokens，未接 TaskBudget 上限与熔断</td><td><span class="bad">✗ 欠</span></td></tr>
-        <tr><td>红线：挂机可持久化恢复</td><td class="st">run_state 检查点 save/load/list，checkpoints 目录，索引坏自动重建</td><td><span class="ok">✓ 满足</span></td></tr>
-        <tr><td>红线：剪贴板禁高频轮询</td><td class="st">序列号变化才读，天然低频，失败静默</td><td><span class="ok">✓ 满足</span></td></tr>
+        <tr><th>能力</th><th>真实实现</th><th>判定</th></tr>
+        <tr><td>① 需求→代码</td><td class="st">意图识别 → 澄清面板 → 技能路由（C++/Python/H5/大屏/APK）→ 三通道生成（网页白嫖/API 直连/主脑编排）</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>② 门禁校验</td><td class="st">语法预检 · 围栏配平 · 完整性判定 · 连续失败停手 · 结构化错误回灌</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>③ 本地编译</td><td class="st">g++/MinGW 静态链接 · Python 离线 wheel 兜底 · 控制台乱码物理级防呆</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>④ 出包交付</td><td class="st">签名 .exe · APK v1+v2 验签 · 自动更新 · 检查点回滚 · 发布配置</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>⑤ 桌面操作</td><td class="st">无障碍树读控件 · 看-做-核验闭环 · 多窗口候选 · 黄框批准才动手</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>红线：多 Agent token 限额</td><td class="st">roundtable 仅统计 tokens，未接 TaskBudget 上限与熔断</td><td><span class="warn">⚠ 待补</span></td></tr>
         <tr><td>红线：通知不打扰</td><td class="st">notifyPolicy = always / fail 可配，默认仅关键事件</td><td><span class="ok">✓ 满足</span></td></tr>
       </table>
     </div>
     <div class="panel">
-      <div class="sec-t">真实规模看板</div>
-      <div class="cap">
-        <div class="c"><div class="n">244,206</div><div class="l">代码总行数</div></div>
-        <div class="c"><div class="n">11</div><div class="l">网关路由</div></div>
-        <div class="c"><div class="n">5</div><div class="l">MCP 预设</div></div>
-        <div class="c"><div class="n">42</div><div class="l">Rust ignored</div></div>
+      <h3><span class="pip"></span>真实规模看板</h3>
+      <div class="caps">
+        <div class="cap"><div class="n">246,668</div><div class="l">代码总行数</div></div>
+        <div class="cap"><div class="n">175<small> 个</small></div><div class="l">Rust 文件</div></div>
+        <div class="cap"><div class="n">129<small> / 98 / 27</small></div><div class="l">Store / 组件 / API 模块</div></div>
+        <div class="cap"><div class="n">15<small>+16</small></div><div class="l">智能体 / 专家</div></div>
+        <div class="cap"><div class="n">11<small> 条</small></div><div class="l">网关路由</div></div>
+        <div class="cap"><div class="n">5<small> 套</small></div><div class="l">MCP 预设</div></div>
       </div>
       <div class="bars" style="margin-top:16px">
-        <div class="bar"><div class="h"><span>Rust 单测（1386）</span><b>ignored 42</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>前端 vitest（3100）</span><b>282 spec</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>IPC 注册一致性（432）</span><b>generate_handler</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>V9.0 红线闭合</span><b>4/4 满足</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>Rust 单测（1392）</span><b>ignored 42</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>前端 vitest（3107）</span><b>284 spec</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>IPC 注册一致性（435）</span><b>generate_handler</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>内置技能（54 + 80）</span><b>gamedev 80</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>工具注册表（63）</span><b>含 video_tool_run</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
       </div>
     </div>
+  </div>
+</section>
+
+<!-- 平台功能列表 -->
+<section>
+  <div class="sec-t">平台功能列表 <span>按域归类，一屏看全</span></div>
+  <div class="feat-grid">
+    <div class="feat"><div class="fi">编码</div><div class="ft">C++ / Python / H5 / 大屏 / APK</div><div class="fs">多语言构建链 + 离线 wheel 兜底 + 结构化编译错误回灌 + 三档沙箱。</div></div>
+    <div class="feat"><div class="fi">多智能体</div><div class="ft">主脑 / 专家团队 / 圆桌 / 派单</div><div class="fs">角色白名单 + 并行只读子代理 + 圆桌群聊回放 + 预算（Token/时长/轮数/金额）。</div></div>
+    <div class="feat"><div class="fi">算力</div><div class="ft">统一算力调度台</div><div class="fs">节点延迟/成功率/频控水位一目了然 + 一键实测 + 私有优先免费兜底 + 官方福利巡航。</div></div>
+    <div class="feat"><div class="fi">技能</div><div class="ft">54 内置 + 天梯热榜 + 插件</div><div class="fs">技能天梯 Top 50 + 发现/已安装/添加本地 + 插件 minisign 验签 + 权限边界。</div></div>
+    <div class="feat"><div class="fi">文档</div><div class="ft">PDF / Word / Excel / PPT 纯库</div><div class="fs">office_kit 纯库读写（摆脱 WPS COM）+ pdf_kit 纯 Rust 抽取 + 扫描版 OCR 兜底。</div></div>
+    <div class="feat"><div class="fi">桌面</div><div class="ft">看-做-核验闭环</div><div class="fs">无障碍树读控件 + 点击/勾选/展开按编号 + 黄框批准 + 多窗口候选。</div></div>
+    <div class="feat"><div class="fi">多端</div><div class="ft">手机遥控 / 多端协同 / HTML 演示</div><div class="fs">WiFi 扫码配对遥控 + 多端工作台 + 演示卡片一键投屏。</div></div>
+    <div class="feat"><div class="fi">系统</div><div class="ft">托盘挂机 / 定时任务 / 剪贴板</div><div class="fs">托盘队列全状态机 + 定时/webhook 触发 + 剪贴板序列号去重 + 隐私模式。</div></div>
+    <div class="feat"><div class="fi">安全</div><div class="ft">安全门 / 黄卡 / 资金红线</div><div class="fs">高危操作确认框 + 资金/预算熔断 + 出包前源码扫描 + 写盘守卫 CAS。</div></div>
   </div>
 </section>
 
@@ -171,13 +187,13 @@
 <section>
   <div class="sec-t">全自动流水线 <span>一句话到 .exe，全程无需配置环境</span></div>
   <div class="flow">
-    <div class="step"><div class="i">01</div><div class="t">需求解析</div><div class="s">意图识别 → 澄清面板 / ask_user 中途提问 → 技能路由（C++/Python/H5/大屏/APK）</div></div>
+    <div class="step"><div class="i">01</div><div class="t">需求解析</div><div class="s">意图识别 → 澄清面板 / ask_user 提问 → 技能路由（C++/Python/H5/大屏/APK）</div></div>
     <div class="arrow">▶</div>
-    <div class="step"><div class="i">02</div><div class="t">代码生成</div><div class="s">网页白嫖 / API 直连 / 主脑编排三通道</div></div>
+    <div class="step"><div class="i">02</div><div class="t">代码生成</div><div class="s">网页白嫖 / API 直连 / 主脑编排三通道 + 专家派单</div></div>
     <div class="arrow">▶</div>
-    <div class="step"><div class="i">03</div><div class="t">门禁校验</div><div class="s">语法预检 · 围栏配平 · 完整性判定</div></div>
+    <div class="step"><div class="i">03</div><div class="t">门禁校验</div><div class="s">语法预检 · 围栏配平 · 完整性判定 · 连续失败停手</div></div>
     <div class="arrow">▶</div>
-    <div class="step"><div class="i">04</div><div class="t">本地编译</div><div class="s">g++ / MinGW 静态链接 · 控制台乱码物理级防呆</div></div>
+    <div class="step"><div class="i">04</div><div class="t">本地编译</div><div class="s">g++ / MinGW 静态链接 · 离线 wheel 兜底 · 乱码防呆</div></div>
     <div class="arrow">▶</div>
     <div class="step"><div class="i">05</div><div class="t">运行探针</div><div class="s">秒退黑框自动消除 · 报错回传 AI 自愈</div></div>
     <div class="arrow">▶</div>
@@ -186,9 +202,9 @@
 </section>
 
 <footer>
-  <div><b>版本</b> V9.0.1（工程 3 处 + README + FEATURE_SUMMARY + 本屏已统一）</div>
-  <div><b>发版清单</b> latest.json 3 处已统一至 9.0.1（根目录 / updater / src-tauri）</div>
-  <div><b>数据源</b> app/src/data/qa-stats.json · 2026-11-27 19:12</div>
+  <div><b>版本</b> V9.2.0（本屏 / latest.json / qa-stats 已统一）</div>
+  <div><b>视频链路</b> video_translate · video_reverse_engineer · opencut_production · short_drama_production · video_tool_run（C 档）</div>
+  <div><b>数据源</b> app/src/data/qa-stats.json · 2026-12-14 11:00</div>
   <div><b>技术栈</b> Tauri 2 + Rust + Vue 3 + TypeScript</div>
   <div><b>网关</b> 内嵌统一算力网关 127.0.0.1:8787（占用自动顺延）</div>
 </footer>
