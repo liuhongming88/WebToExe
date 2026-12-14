@@ -1804,6 +1804,85 @@ description: 根据一张图/首帧/角色设定图，写可直接复制喂 Seed
 - 中文提示词优先；如果目标模型是 Seedance/即梦，可补英文对照版。
 "#;
 
+pub(super) const SHORT_DRAMA_PRODUCTION_MD: &str = r#"---
+name: short_drama_production
+description: 短剧/漫剧生产流程组织（吸收 Toonflow 闭环）——策划→编剧→分镜→出片全程串起，角色/场景/资产统一管理，先定「观众为什么看」再开写，每集落点勾下集，出片前验收。用户要求「做一部短剧 / 按流程走短剧生产 / 短剧从策划到出片 / 短剧全流程 / 漫剧制作」时用，与 short_drama_script/storyboard/img2video 配合。触发词：短剧生产、短剧流程、从策划到出片、短剧全流程、漫剧制作、做一部短剧、短剧立项。
+---
+
+# 技能：短剧生产流程组织（short_drama_production）
+
+把一部短剧/漫剧从策划到出片串成一条可执行流水线。**本技能是「流程组织」，不是单点功能**——单点（写剧本/拆分镜/图生视频）分别走 `short_drama_script` / `short_drama_storyboard` / `short_drama_img2video`。
+**边界：只做生产组织与验收；模型生成/配音/出片调外部工具（视频模型、video_translate、video-reverse-engineer），不在本技能内。**
+
+## 生产闭环（策划 → 编剧 → 分镜 → 出片，六步）
+1. **立项**：一句话核心看点（观众为什么看完这部）+ 目标平台（竖屏爽剧/漫剧/横屏）+ 集数与时长预算。
+2. **世界观与人物**：先定角色表（名/身份/目标/反差/成长线）+ 场景表（地点/时间/光向/连戏要点）+ 核心道具与硬代价。
+3. **大纲与爽点曲线**：每集先定「钩子/反转/爽点峰值」，再落成逐集大纲，集尾落点勾下一集。
+4. **剧本**：按大纲写单集（`short_drama_script`：格式 + 8 铁律）。
+5. **分镜**：剧本 → 分镜表 + 首帧/视频提示词（`short_drama_storyboard`：拆分 + 画风铁律）。
+6. **出片**：图生视频提示词（`short_drama_img2video`）喂视频模型；配音/字幕走 `video_translate`；逆向参考片走 `video-reverse-engineer`；渲染走平台 video 域（hyperframes）。
+
+## 资产统一管理（Toonflow 无限画布理念）
+- **角色卡**：每角色一张设定卡（形象/服装/发型/表情库/口头禅），跨集复用，禁止每集重新描述。
+- **场景卡**：每场景一张（主光方向/色调/景深/连戏站位图），保证画风统一。
+- **道具卡**：核心道具记录归属与状态（谁拿到/是否受损/是否知情），连戏对得上。
+- 资产在**同一张画布/同一份清单**里组织，编剧、分镜、出片各环节读同一份资产，不各写各的。
+
+## 流程铁律
+1. **先立后写**：没定核心看点不开写（说不清观众为什么看 = 砍掉重来）。
+2. **资产先行**：角色/场景/道具卡在剧本前定稿，分镜/出片只引用不重造。
+3. **逐集闭环**：每集「写 → 分镜 → 出片」都过一遍验收（爽点峰值到没到、连戏对不对、画风统不统一），不过就回退，不堆到全剧结尾一起返工。
+4. **单集预算**：单集时长/镜数/模型调用次数先预算，超预算削次要场景，不硬凑。
+5. **出片验收**：成片对照分镜表核对（镜头有据/空间连戏/字幕对齐），缺的补拍或标注「未拍」。
+
+## 与单点技能的分工
+- 写剧本 → `short_drama_script`；拆分镜/提示词 → `short_drama_storyboard`；图生视频提示词 → `short_drama_img2video`；翻译配音/字幕 → `video_translate`；逆向参考片 → `video-reverse-engineer`；渲染出片 → 平台 video 域（hyperframes）。
+"#;
+
+pub(super) const OPENCUT_PRODUCTION_MD: &str = r#"---
+name: opencut_production
+description: 代码驱动视频生产（OpenCut 外部工具，MIT）——TypeScript 时间线 + Whisper 字级字幕 + Remotion 渲染出 MP4，预置组件（标题卡/关键字浮层/背景特效/通知横幅）+ 插件系统，CLI 无人值守批量渲染。用户要求「代码驱动做视频 / 产品演示视频 / 课程视频加字幕 / 用时间线代码渲染视频」时用。触发词：代码驱动视频、opencut、产品演示视频、课程视频、字级字幕、Remotion 渲染、批量渲染视频。
+---
+
+# 技能：代码驱动视频生产（opencut_production · OpenCut 外部工具）
+
+用 OpenCut（开源程序化视频生产引擎，MIT，TypeScript）把素材/录屏/转写稿做成 MP4——**视频即代码**：TS 时间线可版本化、可复现、可自动批量渲染。
+**边界：与平台 hyperframes 渲染互补而非替代**——hyperframes 是「分镜→HTML 动效工程」，OpenCut 是「TS 时间线 + React 组件 + 字级字幕」；OpenCut 的 React/Remotion 组件无法进 hyperframes 工程，需在 OpenCut 工程内用。只做有权处理的素材；Whisper 转写只做字级字幕，不绕付费/DRM。
+
+## 前置检查
+- `node --version` ≥20；`npx opencut --help`（或 `where opencut`）缺则安装
+- `npm install -g opencut`（或仓库 clone + npm install）
+- 可选：Whisper（字级转写）、Chrome/Chromium（Remotion 渲染）
+
+## 核心命令（CLI 无人值守）
+```
+npx opencut-init my-video                 # 脚手架（config/timeline/subtitles/Root/index）
+# 编辑 src/examples/my-video/timeline.ts  # TS 时间线：segments（facecam/screen/字幕/卡片）
+npx opencut-transcribe 视频.mp4            # Whisper 字级字幕（word-level captions）
+npx opencut-validate src/examples/my-video/timeline.ts   # 校验资源/时长/连续性
+npx opencut-render my-video                # Remotion 渲染出 out/my-video.mp4
+npx opencut-render my-video --preview      # 打开 Remotion Studio 预览（交互调时间线）
+npx opencut-render my-video --frames 0-149 # 渲染指定帧区间
+```
+
+## 时间线要点（TS，声明式）
+- `VideoComposition`：顶级组件，接 timeline + config + subtitleSegments
+- `TimelineSegment`：facecam-full / screen-static / video / slides，可叠字幕、关键字浮层、背景特效、音乐同步
+- `VideoConfig`：fps/width/height/playbackRate/crossfadeFrames/facecamAsset/bgMusicAsset
+- 预置组件：TitleCard/EndCard/KeywordOverlay/NotificationBanner/FaceBubble/BackgroundEffects（orbs/particles/grid/waves/dots/vignette）/TypingText/CrossfadeScene/AnimatedDiagram/ComparisonTable/AudioWaveform
+- 音乐同步：`beatsToFrames`/`barsToFrames`/`getSyncedMusicVolume`（节拍锁定转场）
+
+## 插件系统（扩展）
+`registerPlugin({ name, segmentRenderers, backgroundEffectRenderers, transformTimeline })`——注册自定义片段/背景特效/时间线变换。
+
+## 边界与硬性约束
+1. 视频即代码：timeline.ts 是纯文本可 diff/评审，不用二进制工程文件；改时间线用编辑器/编码，不用拖拽 GUI。
+2. 渲染需 Node20+；Whisper/Chrome 缺失时跳过对应能力（字幕/渲染），如实说明。
+3. 批量渲染：循环 `npx opencut-render <name>`；服务端渲染用 `timeout 10m npx remotion render ...` 防失控。
+4. 只做有权处理的素材；不绕过付费/DRM；报告输出 MP4 绝对路径。
+5. 与平台分工：素材下载→yt-dlp；配音/字幕→video_translate；逆向参考→video-reverse-engineer；短剧→short_drama_*；本项目内渲染→opencut_production。
+"#;
+
 pub(super) const COMPETITOR_ANALYSIS_MD: &str = r#"---
 name: competitor_analysis
 description: 合法拆解一个 App/网站/产品——界面结构、核心流程、功能组件、数据模型，读真实差评挖痛点，输出竞品分析报告+差距+产品定位建议。用户说「拆解竞品」「分析这个 App」「竞品调研」时用。

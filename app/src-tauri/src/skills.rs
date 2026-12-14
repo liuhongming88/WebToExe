@@ -146,7 +146,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 52] = [
+const BUILTIN_SKILLS: [&str; 54] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -172,6 +172,8 @@ const BUILTIN_SKILLS: [&str; 52] = [
     "video_translate",
     // 视频逆向拆解/复刻（rea-video 外部工具）：逐镜头判定实拍/AI/3D/代码，输出 VIDEO.md + 复刻配方
     "video_reverse_engineer",
+    // 代码驱动视频生产（OpenCut 外部工具）：TS 时间线 + 字级字幕 + Remotion 渲染，CLI 无人值守
+    "opencut_production",
     // 界面材质设计：八种可渲染材质 + CSS 参数，UI 任务自动挂载
     "html_material_design",
     // Logo 设计：标志类任务自动挂载（先定方向 → 纯黑 / 小尺寸验证 → 纯矢量 SVG 四套变体）
@@ -188,6 +190,8 @@ const BUILTIN_SKILLS: [&str; 52] = [
     "short_drama_script",
     "short_drama_storyboard",
     "short_drama_img2video",
+    // 短剧生产流程组织（吸收 Toonflow 闭环）：策划→出片串起 + 资产统一管理 + 逐集验收
+    "short_drama_production",
     // 竞品拆解 / 从零自研（复刻技能剔除「换皮洗白」后的合规能力）
     "competitor_analysis",
     "build_from_scratch",
@@ -711,6 +715,8 @@ pub fn ensure_default_skills() {
         ("video_translate.md", VIDEO_TRANSLATE_MD),
         // 视频逆向拆解/复刻（rea-video 外部工具）
         ("video_reverse_engineer.md", VIDEO_REVERSE_ENGINEER_MD),
+        // 代码驱动视频生产（OpenCut 外部工具）
+        ("opencut_production.md", OPENCUT_PRODUCTION_MD),
         // 游戏开发路由（v2.0.0 技能包入口）：79 个技能正文在 skills/gamedev/<id>/SKILL.md
         ("gamedev_router.md", GAMEDEV_ROUTER_MD),
         // 工程流程路由（技能包入口）：11 个工程纪律技能正文在 skills/eng/<id>/SKILL.md
@@ -719,6 +725,8 @@ pub fn ensure_default_skills() {
         ("short_drama_script.md", SHORT_DRAMA_SCRIPT_MD),
         ("short_drama_storyboard.md", SHORT_DRAMA_STORYBOARD_MD),
         ("short_drama_img2video.md", SHORT_DRAMA_IMG2VIDEO_MD),
+        // 短剧生产流程组织（吸收 Toonflow 闭环）
+        ("short_drama_production.md", SHORT_DRAMA_PRODUCTION_MD),
         // 竞品拆解 / 从零自研
         ("competitor_analysis.md", COMPETITOR_ANALYSIS_MD),
         ("build_from_scratch.md", BUILD_FROM_SCRATCH_MD),
@@ -2682,6 +2690,24 @@ mod tests {
         assert!(VIDEO_REVERSE_ENGINEER_MD.contains("不编造"));
         assert!(VIDEO_REVERSE_ENGINEER_MD.contains("DRM"));
         assert!(VIDEO_REVERSE_ENGINEER_MD.chars().count() <= 10_000);
+        // 短剧生产流程组织（吸收 Toonflow 闭环）：注册进内置清单，六步闭环/资产卡/逐集验收/分工齐全
+        assert!(BUILTIN_SKILLS.contains(&"short_drama_production"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.starts_with("---\nname: short_drama_production\n"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.contains("生产闭环"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.contains("角色卡"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.contains("逐集闭环"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.contains("video_translate"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.contains("video-reverse-engineer"));
+        assert!(SHORT_DRAMA_PRODUCTION_MD.chars().count() <= 10_000);
+        // 代码驱动视频生产（OpenCut）：注册进内置清单，CLI 命令/字级字幕/Remotion/互补边界齐全
+        assert!(BUILTIN_SKILLS.contains(&"opencut_production"));
+        assert!(OPENCUT_PRODUCTION_MD.starts_with("---\nname: opencut_production\n"));
+        assert!(OPENCUT_PRODUCTION_MD.contains("opencut-render"));
+        assert!(OPENCUT_PRODUCTION_MD.contains("opencut-transcribe"));
+        assert!(OPENCUT_PRODUCTION_MD.contains("字级字幕"));
+        assert!(OPENCUT_PRODUCTION_MD.contains("Remotion"));
+        assert!(OPENCUT_PRODUCTION_MD.contains("hyperframes"));
+        assert!(OPENCUT_PRODUCTION_MD.chars().count() <= 10_000);
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
