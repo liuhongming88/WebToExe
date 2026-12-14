@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14 13:34",
+  "generatedAt": "2026-12-14 14:12",
   "rustTests": 1392,
   "rustIgnored": 42,
   "frontendTests": 3107,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1195,
-  "commitsLast7d": 132,
-  "commitsToday": 13,
+  "gitCommits": 1196,
+  "commitsLast7d": 133,
+  "commitsToday": 14,
   "recentCommits": [
+    {
+      "hash": "f3755d03",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径 qa-stats/dashboard 至版本统一后"
+    },
     {
       "hash": "6ecd25fb",
       "date": "2026-12-14",
@@ -66,17 +71,12 @@
       "hash": "ecce41be",
       "date": "2026-12-14",
       "subject": "docs: 视频制作接入调研与落地归档（4 工具形态/缺口判定/接入建议/已落地 2 项）"
-    },
-    {
-      "hash": "ed729aa3",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 52+80"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-01",
-      "n": 23
+      "n": 19
     },
     {
       "date": "12-02",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-14",
-      "n": 13
+      "n": 14
     }
   ],
   "tags": [
     {
       "tag": "v9.3.0",
       "date": "2026-12-14",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 197 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 198 次提交",
       "untagged": true
     },
     {
