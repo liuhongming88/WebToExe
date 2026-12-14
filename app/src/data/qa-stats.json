@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13 18:52",
+  "generatedAt": "2026-12-14 09:57",
   "rustTests": 1390,
   "rustIgnored": 42,
   "frontendTests": 3107,
@@ -8,20 +8,40 @@
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 245591,
+  "codeLines": 245687,
   "frontendLines": 120712,
-  "rustLines": 124879,
-  "builtinSkills": 50,
+  "rustLines": 124975,
+  "builtinSkills": 51,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1179,
-  "commitsLast7d": 150,
-  "commitsToday": 21,
+  "gitCommits": 1183,
+  "commitsLast7d": 120,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "450d8b87",
+      "date": "2026-12-14",
+      "subject": "feat(skills): 新增 video-translate 内置技能（pyVideoTrans 视频翻译/配音/字幕）"
+    },
+    {
+      "hash": "744c29e6",
+      "date": "2026-12-13",
+      "subject": "docs: 同步统计口径 qa-stats/dashboard/FEATURE_SUMMARY 至 3107/1390"
+    },
+    {
+      "hash": "5157cae7",
+      "date": "2026-12-13",
+      "subject": "fix(web): orchestrator 后台任务竞态令牌/非 wait 闸门 + 桌面分支状态 + agent 徽标同步 + 部署弹窗单槽兜底 + web"
+    },
+    {
+      "hash": "a6d5f350",
+      "date": "2026-12-13",
+      "subject": "fix(gateway): 会话 TTL 滑动续期/控制帧保活/临时目录清理 + 上游首字超时 + market 后台化 + quota 原子化"
+    },
     {
       "hash": "49a325a2",
       "date": "2026-12-13",
@@ -51,36 +71,12 @@
       "hash": "8d47a40b",
       "date": "2026-12-13",
       "subject": "fix(gateway): 多端网关 ws 空转/心跳保活/taskId 错位/TASKS 回收 + upstream 中文截断不 panic"
-    },
-    {
-      "hash": "cc9567f4",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 快照回滚/界面开关为 snapshotToggles 工厂簇"
-    },
-    {
-      "hash": "fbacab8e",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent Scrapling 外部引擎接管为 scrapling 工厂簇"
-    },
-    {
-      "hash": "9c7a7577",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 冷却重试/RPA 自愈为 cooldown 工厂簇"
-    },
-    {
-      "hash": "5e299341",
-      "date": "2026-12-13",
-      "subject": "refactor(agent): 拆分 agent 需求澄清面板响应为 clarify 工厂簇"
     }
   ],
   "dailyCommits": [
     {
-      "date": "11-30",
-      "n": 15
-    },
-    {
       "date": "12-01",
-      "n": 49
+      "n": 35
     },
     {
       "date": "12-02",
@@ -128,7 +124,11 @@
     },
     {
       "date": "12-13",
-      "n": 21
+      "n": 24
+    },
+    {
+      "date": "12-14",
+      "n": 1
     }
   ],
   "tags": [
