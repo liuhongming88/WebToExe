@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-14 19:03",
-  "rustTests": 1397,
+  "generatedAt": "2026-12-14 20:25",
+  "rustTests": 1399,
   "rustIgnored": 42,
   "frontendTests": 3175,
   "specFiles": 285,
-  "ipcCommands": 436,
-  "toolCount": 63,
+  "ipcCommands": 439,
+  "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 247322,
-  "frontendLines": 121296,
-  "rustLines": 126026,
+  "codeLines": 247619,
+  "frontendLines": 121363,
+  "rustLines": 126256,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1205,
-  "commitsLast7d": 142,
-  "commitsToday": 23,
+  "gitCommits": 1207,
+  "commitsLast7d": 144,
+  "commitsToday": 25,
   "recentCommits": [
+    {
+      "hash": "302ec197",
+      "date": "2026-12-14",
+      "subject": "feat(exe-plugin): 拖入 exe/快捷方式 → 自动识别路径 → 接入 exe 插件"
+    },
+    {
+      "hash": "59b6dbb3",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径至自动任务增强落地（Rust 1397、Git 1205）\\n\\nqa:stats 重跑（agent_schedule +5 单测）：r"
+    },
     {
       "hash": "0c3bfc18",
       "date": "2026-12-14",
@@ -61,22 +71,12 @@
       "hash": "a60eb6ed",
       "date": "2026-12-14",
       "subject": "chore(release): 正式配置 9.3.0 产物签名对齐（opt=2+LTO）+ 统计同步"
-    },
-    {
-      "hash": "341ed166",
-      "date": "2026-12-14",
-      "subject": "chore(release): 9.3.0 构建产物签名对齐 + 统计口径同步"
-    },
-    {
-      "hash": "f3755d03",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径 qa-stats/dashboard 至版本统一后"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-01",
-      "n": 8
+      "n": 5
     },
     {
       "date": "12-02",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-14",
-      "n": 23
+      "n": 25
     }
   ],
   "tags": [
     {
       "tag": "v9.3.0",
       "date": "2026-12-14",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 207 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 209 次提交",
       "untagged": true
     },
     {
@@ -179,12 +179,12 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 175,
+  "rustFiles": 176,
   "stores": 129,
   "components": 98,
-  "apiModules": 27,
+  "apiModules": 28,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（175 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（176 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（285 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
