@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14 11:00",
+  "generatedAt": "2026-12-14 13:34",
   "rustTests": 1392,
   "rustIgnored": 42,
   "frontendTests": 3107,
@@ -8,9 +8,9 @@
   "toolCount": 63,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 246668,
-  "frontendLines": 120989,
-  "rustLines": 125679,
+  "codeLines": 246721,
+  "frontendLines": 121029,
+  "rustLines": 125692,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,35 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1190,
-  "commitsLast7d": 127,
-  "commitsToday": 8,
+  "gitCommits": 1195,
+  "commitsLast7d": 132,
+  "commitsToday": 13,
   "recentCommits": [
+    {
+      "hash": "6ecd25fb",
+      "date": "2026-12-14",
+      "subject": "chore(release): Cargo.lock 同步 web-to-exe 包版本 9.3.0"
+    },
+    {
+      "hash": "0d4bbb58",
+      "date": "2026-12-14",
+      "subject": "chore(release): 全仓版本统一 9.3.0（V9.3）"
+    },
+    {
+      "hash": "c829808f",
+      "date": "2026-12-14",
+      "subject": "docs(ui): 重建全量分析数据大屏 + 更新新手引导功能列表 + 版本统一 9.2.0"
+    },
+    {
+      "hash": "5be55767",
+      "date": "2026-12-14",
+      "subject": "fix(video): C 档视频工具探测复用平台已配置的 ffmpeg 路径"
+    },
+    {
+      "hash": "f87fa8ea",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至 C 档落地（IPC 435/工具 63/Rust 1392）+ 归档更新"
+    },
     {
       "hash": "8625d5d5",
       "date": "2026-12-14",
@@ -46,37 +71,12 @@
       "hash": "ed729aa3",
       "date": "2026-12-14",
       "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 52+80"
-    },
-    {
-      "hash": "ec945c6d",
-      "date": "2026-12-14",
-      "subject": "feat(skills): 新增 video-reverse-engineer 内置技能（rea-video 视频逆向拆解/复刻）"
-    },
-    {
-      "hash": "30d9c75e",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 51+80"
-    },
-    {
-      "hash": "450d8b87",
-      "date": "2026-12-14",
-      "subject": "feat(skills): 新增 video-translate 内置技能（pyVideoTrans 视频翻译/配音/字幕）"
-    },
-    {
-      "hash": "744c29e6",
-      "date": "2026-12-13",
-      "subject": "docs: 同步统计口径 qa-stats/dashboard/FEATURE_SUMMARY 至 3107/1390"
-    },
-    {
-      "hash": "5157cae7",
-      "date": "2026-12-13",
-      "subject": "fix(web): orchestrator 后台任务竞态令牌/非 wait 闸门 + 桌面分支状态 + agent 徽标同步 + 部署弹窗单槽兜底 + web"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-01",
-      "n": 33
+      "n": 23
     },
     {
       "date": "12-02",
@@ -128,10 +128,16 @@
     },
     {
       "date": "12-14",
-      "n": 8
+      "n": 13
     }
   ],
   "tags": [
+    {
+      "tag": "v9.3.0",
+      "date": "2026-12-14",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 197 次提交",
+      "untagged": true
+    },
     {
       "tag": "v9.2.0",
       "date": "2026-12-04",
