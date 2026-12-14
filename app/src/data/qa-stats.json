@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-14 15:11",
+  "generatedAt": "2026-12-14 16:36",
   "rustTests": 1392,
   "rustIgnored": 42,
-  "frontendTests": 3107,
-  "specFiles": 284,
+  "frontendTests": 3133,
+  "specFiles": 285,
   "ipcCommands": 435,
   "toolCount": 63,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 246721,
-  "frontendLines": 121029,
+  "codeLines": 246856,
+  "frontendLines": 121164,
   "rustLines": 125692,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1197,
-  "commitsLast7d": 134,
-  "commitsToday": 15,
+  "gitCommits": 1200,
+  "commitsLast7d": 137,
+  "commitsToday": 18,
   "recentCommits": [
+    {
+      "hash": "64af929c",
+      "date": "2026-12-14",
+      "subject": "feat(dev): 用户交付消息框内置 L1 秒回/路由拦截层（常用聊天秒回，不连大模型）"
+    },
+    {
+      "hash": "ff0868a1",
+      "date": "2026-12-14",
+      "subject": "docs(release): V9.3 交付版报告"
+    },
+    {
+      "hash": "a60eb6ed",
+      "date": "2026-12-14",
+      "subject": "chore(release): 正式配置 9.3.0 产物签名对齐（opt=2+LTO）+ 统计同步"
+    },
     {
       "hash": "341ed166",
       "date": "2026-12-14",
@@ -56,21 +71,6 @@
       "hash": "f87fa8ea",
       "date": "2026-12-14",
       "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至 C 档落地（IPC 435/工具 63/Rust 1392）+ 归档更新"
-    },
-    {
-      "hash": "8625d5d5",
-      "date": "2026-12-14",
-      "subject": "feat(video): 视频外部工具 CLI 封装（C 档：pyVideoTrans/rea-video 按钮级调用）"
-    },
-    {
-      "hash": "09a79392",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 54+80"
-    },
-    {
-      "hash": "be0db894",
-      "date": "2026-12-14",
-      "subject": "feat(skills): 新增 short-drama-production 与 opencut-production 两个内置技能（Toonflow 方法论"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-14",
-      "n": 15
+      "n": 18
     }
   ],
   "tags": [
     {
       "tag": "v9.3.0",
       "date": "2026-12-14",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 199 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 202 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 27,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（175 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（284 个 spec）",
+    "frontend": "vitest list --json（285 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
