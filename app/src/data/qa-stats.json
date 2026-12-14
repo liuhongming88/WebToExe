@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14 10:07",
+  "generatedAt": "2026-12-14 10:36",
   "rustTests": 1390,
   "rustIgnored": 42,
   "frontendTests": 3107,
@@ -8,20 +8,35 @@
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 245759,
+  "codeLines": 245864,
   "frontendLines": 120712,
-  "rustLines": 125047,
-  "builtinSkills": 52,
+  "rustLines": 125152,
+  "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1185,
-  "commitsLast7d": 122,
-  "commitsToday": 3,
+  "gitCommits": 1188,
+  "commitsLast7d": 125,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "be0db894",
+      "date": "2026-12-14",
+      "subject": "feat(skills): 新增 short-drama-production 与 opencut-production 两个内置技能（Toonflow 方法论"
+    },
+    {
+      "hash": "ecce41be",
+      "date": "2026-12-14",
+      "subject": "docs: 视频制作接入调研与落地归档（4 工具形态/缺口判定/接入建议/已落地 2 项）"
+    },
+    {
+      "hash": "ed729aa3",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 52+80"
+    },
     {
       "hash": "ec945c6d",
       "date": "2026-12-14",
@@ -56,27 +71,12 @@
       "hash": "49a325a2",
       "date": "2026-12-13",
       "subject": "docs: 同步统计口径 qa-stats/dashboard/FEATURE_SUMMARY 至 3104/1388"
-    },
-    {
-      "hash": "9fff46f0",
-      "date": "2026-12-13",
-      "subject": "fix(web): 并发/停止后落盘/监听泄漏/空文件/预算契约等 13 项"
-    },
-    {
-      "hash": "7f541441",
-      "date": "2026-12-13",
-      "subject": "fix(build): 多端命令超时树杀/有界 join + yield 偏移修正 + 语法预检测试持工具链锁"
-    },
-    {
-      "hash": "d15f28ea",
-      "date": "2026-12-13",
-      "subject": "fix(plugins): secret 密钥文件路径穿越校验 + 内置插件写入失败如实上报"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-01",
-      "n": 35
+      "n": 33
     },
     {
       "date": "12-02",
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-14",
-      "n": 3
+      "n": 6
     }
   ],
   "tags": [
