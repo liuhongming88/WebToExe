@@ -843,6 +843,7 @@ pub fn run() {
             agent_schedule::schedule_set_global,
             agent_schedule::schedule_trigger,
             agent_schedule::schedule_note,
+            agent_schedule::schedule_history,
             // 纯库 Office 文档生成：docx / xlsx（不依赖本机 WPS / Office）
             office_kit::office_write_docx,
             office_kit::office_write_xlsx,

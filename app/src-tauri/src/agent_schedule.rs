@@ -30,13 +30,23 @@ pub const WEBHOOK_PORT: u16 = 8792;
 pub struct ScheduleTask {
     pub id: String,
     pub name: String,
-    /// 简化 cron：`every:30s` / `every:5m` / `every:1h` / `daily:HH:MM`（UTC）
+    /// 调度表达式：`every:30s` / `every:5m` / `every:1h` / `daily:HH:MM`（本地时区）
+    /// / `weekly:<day>,<HH:MM>`（day 0-6，0=周日）/ `cron:<分 时 日 月 周>`（5 字段，支持 * */n a-b a,b）
     pub schedule: String,
-    /// 到点要执行的指令（交给前端总控派发）
+    /// 到点要执行的指令（prompt 类型：交给前端总控派发；tool 类型：直调工具）
     pub prompt: String,
     /// 可选目标 agent / 技能（空 = 默认总控）
     #[serde(default)]
     pub target: String,
+    /// 执行方式：`prompt`（模型回合，默认）/ `tool`（直接调一个工具，不走模型）
+    #[serde(default = "default_run_type")]
+    pub run_type: String,
+    /// tool 直调的工具名（run_type=tool 时使用）
+    #[serde(default)]
+    pub tool_name: String,
+    /// tool 直调的入参（JSON 对象字符串，run_type=tool 时使用）
+    #[serde(default)]
+    pub tool_input: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 上次触发时间（unix 秒，0 = 从未）
@@ -51,6 +61,10 @@ pub struct ScheduleTask {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_run_type() -> String {
+    "prompt".to_string()
 }
 
 /// 持久化容器：全局授权开关 + 任务表。
@@ -90,6 +104,59 @@ fn save_store(store: &ScheduleStore) -> Result<(), AppError> {
     let raw = serde_json::to_string_pretty(store)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     std::fs::write(&dir, raw).map_err(|e| AppError::internal().with_detail(e.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// 执行历史（每任务最近 50 条，落盘 agent_schedule_history.json）
+// ---------------------------------------------------------------------------
+
+/// 单条执行历史。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleHistoryEntry {
+    pub id: String,
+    pub at: u64,
+    pub ok: bool,
+    pub summary: String,
+    pub ms: u64,
+}
+
+/// 每任务历史上限。
+pub const HISTORY_LIMIT: usize = 50;
+
+fn history_file() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("agent_schedule_history.json")
+}
+
+fn load_history() -> Vec<ScheduleHistoryEntry> {
+    let Ok(raw) = std::fs::read_to_string(history_file()) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_history(history: &[ScheduleHistoryEntry]) -> Result<(), AppError> {
+    let dir = history_file();
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    let raw = serde_json::to_string_pretty(history)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(&dir, raw).map_err(|e| AppError::internal().with_detail(e.to_string()))
+}
+
+/// 追加一条历史（每任务截断到 HISTORY_LIMIT，异常不阻断写状态）。
+fn push_history(entry: ScheduleHistoryEntry) {
+    let mut history = load_history();
+    history.push(entry);
+    let mut count = std::collections::HashMap::<String, usize>::new();
+    history.retain(|h| {
+        let c = count.entry(h.id.clone()).or_insert(0);
+        *c += 1;
+        *c <= HISTORY_LIMIT
+    });
+    let _ = save_history(&history);
 }
 
 fn now_secs() -> u64 {
@@ -161,6 +228,17 @@ pub(crate) fn schedule_is_due(
             }
             None => false,
         }
+    } else if let Some(rest) = s.strip_prefix("weekly:") {
+        match parse_weekly(rest) {
+            Some((day, hh, mm)) => {
+                let offset = local_utc_offset_secs(now_secs);
+                weekly_due_pure(now_secs, last_run, offset, day, hh, mm)
+            }
+            None => false,
+        }
+    } else if let Some(rest) = s.strip_prefix("cron:") {
+        let offset = local_utc_offset_secs(now_secs);
+        cron_due_pure(now_secs, last_run, offset, rest)
     } else {
         false
     }
@@ -225,6 +303,161 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
+/// 天数序号 → 公历（Howard Hinnant `civil_from_days`；配合 `days_from_civil` 使用）。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+/// 本地时间成分（纯，可单测）：年 月 日 时 分 星期(0=周日)。
+pub(crate) fn local_components(now_secs: u64, offset_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let shifted = now_secs as i64 + offset_secs;
+    let day = shifted.div_euclid(86400);
+    let sec = shifted.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(day);
+    let hh = (sec / 3600) as u32;
+    let mm = ((sec % 3600) / 60) as u32;
+    let wd = ((day.rem_euclid(7) + 4) % 7) as u32; // 1970-01-01=周四
+    (y, m, d, hh, mm, wd)
+}
+
+// ---------------------------------------------------------------------------
+// cron 5 字段（* */n a-b a,b,c）+ weekly 触发器：纯函数，可单测
+// ---------------------------------------------------------------------------
+
+/// cron 字段集（每字段为已展开的合法值集合）。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CronFields {
+    pub min: Vec<u32>,
+    pub hour: Vec<u32>,
+    pub dom: Vec<u32>,
+    pub mon: Vec<u32>,
+    pub dow: Vec<u32>,
+}
+
+/// 解析 cron 单字段：支持 `*`、`*/n`、`a-b`、`a,b,c`（含组合）。
+fn cron_field(s: &str, lo: u32, hi: u32) -> Option<Vec<u32>> {
+    let mut set = std::collections::BTreeSet::new();
+    for seg in s.split(',') {
+        let mut step = 1u32;
+        let mut range = seg;
+        if let Some(idx) = range.find('/') {
+            step = range[idx + 1..].parse::<u32>().ok()?.max(1u32);
+            range = &range[..idx];
+        }
+        if range == "*" {
+            let mut v = lo;
+            while v <= hi {
+                set.insert(v);
+                v = v.saturating_add(step);
+            }
+        } else if let Some(idx) = range.find('-') {
+            let a: u32 = range[..idx].parse().ok()?;
+            let b: u32 = range[idx + 1..].parse().ok()?;
+            if a > b {
+                return None;
+            }
+            let mut v = a;
+            while v <= b {
+                set.insert(v);
+                v = v.saturating_add(step);
+            }
+        } else {
+            let v: u32 = range.parse().ok()?;
+            set.insert(v);
+        }
+    }
+    Some(set.into_iter().collect())
+}
+
+/// 解析 cron 5 字段表达式（分 时 日 月 周），非法返回 None。
+pub(crate) fn parse_cron(expr: &str) -> Option<CronFields> {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    Some(CronFields {
+        min: cron_field(parts[0], 0, 59)?,
+        hour: cron_field(parts[1], 0, 23)?,
+        dom: cron_field(parts[2], 1, 31)?,
+        mon: cron_field(parts[3], 1, 12)?,
+        dow: cron_field(parts[4], 0, 6)?,
+    })
+}
+
+/// 解析 `weekly:<day>,<HH:MM>`（day 0-6，0=周日）→ (day, hh, mm)。
+pub(crate) fn parse_weekly(raw: &str) -> Option<(u32, u64, u64)> {
+    let (day_s, at) = raw.split_once(',')?;
+    let day: u32 = day_s.trim().parse().ok()?;
+    if day > 6 {
+        return None;
+    }
+    let (h, m) = parse_hhmm(at)?;
+    Some((day, h, m))
+}
+
+/// cron 到期判定（纯函数）：当前本地分钟命中 cron 表达式，且本分钟未触发过。
+/// dom 与 dow 取「与」（严格，避免意外多触发；与 scheduler.mjs 语义一致）。
+pub(crate) fn cron_due_pure(
+    now_secs: u64,
+    last_run: Option<u64>,
+    offset_secs: i64,
+    expr: &str,
+) -> bool {
+    let Some(f) = parse_cron(expr) else {
+        return false;
+    };
+    let (y, m, d, hh, mm, wd) = local_components(now_secs, offset_secs);
+    if !f.min.contains(&mm) || !f.hour.contains(&hh) || !f.dom.contains(&d)
+        || !f.mon.contains(&m) || !f.dow.contains(&wd)
+    {
+        return false;
+    }
+    match last_run {
+        Some(l) => {
+            let (ly, lm, ld, lh, lmin, _) = local_components(l, offset_secs);
+            (y, m, d, hh, mm) != (ly, lm, ld, lh, lmin)
+        }
+        None => true,
+    }
+}
+
+/// weekly 到期判定（纯函数）：本地今天星期==day 且已过 HH:MM 且今天未触发过。
+pub(crate) fn weekly_due_pure(
+    now_secs: u64,
+    last_run: Option<u64>,
+    offset_secs: i64,
+    day: u32,
+    hh: u64,
+    mm: u64,
+) -> bool {
+    let (y, m, d, hh2, mm2, wd) = local_components(now_secs, offset_secs);
+    if wd != day {
+        return false;
+    }
+    let target = hh * 60 + mm;
+    let now_min = hh2 as u64 * 60 + mm2 as u64;
+    if now_min < target {
+        return false;
+    }
+    match last_run {
+        Some(l) => {
+            let (ly, lm, ld, _, _, _) = local_components(l, offset_secs);
+            (y, m, d) != (ly, lm, ld)
+        }
+        None => true,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IPC：任务增删改查 + 授权门 + 立即触发 + 执行回执
 // ---------------------------------------------------------------------------
@@ -278,7 +511,7 @@ pub async fn schedule_trigger(id: String) -> Result<(), AppError> {
     Ok(())
 }
 
-/// schedule_note(id, ok, summary)：前端执行完回写状态（主动推送闭环）。
+/// schedule_note(id, ok, summary)：前端执行完回写状态（主动推送闭环）+ 记录历史。
 #[tauri::command]
 pub async fn schedule_note(id: String, ok: bool, summary: String) -> Result<(), AppError> {
     let mut store = load_store();
@@ -290,7 +523,28 @@ pub async fn schedule_note(id: String, ok: bool, summary: String) -> Result<(), 
         };
         save_store(&store)?;
     }
+    push_history(ScheduleHistoryEntry {
+        id: id.clone(),
+        at: now_secs(),
+        ok,
+        summary: summary.chars().take(200).collect::<String>(),
+        ms: 0,
+    });
     Ok(())
+}
+
+/// schedule_history(id, n)：读某任务执行历史（最多 n 条，每任务 50 条）。
+#[tauri::command]
+pub async fn schedule_history(id: String, n: usize) -> Result<Vec<ScheduleHistoryEntry>, AppError> {
+    let history = load_history();
+    let mut rows: Vec<ScheduleHistoryEntry> = history
+        .into_iter()
+        .filter(|h| h.id == id)
+        .rev()
+        .take(n.clamp(1, HISTORY_LIMIT))
+        .collect();
+    rows.reverse();
+    Ok(rows)
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +559,11 @@ pub struct FirePayload {
     pub name: String,
     pub prompt: String,
     pub target: String,
+    pub run_type: String,
+    #[serde(default)]
+    pub tool_name: String,
+    #[serde(default)]
+    pub tool_input: String,
 }
 
 fn emit_fire(task: ScheduleTask) {
@@ -313,6 +572,9 @@ fn emit_fire(task: ScheduleTask) {
         name: task.name,
         prompt: task.prompt,
         target: task.target,
+        run_type: if task.run_type.is_empty() { "prompt".into() } else { task.run_type },
+        tool_name: task.tool_name,
+        tool_input: task.tool_input,
     };
     let Some(app) = crate::app_handle() else {
         return;
@@ -471,5 +733,76 @@ mod tests {
         // （[-12h, +14h]），任何时区机器都过，绝不环境耦合（P-9）。
         let off = local_utc_offset_secs(now_secs());
         assert!(off >= -12 * 3600 && off <= 14 * 3600, "offset={off}s");
+    }
+
+    #[test]
+    fn parse_cron_accepts_5_fields_with_ranges() {
+        let all = parse_cron("* * * * *").unwrap();
+        assert_eq!(all.min.len(), 60);
+        assert_eq!(all.hour.len(), 24);
+        assert_eq!(all.dom.len(), 31);
+        assert_eq!(all.mon.len(), 12);
+        assert_eq!(all.dow.len(), 7);
+        let step = parse_cron("*/30 * * * *").unwrap();
+        assert_eq!(step.min, vec![0, 30]);
+        let workday = parse_cron("0 18 * * 1-5").unwrap();
+        assert_eq!(workday.hour, vec![18]);
+        assert_eq!(workday.dow, vec![1, 2, 3, 4, 5]);
+        let combo = parse_cron("0,30 9-10 * * *").unwrap();
+        assert_eq!(combo.min, vec![0, 30]);
+        assert_eq!(combo.hour, vec![9, 10]);
+        assert!(parse_cron("0 18 * *").is_none()); // 4 字段非法
+        assert!(parse_cron("a b c d e").is_none());
+        assert!(parse_cron("").is_none());
+    }
+
+    #[test]
+    fn cron_due_by_local_minute() {
+        // offset=0：1970-01-01（周四）00:00 UTC。
+        assert!(cron_due_pure(0, None, 0, "* * * * *")); // 每分命中，未跑过
+        assert!(!cron_due_pure(0, Some(0), 0, "* * * * *")); // 同一分钟已跑过
+        assert!(cron_due_pure(60, None, 0, "* * * * *")); // 下一分钟
+        assert!(!cron_due_pure(60, None, 0, "5 * * * *")); // 分钟 1 不命中 5
+        // 18:00 整命中 0 18 * * *
+        assert!(cron_due_pure(18 * 3600, None, 0, "0 18 * * *"));
+        // 1970-01-05（周一）09:00 命中周一
+        let mon9 = 4 * 86400 + 9 * 3600;
+        assert!(cron_due_pure(mon9, None, 0, "0 9 * * 1"));
+        assert!(!cron_due_pure(mon9, None, 0, "0 9 * * 2")); // 周二不命中周一
+        // 非法表达式 → 不触发
+        assert!(!cron_due_pure(0, None, 0, "bad"));
+    }
+
+    #[test]
+    fn parse_weekly_accepts_day_and_at() {
+        assert_eq!(parse_weekly("1,09:30"), Some((1, 9, 30)));
+        assert_eq!(parse_weekly("0,23:59"), Some((0, 23, 59)));
+        assert!(parse_weekly("7,09:00").is_none()); // day > 6
+        assert!(parse_weekly("1").is_none()); // 缺 at
+        assert!(parse_weekly("x,09:00").is_none());
+        assert!(parse_weekly("1,24:00").is_none());
+    }
+
+    #[test]
+    fn weekly_due_by_local_weekday() {
+        // offset=0：1970-01-05（周一）09:00。
+        let mon9 = 4 * 86400 + 9 * 3600;
+        assert!(weekly_due_pure(mon9, None, 0, 1, 9, 0)); // 周一 09:00 命中
+        assert!(!weekly_due_pure(mon9, None, 0, 2, 9, 0)); // 非周一不命中
+        assert!(!weekly_due_pure(mon9, None, 0, 1, 10, 0)); // 09:00 未到 10:00
+        assert!(!weekly_due_pure(mon9, Some(mon9 - 3600), 0, 1, 9, 0)); // 今天已跑过
+        // 上周一跑过（7 天前）→ 本周一未跑 → 触发（用更大的周一基准避免 u64 下溢）
+        let mon9b = 25 * 86400 + 9 * 3600; // 1970-01-26（周一）09:00
+        assert!(weekly_due_pure(mon9b, Some(mon9b - 7 * 86400), 0, 1, 9, 0));
+    }
+
+    #[test]
+    fn schedule_is_due_handles_new_prefixes_gracefully() {
+        // 非法 cron / weekly 表达式 → 不触发（解析失败，时区无关）
+        assert!(!schedule_is_due(true, true, "cron:bad expr", 0, None));
+        assert!(!schedule_is_due(true, true, "weekly:x,y", 0, None));
+        // 未授权 / 停用 → 即使 cron 命中也不触发
+        assert!(!schedule_is_due(false, true, "cron:* * * * *", 0, None));
+        assert!(!schedule_is_due(true, false, "cron:* * * * *", 0, None));
     }
 }

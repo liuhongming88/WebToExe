@@ -19,6 +19,9 @@ const draft = ref({
   prompt: "",
   target: "",
   enabled: true,
+  runType: "prompt",
+  toolName: "",
+  toolInput: "",
 });
 /** 保存错误 */
 const err = ref("");
@@ -31,12 +34,15 @@ function newTask() {
     schedule: "every:30m",
     prompt: "",
     target: "",
+    runType: "prompt",
+    toolName: "",
+    toolInput: "",
     enabled: true,
     lastRunAt: 0,
     lastStatus: "",
     runCount: 0,
   };
-  draft.value = { name: "", schedule: "every:30m", prompt: "", target: "", enabled: true };
+  draft.value = { name: "", schedule: "every:30m", prompt: "", target: "", enabled: true, runType: "prompt", toolName: "", toolInput: "" };
 }
 
 function editTask(t: ScheduleTask) {
@@ -48,7 +54,11 @@ function editTask(t: ScheduleTask) {
     prompt: t.prompt,
     target: t.target,
     enabled: t.enabled,
+    runType: t.runType || "prompt",
+    toolName: t.toolName || "",
+    toolInput: t.toolInput || "",
   };
+  void schedule.loadHistory(t.id);
 }
 
 function cancel() {
@@ -56,14 +66,38 @@ function cancel() {
   err.value = "";
 }
 
+/** 调度表达式校验：every:N / daily:HH:MM / weekly:<day>,<HH:MM> / cron:<5 字段> */
+function validSchedule(s: string): boolean {
+  const v = s.trim();
+  if (/^every:\d+[smhd]$/.test(v)) return true;
+  if (/^daily:\d{1,2}:\d{2}$/.test(v)) return true;
+  if (/^weekly:[0-6],\d{1,2}:\d{2}$/.test(v)) return true;
+  if (/^cron:[0-9*,\-/ ]{5,}$/.test(v) && v.split(/\s+/).length === 6) return true;
+  return false;
+}
+
 async function save() {
   if (!editing.value) return;
-  if (!draft.value.name.trim() || !draft.value.prompt.trim()) {
-    err.value = "任务名与执行指令必填";
+  if (!draft.value.name.trim()) {
+    err.value = "任务名必填";
     return;
   }
-  if (!/^(every:\d+[smhd]|daily:\d{1,2}:\d{2})$/.test(draft.value.schedule.trim())) {
-    err.value = "调度表达式不合法：用 every:30s / every:5m / every:1h / daily:HH:MM（本地时区）";
+  if (draft.value.runType === "tool") {
+    if (!draft.value.toolName.trim()) {
+      err.value = "直调工具需填工具名";
+      return;
+    }
+    if (draft.value.toolInput.trim() && !/^\{[\s\S]*\}$/.test(draft.value.toolInput.trim())) {
+      err.value = "工具入参须是 JSON 对象，如 {\"path\":\"src\"}";
+      return;
+    }
+  } else if (!draft.value.prompt.trim()) {
+    err.value = "执行指令必填（prompt 类型）";
+    return;
+  }
+  if (!validSchedule(draft.value.schedule)) {
+    err.value =
+      "调度表达式不合法：every:30s / every:5m / every:1h / daily:09:30 / weekly:1,09:00（周一到点）/ cron:0 18 * * 1-5（5 字段：分 时 日 月 周）";
     return;
   }
   const task: ScheduleTask = {
@@ -73,6 +107,9 @@ async function save() {
     prompt: draft.value.prompt.trim(),
     target: draft.value.target.trim(),
     enabled: draft.value.enabled,
+    runType: draft.value.runType,
+    toolName: draft.value.toolName.trim(),
+    toolInput: draft.value.toolInput.trim(),
   };
   if (!task.id) task.id = `t_${Date.now().toString(36)}`;
   const ok = await schedule.saveTask(task);
@@ -141,9 +178,26 @@ onMounted(() => {
         </div>
         <div class="sc-field">
           <label>调度表达式</label>
-          <input v-model="draft.schedule" class="an-input" spellcheck="false" placeholder="every:30s / every:5m / every:1h / daily:09:30（本地时区）" />
+          <input v-model="draft.schedule" class="an-input" spellcheck="false" placeholder="every:30s / daily:09:30 / weekly:1,09:00 / cron:0 18 * * 1-5" />
         </div>
         <div class="sc-field">
+          <label>执行方式</label>
+          <select v-model="draft.runType" class="an-input" :disabled="!!schedule.busy">
+            <option value="prompt">prompt（模型回合）</option>
+            <option value="tool">tool（直调工具，不走模型）</option>
+          </select>
+        </div>
+        <template v-if="draft.runType === 'tool'">
+          <div class="sc-field">
+            <label>工具名</label>
+            <input v-model="draft.toolName" class="an-input" spellcheck="false" placeholder="如：list_dir / read_file / grep_files" />
+          </div>
+          <div class="sc-field">
+            <label>入参(JSON)</label>
+            <input v-model="draft.toolInput" class="an-input" spellcheck="false" placeholder='可选，如 {"dir":"src","depth":1}' />
+          </div>
+        </template>
+        <div v-else class="sc-field">
           <label>执行指令</label>
           <textarea v-model="draft.prompt" class="pp-textarea" rows="3" spellcheck="false" placeholder="到点交给智能体执行的指令，如：检查当前项目能否编译" />
         </div>
@@ -168,9 +222,9 @@ onMounted(() => {
         <div v-for="t in schedule.tasks" :key="t.id" class="sc-task">
           <div class="sc-task-head">
             <strong>{{ t.name }}</strong>
-            <span class="mem-ts">[{{ t.schedule }}] · 运行 {{ t.runCount }} 次 · {{ fmtStatus(t) }}</span>
+            <span class="mem-ts">[{{ t.schedule }}]{{ t.runType === "tool" ? " · tool" : "" }} · 运行 {{ t.runCount }} 次 · {{ fmtStatus(t) }}</span>
           </div>
-          <div class="mem-val path">{{ t.prompt }}</div>
+          <div class="mem-val path">{{ t.runType === "tool" ? `工具·${t.toolName || "?"}${t.toolInput ? " " + t.toolInput : ""}` : t.prompt }}</div>
           <div class="sc-actions">
             <button class="btn mini" :disabled="!!schedule.busy" @click="schedule.trigger(t.id)">
               {{ schedule.busy === `trig:${t.id}` ? "…" : "立即触发" }}
@@ -179,7 +233,18 @@ onMounted(() => {
               {{ t.enabled ? "停用" : "启用" }}
             </button>
             <button class="btn mini" :disabled="!!schedule.busy" @click="editTask(t)">编辑</button>
-            <button class="btn mini danger" :disabled="!!schedule.busy" @click="schedule.deleteTask(t.id)">删</button>
+            <button class="btn mini" :disabled="!!schedule.busy" @click="schedule.deleteTask(t.id)">删</button>
+            <button class="btn mini ghost" @click="schedule.loadHistory(t.id)">历史</button>
+          </div>
+          <!-- 执行历史（每任务最近 20 条，Rust 落盘 agent_schedule_history.json） -->
+          <div v-if="schedule.historyByTask[t.id]?.length" class="sc-history">
+            <div v-for="(h, i) in schedule.historyByTask[t.id]" :key="i" class="mem-row">
+              <span class="mem-ts">{{ fmtLogAt(h.at * 1000) }}</span>
+              <span class="mem-key" :style="{ color: h.ok ? 'var(--ok, #6c6)' : 'var(--danger, #f66)' }">
+                {{ h.ok ? "✓" : "✗" }}
+              </span>
+              <span class="mem-val">{{ h.summary }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -198,8 +263,11 @@ onMounted(() => {
       </div>
 
       <p class="mem-empty" style="margin-top: 6px">
-        表达式：<code>every:30s</code> 每 30 秒 · <code>every:5m</code> 每 5 分钟 ·
-        <code>daily:09:30</code> 每天 09:30（本地时区）。Webhook：POST <code>http://127.0.0.1:8792/hook/任务id</code>。
+        表达式：<code>every:30s</code> 每 30 秒 · <code>daily:09:30</code> 每天 09:30 ·
+        <code>weekly:1,09:00</code> 每周一 09:00（day 0-6，0=周日）·
+        <code>cron:0 18 * * 1-5</code> 工作日 18:00（分 时 日 月 周，支持 * */n a-b a,b）。
+        执行方式：<code>prompt</code> 模型回合（默认）/ <code>tool</code> 直调工具（不走模型）。
+        Webhook：POST <code>http://127.0.0.1:8792/hook/任务id</code>。均本地时区。
       </p>
     </div>
   </details>
@@ -240,6 +308,13 @@ onMounted(() => {
   display: flex;
   gap: 6px;
   margin-top: 4px;
+}
+.sc-history {
+  margin-top: 4px;
+  padding: 4px 6px;
+  border-left: 2px solid var(--border, #333);
+  max-height: 160px;
+  overflow-y: auto;
 }
 .pp-textarea {
   width: 100%;

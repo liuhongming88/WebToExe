@@ -286,6 +286,10 @@ export interface AgentScheduleFire {
   name: string;
   prompt: string;
   target: string;
+  /** 执行方式：prompt（模型回合）/ tool（直调工具） */
+  runType: string;
+  toolName: string;
+  toolInput: string;
 }
 export function onAgentScheduleFire(cb: (p: AgentScheduleFire) => void): Promise<() => void> {
   return listen<AgentScheduleFire>("agent-schedule:fire", (e) => cb(e.payload));

@@ -28,8 +28,10 @@ export const useScheduleStore = defineStore("schedule", {
     enabledGlobal: false,
     /** 任务表 */
     tasks: [] as ScheduleTask[],
-    /** 本次运行的触发日志 */
+    /** 触发日志（内存态，仅本次运行；Rust 侧 lastStatus 已持久化） */
     fireLog: [] as ScheduleLogItem[],
+    /** 各任务执行历史（懒加载：SchedulePanel 打开时按 id 拉取） */
+    historyByTask: {} as Record<string, import("../api/modules/schedule").ScheduleHistoryEntry[]>,
     /** 防重复注册 */
     listenerReady: false,
     /** 操作中标记 */
@@ -61,16 +63,38 @@ export const useScheduleStore = defineStore("schedule", {
       await this.load();
     },
 
-    /** fire 处理：主动推送 + 总控派发 + 结果回写 */
+    /** fire 处理：主动推送 + 派发执行（prompt=模型回合 / tool=直调工具）+ 结果回写 */
     async handleFire(p: AgentScheduleFire) {
       const log = useLogStore();
       const toast = useToastStore();
-      log.push("SCHEDULE", `[定时任务 · ${p.name}] ${p.prompt}`, "info");
+      const label = p.runType === "tool" ? `工具·${p.toolName || "?"}` : p.prompt;
+      log.push("SCHEDULE", `[定时任务 · ${p.name}] ${label}`, "info");
       toast.push(`主动任务「${p.name}」已触发执行`, 4000);
       try {
-        const { useOrchestratorStore } = await import("./orchestrator");
-        const ok = await useOrchestratorStore().dispatch(p.prompt);
-        const summary = ok ? "已接管执行" : "总控忙/未接管（可能已有任务在跑）";
+        let ok: boolean;
+        let summary: string;
+        if (p.runType === "tool") {
+          // 确定性轻量任务：直接调工具，不走模型（executeTool 统一入口）
+          let args: Record<string, unknown> = {};
+          if (p.toolInput) {
+            try {
+              args = JSON.parse(p.toolInput) || {};
+            } catch {
+              args = {};
+            }
+          }
+          const { executeTool } = await import("./toolRegistry");
+          const r = await executeTool({ name: p.toolName, args }, {});
+          ok = r.ok === true;
+          summary = ok
+            ? `工具「${p.toolName}」完成（${r.elapsedMs}ms）`
+            : `工具失败：${r.error?.message ?? "未知"}`;
+        } else {
+          const { useOrchestratorStore } = await import("./orchestrator");
+          const ok2 = await useOrchestratorStore().dispatch(p.prompt);
+          ok = ok2;
+          summary = ok2 ? "已接管执行" : "总控忙/未接管（可能已有任务在跑）";
+        }
         await api.scheduleNote(p.id, ok, summary);
         log.push("SCHEDULE", `[定时任务 · ${p.name}] ${summary}`, ok ? "ok" : "warn");
         this.pushLog(p, ok, summary);
@@ -157,6 +181,16 @@ export const useScheduleStore = defineStore("schedule", {
     /** 切换任务启用状态 */
     async toggle(task: ScheduleTask): Promise<void> {
       await this.saveTask({ ...task, enabled: !task.enabled });
+    },
+
+    /** 懒加载某任务执行历史（最多 20 条；失败静默，不阻断面板） */
+    async loadHistory(id: string): Promise<void> {
+      try {
+        const rows = await api.scheduleHistory(id, 20);
+        this.historyByTask = { ...this.historyByTask, [id]: rows };
+      } catch {
+        /* 历史读取失败不影响主流程 */
+      }
     },
   },
 });
