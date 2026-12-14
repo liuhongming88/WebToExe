@@ -1946,6 +1946,22 @@ register(
 
 register(
   {
+    name: "exe_plugin_list",
+    description:
+      "列出本平台已接入的 exe 插件（拖 .exe/.lnk 到窗口自动注册；.lnk 已解析真实路径）。" +
+      "只读、不审批。返回 name / path / source / addedAt。" +
+      "运行请用 open_app（target=插件 path，安全门已有）——本工具只列不跑。",
+    args: {},
+    available: true,
+  },
+  async () => {
+    const { exePluginApi } = await import("../api/modules/exePlugin");
+    return exePluginApi.exePluginList();
+  },
+);
+
+register(
+  {
     name: "list_user_dir",
     description:
       "列用户已知目录（Desktop / Pictures / Documents / Downloads）的文件与子文件夹——「操作桌面软件找素材」的可靠通道。" +
@@ -3429,6 +3445,7 @@ const LOW_RISK_TOOLS = new Set([
   "git_stage", // 只改索引不动工作区，可 git_unstage 撤销
   "git_unstage", // 撤销暂存，不碰文件内容
   "web_search", // 联网搜索：只读，结果仅回灌给模型
+  "exe_plugin_list", // 只读：列出已接入 exe 插件（拖 .exe/.lnk 注册），运行走 open_app
 ]);
 const HIGH_RISK_TOOLS = new Set([
   "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",

@@ -57,6 +57,7 @@ pub mod syntax_check;
 pub mod terminal;
 pub mod toolchain;
 pub mod tray_idle;
+pub mod exe_plugin;
 pub mod tunnel;
 pub mod ui_cloner;
 pub mod ui_tree;

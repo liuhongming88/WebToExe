@@ -111,7 +111,10 @@ windows-sys = { version = "0.59", features = [
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_UI_Accessibility",
+  "Win32_UI_Shell",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_Storage_FileSystem",
   "Win32_System_WinRT",
   # V8.6 看图 OCR 兜底：Windows.Media.Ocr（系统自带 OCR，无第三方依赖）
   "Foundation",

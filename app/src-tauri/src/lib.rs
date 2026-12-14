@@ -844,6 +844,10 @@ pub fn run() {
             agent_schedule::schedule_trigger,
             agent_schedule::schedule_note,
             agent_schedule::schedule_history,
+            // 拖入 exe/快捷方式 → 自动识别路径 → 接入 exe 插件（解析/注册/管理，只读持久化）
+            commands::exe_plugin::exe_plugin_import,
+            commands::exe_plugin::exe_plugin_list,
+            commands::exe_plugin::exe_plugin_delete,
             // 纯库 Office 文档生成：docx / xlsx（不依赖本机 WPS / Office）
             office_kit::office_write_docx,
             office_kit::office_write_xlsx,

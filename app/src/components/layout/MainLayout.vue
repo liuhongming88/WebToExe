@@ -598,6 +598,8 @@ let dragDropUnlisten: (() => void) | null = null;
 
 /** 拖进来的图片扩展名（走多模态视觉分析，暂不自动注入文本） */
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico"]);
+/** 拖入可接入为 exe 插件的扩展名（.exe 本体 / .lnk 快捷方式 → 后端解析真实路径） */
+const EXE_PLUGIN_EXTS = new Set(["exe", "lnk"]);
 /** 支持自动读取并注入的文本/代码文件扩展名 */
 const TEXT_EXTS = new Set([
   "html", "htm", "css", "scss", "less", "js", "jsx", "ts", "tsx", "vue", "svelte",
@@ -607,13 +609,14 @@ const TEXT_EXTS = new Set([
   "sh", "bat", "cmd", "ps1", "sql", "env", "conf", "cfg",
 ]);
 
-function classifyDroppedPath(p: string): "text" | "image" | "dir" | "skip" {
+function classifyDroppedPath(p: string): "text" | "image" | "dir" | "exe-plugin" | "skip" {
   const lastSlash = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
   const name = lastSlash >= 0 ? p.slice(lastSlash + 1) : p;
   // 以 . 结尾或无扩展名 → 判作目录（Windows 上目录也可能以 . 结尾，简单兜底）
   if (!name.includes(".") || name.endsWith(".")) return "dir";
   const dot = name.lastIndexOf(".");
   const ext = name.slice(dot + 1).toLowerCase();
+  if (EXE_PLUGIN_EXTS.has(ext)) return "exe-plugin";
   if (IMAGE_EXTS.has(ext)) return "image";
   if (TEXT_EXTS.has(ext)) return "text";
   return "skip";
@@ -625,11 +628,30 @@ async function handleDroppedFiles(paths: string[]) {
   const messages: string[] = [];
   const dropped: string[] = []; // 成功注入的文件名
   const imagePaths: string[] = []; // 图片路径 → pendingImagePaths
+  const exePlugins: string[] = []; // 成功接入的 exe 插件（提示用）
 
   for (const p of paths) {
     const kind = classifyDroppedPath(p);
     if (kind === "dir") {
       messages.push(`⚠️ 已跳过目录（仅支持单个代码/文本文件）：${p}`);
+      continue;
+    }
+    if (kind === "exe-plugin") {
+      // 🧩 拖入 exe/快捷方式 → 后端解析真实路径 → 接入 exe 插件（注册持久化）
+      try {
+        const { exePluginApi } = await import("../../api/modules/exePlugin");
+        const plugin = await exePluginApi.exePluginImport(p);
+        exePlugins.push(plugin.name);
+        dropped.push(plugin.name);
+        logs.push(
+          "SYS",
+          `🧩 已接入 exe 插件「${plugin.name}」→ ${plugin.path}`,
+          "ok",
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        messages.push(`❌ exe 插件接入失败：${msg}`);
+      }
       continue;
     }
     if (kind === "image") {
@@ -688,7 +710,9 @@ async function handleDroppedFiles(paths: string[]) {
 
   logs.push(
     "SYS",
-    `✅ 已注入 ${contents.length} 个文件${imagePaths.length > 0 ? ` + ${imagePaths.length} 张图片` : ""}到输入框`,
+    `✅ 已注入 ${contents.length} 个文件${imagePaths.length > 0 ? ` + ${imagePaths.length} 张图片` : ""}${
+      exePlugins.length > 0 ? ` + ${exePlugins.length} 个 exe 插件` : ""
+    }到输入框`,
     "ok",
   );
 
