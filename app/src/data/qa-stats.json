@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14 09:57",
+  "generatedAt": "2026-12-14 10:07",
   "rustTests": 1390,
   "rustIgnored": 42,
   "frontendTests": 3107,
@@ -8,20 +8,30 @@
   "toolCount": 62,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 245687,
+  "codeLines": 245759,
   "frontendLines": 120712,
-  "rustLines": 124975,
-  "builtinSkills": 51,
+  "rustLines": 125047,
+  "builtinSkills": 52,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
   "agents": 15,
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1183,
-  "commitsLast7d": 120,
-  "commitsToday": 1,
+  "gitCommits": 1185,
+  "commitsLast7d": 122,
+  "commitsToday": 3,
   "recentCommits": [
+    {
+      "hash": "ec945c6d",
+      "date": "2026-12-14",
+      "subject": "feat(skills): 新增 video-reverse-engineer 内置技能（rea-video 视频逆向拆解/复刻）"
+    },
+    {
+      "hash": "30d9c75e",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 51+80"
+    },
     {
       "hash": "450d8b87",
       "date": "2026-12-14",
@@ -61,16 +71,6 @@
       "hash": "d15f28ea",
       "date": "2026-12-13",
       "subject": "fix(plugins): secret 密钥文件路径穿越校验 + 内置插件写入失败如实上报"
-    },
-    {
-      "hash": "d4ca9e14",
-      "date": "2026-12-13",
-      "subject": "fix(desktop): 注册表 REG_SZ 补终止 NUL / ERROR_MORE_DATA 不当结束 + ps_kill 镜像名比对"
-    },
-    {
-      "hash": "8d47a40b",
-      "date": "2026-12-13",
-      "subject": "fix(gateway): 多端网关 ws 空转/心跳保活/taskId 错位/TASKS 回收 + upstream 中文截断不 panic"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-14",
-      "n": 1
+      "n": 3
     }
   ],
   "tags": [

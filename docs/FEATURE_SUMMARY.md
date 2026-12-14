@@ -159,7 +159,7 @@
 - Rust：`cargo test --all-targets -j 1` **1,390 条 / 0 failed**（1,348 passed + 42 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘。
 - 前端：vitest **3,107 passed / 284 specs**；`vue-tsc --noEmit` 零错误。新增覆盖含只读探针白名单（probe_command 拒绝垫片/管道，仅 .exe）、报告数字出处审计（无出处数字列页脚，且不把 port/exitCode 误判为出处）、工具输出截断保留尾部 + 关键诊断提取、read_file 按行分段（startLine/endLine）。
 - IPC：注册 **432** 条；工具注册表 **62** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool、probe_command 等）。
-- 规模：前端 **119k 行**（106 store / 96 组件 / 23 api 模块）＋ Rust **124k 行**（174 个 `.rs`）；内置技能 51（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。
+- 规模：前端 **119k 行**（106 store / 96 组件 / 23 api 模块）＋ Rust **124k 行**（174 个 `.rs`）；内置技能 52（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。
 - 测试包：9.2.0 NSIS 安装包 **28.00 MiB**，构建后已过 `verify-self-signature` 验签（本地出包只走 `app/scripts/build-release.ps1`）。
 
 ## 十六、已知缺口 / 半截功能（如实记录）
