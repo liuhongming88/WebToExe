@@ -4,6 +4,7 @@
 //         咨询/边界 > 寒暄 > 乱码兜底 > null（交大模型）。
 import { describe, expect, it } from "vitest";
 import { matchQuickReply, QUICK_HELP_TEXT } from "../src/stores/devmodePure";
+import type { QuickReplyAction } from "../src/stores/devmodePure";
 
 describe("秒回层：寒暄（block，不调模型）", () => {
   it("你好 → 拦截回话", () => {
@@ -121,8 +122,68 @@ describe("秒回层：未命中 → null（交大模型）", () => {
     expect(matchQuickReply("把按钮改成圆角")).toBeNull();
     expect(matchQuickReply("修复登录页白屏问题")).toBeNull();
   });
+  it("复合动词不误伤非生成类需求（防过匹配）", () => {
+    expect(matchQuickReply("整理一下游戏列表")).toBeNull();
+    expect(matchQuickReply("弄明白这个项目再说")).toBeNull();
+    expect(matchQuickReply("造个假项目报告")).toBeNull();
+  });
   it("空输入 → null", () => {
     expect(matchQuickReply("")).toBeNull();
     expect(matchQuickReply("   ")).toBeNull();
+  });
+});
+
+describe("秒回层：同类型语句/短语变体都能触发（实测优化）", () => {
+  const cases: Array<[string, QuickReplyAction]> = [
+    // 寒暄变体（语气词/口语）
+    ["您好呀", "block"],
+    ["你好啊", "block"],
+    ["嗨喽", "block"],
+    ["哈喽呀", "block"],
+    ["在不在", "block"],
+    ["还在吗", "block"],
+    ["谢谢您", "block"],
+    ["多谢啦", "block"],
+    ["再见啦", "block"],
+    ["拜拜喽", "block"],
+    ["你是谁呀", "block"],
+    ["在吗？", "block"],
+    ["你好，", "block"],
+    // 任务动词变体（整/弄/来/造 + 量词）
+    ["帮我做个游戏", "passthrough"],
+    ["搞个贪吃蛇", "passthrough"],
+    ["来一个俄罗斯方块", "passthrough"],
+    ["整一个网页", "passthrough"],
+    ["弄个官网", "passthrough"],
+    ["给我做个软件", "passthrough"],
+    ["帮我分析一下代码", "passthrough"],
+    ["看看这个项目", "passthrough"],
+    ["写一个数据大屏", "passthrough"],
+    // 系统控制口语变体
+    ["停一下", "abort"],
+    ["先停", "abort"],
+    ["暂停一下", "abort"],
+    ["取消掉", "abort"],
+    ["算了算了", "abort"],
+    ["清空一下", "reset"],
+    ["重新来", "reset"],
+    ["从头开始", "reset"],
+    // 状态变体
+    ["好了没有", "status"],
+    ["进度怎么样", "status"],
+    ["现在到哪了", "status"],
+    ["太慢了呀", "status"],
+    // 咨询变体
+    ["你都会啥", "block"],
+    ["收费不", "block"],
+    ["要不要钱", "block"],
+    ["你用的啥模型", "block"],
+    // 乱码变体
+    ["qwerty", "block"],
+    ["###", "block"],
+    ["！！！", "block"],
+  ];
+  it.each(cases)("「%s」→ %s", (input, action) => {
+    expect(matchQuickReply(input)?.action).toBe(action);
   });
 });
