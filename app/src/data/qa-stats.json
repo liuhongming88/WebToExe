@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-14 10:36",
-  "rustTests": 1390,
+  "generatedAt": "2026-12-14 11:00",
+  "rustTests": 1392,
   "rustIgnored": 42,
   "frontendTests": 3107,
   "specFiles": 284,
-  "ipcCommands": 432,
-  "toolCount": 62,
+  "ipcCommands": 435,
+  "toolCount": 63,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 245864,
-  "frontendLines": 120712,
-  "rustLines": 125152,
+  "codeLines": 246668,
+  "frontendLines": 120989,
+  "rustLines": 125679,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1188,
-  "commitsLast7d": 125,
-  "commitsToday": 6,
+  "gitCommits": 1190,
+  "commitsLast7d": 127,
+  "commitsToday": 8,
   "recentCommits": [
+    {
+      "hash": "8625d5d5",
+      "date": "2026-12-14",
+      "subject": "feat(video): 视频外部工具 CLI 封装（C 档：pyVideoTrans/rea-video 按钮级调用）"
+    },
+    {
+      "hash": "09a79392",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径 qa-stats/FEATURE_SUMMARY 至技能 54+80"
+    },
     {
       "hash": "be0db894",
       "date": "2026-12-14",
@@ -61,16 +71,6 @@
       "hash": "5157cae7",
       "date": "2026-12-13",
       "subject": "fix(web): orchestrator 后台任务竞态令牌/非 wait 闸门 + 桌面分支状态 + agent 徽标同步 + 部署弹窗单槽兜底 + web"
-    },
-    {
-      "hash": "a6d5f350",
-      "date": "2026-12-13",
-      "subject": "fix(gateway): 会话 TTL 滑动续期/控制帧保活/临时目录清理 + 上游首字超时 + market 后台化 + quota 原子化"
-    },
-    {
-      "hash": "49a325a2",
-      "date": "2026-12-13",
-      "subject": "docs: 同步统计口径 qa-stats/dashboard/FEATURE_SUMMARY 至 3104/1388"
     }
   ],
   "dailyCommits": [
@@ -128,7 +128,7 @@
     },
     {
       "date": "12-14",
-      "n": 6
+      "n": 8
     }
   ],
   "tags": [
@@ -173,12 +173,12 @@
       "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
-  "rustFiles": 174,
+  "rustFiles": 175,
   "stores": 129,
   "components": 98,
-  "apiModules": 26,
+  "apiModules": 27,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（174 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（175 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（284 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
