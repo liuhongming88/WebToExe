@@ -113,7 +113,7 @@ fn dep_of(name: &str, path: Option<PathBuf>, version_args: &[&str]) -> VideoTool
 pub async fn video_tools_probe() -> Result<VideoToolProbe, AppError> {
     let python = super::openmotion::which_bin("python", &["PYTHON_PATH"])
         .or_else(|| super::openmotion::which_bin("python3", &[]));
-    let ffmpeg = super::openmotion::which_bin("ffmpeg", &["FFMPEG_PATH", "FFMPEG_BIN"]);
+    let ffmpeg = super::video::resolve_ffmpeg_bin();
     let rea_video = super::openmotion::which_bin("rea-video", &["REA_VIDEO_PATH"]);
 
     let mut deps = Vec::with_capacity(3);
@@ -237,7 +237,7 @@ pub async fn video_tools_run(
         cmd.current_dir(cwd);
     }
     // 让外部 CLI 找到平台已探测的 ffmpeg（pyVideoTrans / rea-video 都依赖它）
-    if let Some(ff) = super::openmotion::which_bin("ffmpeg", &["FFMPEG_PATH", "FFMPEG_BIN"]) {
+    if let Some(ff) = super::video::resolve_ffmpeg_bin() {
         cmd.env("FFMPEG_PATH", ff);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());

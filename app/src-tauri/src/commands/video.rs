@@ -166,6 +166,19 @@ pub fn probe_deps(root_hint: Option<&Path>) -> VideoDeps {
     }
 }
 
+/// 解析本机 ffmpeg（C 档视频外部工具探测复用）：手填配置 → env/PATH → ffprobe 兄弟互推。
+/// 与 `probe_deps` 的 ffmpeg 解析顺序一致，避免 C 档在「用户经 UI 指定过路径」时误报缺失。
+pub(crate) fn resolve_ffmpeg_bin() -> Option<PathBuf> {
+    let cfg = load_deps_config();
+    configured(&cfg.ffmpeg)
+        .or_else(|| super::openmotion::which_bin("ffmpeg", &["FFMPEG_PATH", "FFMPEG_BIN"]))
+        .or_else(|| {
+            let ffprobe = configured(&cfg.ffprobe)
+                .or_else(|| super::openmotion::which_bin("ffprobe", &["FFPROBE_PATH", "FFPROBE_BIN"]));
+            ffprobe.as_deref().and_then(|p| sibling_of(p, "ffmpeg"))
+        })
+}
+
 /// video_status() —— 前端"视频生成"板块打开时调一次。
 #[tauri::command]
 pub async fn video_status() -> Result<VideoDeps, AppError> {
