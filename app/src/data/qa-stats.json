@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-14 17:16",
-  "rustTests": 1392,
+  "generatedAt": "2026-12-14 19:03",
+  "rustTests": 1397,
   "rustIgnored": 42,
   "frontendTests": 3175,
   "specFiles": 285,
-  "ipcCommands": 435,
+  "ipcCommands": 436,
   "toolCount": 63,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 246856,
-  "frontendLines": 121164,
-  "rustLines": 125692,
+  "codeLines": 247322,
+  "frontendLines": 121296,
+  "rustLines": 126026,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1203,
-  "commitsLast7d": 140,
-  "commitsToday": 21,
+  "gitCommits": 1205,
+  "commitsLast7d": 142,
+  "commitsToday": 23,
   "recentCommits": [
+    {
+      "hash": "0c3bfc18",
+      "date": "2026-12-14",
+      "subject": "feat(schedule): 自动任务增强——cron 5 字段 / weekly / tool 直调 / 历史落盘"
+    },
+    {
+      "hash": "9d032fce",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径至秒回实测优化落地（前端 3175/285、Git 1203）\\n\\nqa:stats 重跑（秒回层 +42 用例）：frontendT"
+    },
     {
       "hash": "bb63c901",
       "date": "2026-12-14",
@@ -61,22 +71,12 @@
       "hash": "f3755d03",
       "date": "2026-12-14",
       "subject": "docs: 同步统计口径 qa-stats/dashboard 至版本统一后"
-    },
-    {
-      "hash": "6ecd25fb",
-      "date": "2026-12-14",
-      "subject": "chore(release): Cargo.lock 同步 web-to-exe 包版本 9.3.0"
-    },
-    {
-      "hash": "0d4bbb58",
-      "date": "2026-12-14",
-      "subject": "chore(release): 全仓版本统一 9.3.0（V9.3）"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-01",
-      "n": 16
+      "n": 8
     },
     {
       "date": "12-02",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-14",
-      "n": 21
+      "n": 23
     }
   ],
   "tags": [
     {
       "tag": "v9.3.0",
       "date": "2026-12-14",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 205 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 207 次提交",
       "untagged": true
     },
     {
