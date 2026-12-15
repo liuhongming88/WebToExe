@@ -37,7 +37,7 @@
 ## 三、核心流水线（需求 → 交付）
 
 1. **需求理解**：意图分类（闲聊 / 普通代码 / 带 UI / 超纲）、交付形态判定（控制台 C++ / 窗口 GUI / Qt / 大屏 Web / Python / 安卓 APK），低置信度弹澄清面板；「我需要一个 XX 系统」这类交付物请求不会被误判成闲聊。
-2. **技能挂载**：9 个内置技能按语义加权匹配（大屏 > Qt > 网页/手机 ≈ Python > 窗口），支持自动 / 手动锁定。
+2. **技能挂载**：54 个内置技能（另含 gamedev 80 子技能）按语义加权匹配（大屏 > Qt > 网页/手机 ≈ Python > 窗口），支持自动 / 手动锁定。
 3. **生成**：网页 RPA 抓码（看门狗 + 断点续写 + 大括号/HTML 完整性安检）或 API 直连；碎片代码先「缝合」再落盘。
 4. **落盘**：整文件写入 + SEARCH/REPLACE 增量补丁（容忍空格缩进差异）。
 5. **编译**：MinGW g++ 13.2.0（控制台 / Win32 GUI / Qt）、PyInstaller、Web→EXE 套壳、H5→APK 套壳。
@@ -46,7 +46,7 @@
 
 ## 四、AI 员工与多智能体
 
-`app/public/agent_registry.json` 注册 6 个内置 Agent：
+`app/public/agent_registry.json` 注册 15 个内置 Agent（下表列核心角色）：
 
 | 员工 | 职责 |
 |---|---|
@@ -58,12 +58,12 @@
 | 网页监工 Agent | 判定网页输出完整性，防提前截断；大屏强制 Web 版产物 |
 
 - **@员工 路由**：`@技能调度 做个大屏` 直接派给对应流水线；插件也可作为员工被 @；未命中友好提示并降级总控。
-- **专家中心（V8.0 补齐）**：6 位内置专家（需求澄清 / 编译 / 界面 / 环境 / 插件 / 安全审查），人设提示词随派发注入，`@编译`、`@安全` 等简称可直接召唤；扩展中心「专家中心」Tab 提供选人 + 下任务的图形入口。
+- **专家中心（V8.0 补齐）**：7 位内置专家（需求澄清 / 编译 / 界面 / 环境 / 插件 / 安全审查 / 文档规范），人设提示词随派发注入，`@编译`、`@安全` 等简称可直接召唤；扩展中心「专家中心」Tab 提供选人 + 下任务的图形入口。
 - 另有页游式「副脑」：网页 AI 失败时本地网关兜底重写。
 
 ## 五、工具系统（主脑可调用能力）
 
-25 个结构化工具（前端 `toolRegistry`）：`list_dir / read_file / grep / write_file / apply_patch / syntax_check / build / compile / run_test / ask_user / finish / load_tool / force_extract_web / wte_fetch / auto_install_exe / scavenge_skill / prompt_search / open_app / move_file / delete_entry / check_env / install_env / analyze_ui_style / read_self_source / apply_self_patch / rollback_self_patch`。
+64 个结构化工具（前端 `toolRegistry`）：`list_dir / read_file / grep / write_file / apply_patch / syntax_check / build / compile / run_test / ask_user / finish / load_tool / force_extract_web / wte_fetch / auto_install_exe / scavenge_skill / prompt_search / open_app / move_file / delete_entry / check_env / install_env / analyze_ui_style / read_self_source / apply_self_patch / rollback_self_patch`。
 
 配套机制：
 - **渐进式披露**：工具分 core / on-demand 两层，`load_tool` 按需拉取完整手册（系统提示只留摘要）。
@@ -94,7 +94,7 @@
 ## 八、扩展中心（主要能力分区）
 
 1. 📦 已安装：运行 / 核验 / 卸载，风险等级标识。
-2. 🧑‍💼 专家中心：6 位内置专家（需求澄清 / 编译 / 界面 / 环境 / 插件 / 安全审查），选人 → 写任务 → 召唤；也可在控制台 `@编译 帮我看报错`。
+2. 🧑‍💼 专家中心：7 位内置专家（需求澄清 / 编译 / 界面 / 环境 / 插件 / 安全审查 / 文档规范），选人 → 写任务 → 召唤；也可在控制台 `@编译 帮我看报错`。
 3. 🔍 发现新技能：按意愿搜 Gitee / GitHub 仓库，一键安装。
 4. ✨ 添加本地技能：网址 → 网页插件 / 软件名 → 吞噬 / 手动封装 EXE / API·MCP 接入。
 5. 📱 手机遥控：扫码配对 + 一键生成手机端 APK + 一键放行防火墙（UAC）。
