@@ -2695,7 +2695,8 @@ const EXE_BLACKLIST: &[&str] = &[
 ];
 
 /// 文件名（去扩展名、小写）是否命中系统高危黑名单（安全红线①）。
-fn is_blacklisted_exe(file_name: &str) -> bool {
+/// pub(crate)：exe_plugin 拖入导入也复用同一黑名单（V9.3.1 补齐 exe 插件导入侧拦截）。
+pub(crate) fn is_blacklisted_exe(file_name: &str) -> bool {
     let stem = file_name
         .rsplit_once('.')
         .map(|(s, _)| s)

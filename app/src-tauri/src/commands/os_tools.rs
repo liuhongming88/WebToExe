@@ -494,7 +494,7 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// 允许打开的应用白名单（大小写不敏感，按 exe 名匹配）
 const OPEN_WHITELIST: &[&str] = &[
     "chrome", "msedge", "firefox", "notepad", "explorer", "calc", "mspaint", "code", "trae",
-    "cursor", "wt", "cmd",
+    "cursor", "wt",
 ];
 
 /// `os_open_app({ target, args? })`：启动外部应用。
@@ -987,5 +987,20 @@ mod tests {
         assert_eq!(err.code, "REDLINE_FORBIDDEN");
         assert!(dir.exists(), "批量删除红线必须拦在落盘之前");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// V9.3.1：`cmd` 已从 open_app 白名单移除（LOLBin），但常规应用保留。
+    #[test]
+    fn open_whitelist_excludes_cmd_lolbin() {
+        let base_of = |t: &str| t.trim_end_matches(".exe").to_lowercase();
+        // cmd 必须不在白名单（open_app 不得直接拉起命令解释器）
+        assert!(!OPEN_WHITELIST.contains(&base_of("cmd").as_str()));
+        assert!(!OPEN_WHITELIST.contains(&base_of("cmd.exe").as_str()));
+        assert!(!OPEN_WHITELIST.contains(&base_of("powershell").as_str()));
+        // 常规应用仍放行
+        assert!(OPEN_WHITELIST.contains(&base_of("chrome").as_str()));
+        assert!(OPEN_WHITELIST.contains(&base_of("notepad").as_str()));
+        assert!(OPEN_WHITELIST.contains(&base_of("explorer").as_str()));
+        assert!(OPEN_WHITELIST.contains(&base_of("code").as_str()));
     }
 }

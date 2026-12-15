@@ -9,7 +9,10 @@
 //!   - 运行复用既有 `open_app`（安全门已有），本模块不新开高危工具。
 //!
 //! 安全：只读注册表（持久化 JSON）+ 只读路径解析，无写盘/执行；执行走 open_app 安全门。
+//! V9.3.1 补齐导入侧零拦截：接入前经 `reject_reason`（复用 plugins.rs `is_blacklisted_exe`）
+//! 拦截 cmd/powershell/regedit 等 LOLBins，命中即拒绝并返回 `EXE_PLUGIN_BLACKLISTED`。
 
+use crate::commands::plugins::is_blacklisted_exe;
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -72,6 +75,25 @@ pub(crate) fn is_exe_path(p: &str) -> bool {
 /// 归一化绝对路径（保留原始大小写，仅规范化分隔符）。
 fn normalize_path(p: &str) -> String {
     std::path::Path::new(p).to_string_lossy().to_string()
+}
+
+/// 纯逻辑：可执行文件是否命中系统高危黑名单（LOLBins），返回拒绝原因。
+/// 返回 None 表示放行。复用 plugins.rs 的 `is_blacklisted_exe`（同一黑名单，导入侧零拦截补齐）。
+/// 只对 `.exe` 文件判定（非 .exe 不误伤；调用点已保证传入的是 .exe/.lnk 解析后的目标）。
+/// 可单测。
+pub(crate) fn reject_reason(path: &str) -> Option<&'static str> {
+    if !path.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    if is_blacklisted_exe(&file_name) {
+        Some("命中系统高危黑名单（命令解释器/脚本宿主/LOLBins），禁止接入")
+    } else {
+        None
+    }
 }
 
 /// 解析 `.lnk` 快捷方式 → 真实目标路径（Win32 COM IShellLink；非 Windows / 失败返回 Err）。
@@ -142,6 +164,13 @@ pub async fn exe_plugin_import(raw_path: String) -> Result<ExePlugin, AppError> 
     };
 
     let path = normalize_path(&real);
+    // 安全红线：导入侧拦截高危可执行（cmd/powershell/regedit 等 LOLBins），命中即拒绝。
+    if let Some(reason) = reject_reason(&path) {
+        return Err(AppError::new(
+            "EXE_PLUGIN_BLACKLISTED",
+            format!("已拒绝接入：{reason}（{path}）"),
+        ));
+    }
     let meta = std::fs::metadata(&path)
         .map_err(|e| AppError::internal().with_detail(format!("文件不可访问：{path}（{e}）")))?;
     if !meta.is_file() {
@@ -221,5 +250,28 @@ mod tests {
     #[test]
     fn normalize_path_keeps_case() {
         assert_eq!(normalize_path("C:\\Program Files\\Tool\\a.exe"), "C:\\Program Files\\Tool\\a.exe");
+    }
+
+    #[test]
+    fn reject_reason_blocks_lolbins() {
+        // 高危黑名单（LOLBins）必须拒绝
+        assert!(reject_reason("C:\\Windows\\System32\\cmd.exe").is_some());
+        assert!(reject_reason("C:\\Windows\\System32\\powershell.exe").is_some());
+        assert!(reject_reason("C:\\Windows\\System32\\regedit.exe").is_some());
+        assert!(reject_reason("C:\\Windows\\System32\\rundll32.exe").is_some());
+        assert!(reject_reason("C:\\Windows\\System32\\taskkill.exe").is_some());
+        // 大小写不敏感
+        assert!(reject_reason("C:\\x\\CMD.EXE").is_some());
+        // 只有文件名也命中（不带路径）
+        assert!(reject_reason("cmd.exe").is_some());
+    }
+
+    #[test]
+    fn reject_reason_allows_normal_exe() {
+        assert!(reject_reason("C:\\Apps\\MyTool\\mytool.exe").is_none());
+        assert!(reject_reason("C:\\Program Files\\Notepad++\\notepad++.exe").is_none());
+        assert!(reject_reason("C:\\x\\app.exe").is_none());
+        // 非 .exe 扩展名（即使名字像 cmd）不误伤
+        assert!(reject_reason("C:\\x\\cmd.txt").is_none());
     }
 }

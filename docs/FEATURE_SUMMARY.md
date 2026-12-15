@@ -79,7 +79,7 @@
 4. **API / MCP**：填 REST 地址或 MCP 启动命令，自动生成 plugin.json + 适配器；Key 走 DPAPI 加密落盘（secrets/<id>.bin），绝不明文。
 
 - 插件契约：`%APPDATA%/WebToExeLhm/plugins/<id>/`、plugin.json、JSON-RPC / NDJSON、进程池（LRU 3 个）、看门狗超时强杀。
-- 安全：23 项 LOLBins 黑名单（cmd/powershell/regedit…）、风险插件标红 + 运行前二次确认、非官方来源提示。
+- 安全：23 项 LOLBins 黑名单（cmd/powershell/regedit…）、风险插件标红 + 运行前二次确认、非官方来源提示。V9.3.1 补齐：拖入 exe/快捷方式接入（`exe_plugin_import`）也走同一黑名单——命中 cmd/powershell/regedit 等**导入即拒绝**；`open_app` 拉起任意可执行文件路径（含 exe 插件）前弹黄卡确认，`cmd` 已从 open_app 白名单移除。
 
 ## 七、内嵌统一算力网关
 

@@ -2608,6 +2608,18 @@ register(
   },
 );
 
+/**
+ * 纯逻辑：open_app 的 target 是否属于「可执行文件路径」（外来代码，运行前需黄卡确认）。
+ * 白名单应用名（chrome/notepad/explorer 等裸名）不含路径分隔符 / 可执行扩展名 → false；
+ * 拖入的 exe 插件路径、用户目录下的 .exe/.bat/.cmd/.ps1 等 → true。可单测。
+ */
+export function isExecutablePathTarget(target: string): boolean {
+  const t = target.trim().toLowerCase();
+  if (!t) return false;
+  if (t.includes("\\") || t.includes("/")) return true;
+  return /\.(exe|com|bat|cmd|ps1|scr|msi|hta)$/.test(t);
+}
+
 register(
   {
     name: "open_app",
@@ -2624,6 +2636,18 @@ register(
     const target = str(args, "target");
     const argsText = typeof args.args === "string" && args.args.trim() ? args.args.trim() : "";
     const extra = argsText ? argsText.split(/\s+/).filter(Boolean) : undefined;
+    // 运行侧安全（V9.3.1 补齐）：白名单应用名（chrome/notepad/explorer 等）直接放行；
+    // 任意可执行文件路径（含拖入的 exe 插件、用户目录下的 .exe）是「运行外来代码」，
+    // 必须过黄卡确认——否则 auto 模式下 medium 风险的 open_app 静默拉起任意 exe。
+    if (isExecutablePathTarget(target) && ctx.confirmToolRun) {
+      const ok = await ctx.confirmToolRun(
+        "open_app",
+        { target, args: argsText },
+        "high",
+        `运行外部可执行文件：${target}`,
+      );
+      if (!ok) throw toolError("TOOL_DENIED", `用户拒绝运行：${target}`);
+    }
     return api.osOpenApp(target, extra, ctx.root);
   },
 );
