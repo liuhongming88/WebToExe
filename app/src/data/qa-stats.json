@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14 20:25",
+  "generatedAt": "2026-12-15 12:43",
   "rustTests": 1399,
   "rustIgnored": 42,
   "frontendTests": 3175,
@@ -18,10 +18,25 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1207,
-  "commitsLast7d": 144,
-  "commitsToday": 25,
+  "gitCommits": 1210,
+  "commitsLast7d": 125,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "dac96a92",
+      "date": "2026-12-15",
+      "subject": "chore(release): 全仓版本统一 9.3.1"
+    },
+    {
+      "hash": "0352f23a",
+      "date": "2026-12-15",
+      "subject": "docs(summary): 修正 FEATURE_SUMMARY 正文陈旧统计数字"
+    },
+    {
+      "hash": "28404170",
+      "date": "2026-12-14",
+      "subject": "docs: 同步统计口径至 exe 插件接入落地（Rust 1399、IPC 439、工具 64）\\n\\nqa:stats 重跑（exe_plugin +2 单"
+    },
     {
       "hash": "302ec197",
       "date": "2026-12-14",
@@ -56,31 +71,12 @@
       "hash": "bb61b414",
       "date": "2026-12-14",
       "subject": "docs: 同步统计口径 qa-stats/dashboard 至秒回层落地"
-    },
-    {
-      "hash": "64af929c",
-      "date": "2026-12-14",
-      "subject": "feat(dev): 用户交付消息框内置 L1 秒回/路由拦截层（常用聊天秒回，不连大模型）"
-    },
-    {
-      "hash": "ff0868a1",
-      "date": "2026-12-14",
-      "subject": "docs(release): V9.3 交付版报告"
-    },
-    {
-      "hash": "a60eb6ed",
-      "date": "2026-12-14",
-      "subject": "chore(release): 正式配置 9.3.0 产物签名对齐（opt=2+LTO）+ 统计同步"
     }
   ],
   "dailyCommits": [
     {
-      "date": "12-01",
-      "n": 5
-    },
-    {
       "date": "12-02",
-      "n": 11
+      "n": 7
     },
     {
       "date": "12-03",
@@ -128,14 +124,18 @@
     },
     {
       "date": "12-14",
-      "n": 25
+      "n": 26
+    },
+    {
+      "date": "12-15",
+      "n": 2
     }
   ],
   "tags": [
     {
-      "tag": "v9.3.0",
-      "date": "2026-12-14",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 209 次提交",
+      "tag": "v9.3.1",
+      "date": "2026-12-15",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 212 次提交",
       "untagged": true
     },
     {
