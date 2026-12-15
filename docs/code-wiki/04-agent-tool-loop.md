@@ -15,6 +15,11 @@
 | 运维 | `healer.ts` | 自举修复（总控授权后才动工） |
 | 档案管理员 | `memory.ts` | 长期记忆沉淀与唤醒 |
 | 参谋 | `scout.ts` | 判断通道与路线（开发者模式才真调模型） |
+| 总经理 / 员工（V9.2+） | `office*.ts` + `experts.rs` | 按职责/inputs/outputs/skills 分派 TaskStep，阶段验收后交棒下一员工 |
+| 圆桌专家（V9.3） | `roundtable*.ts` + `roundtable.rs` | 主持人 + 多专家发言、首轮生成、结论汇总 |
+| 调度员（V9.3） | `agentSchedule.ts` + `agent_schedule.rs` | 按定时/周期/手动事件触发无人值守任务 |
+
+组织口径（qa:stats）：**15 个 AI 员工 / 16 位领域专家 / 3 个专家团队 / 5 层组织架构**。用户用 `@员工` 点名时走独立直连通道，跳过办公室自动选人；未经授权不得静默改派。
 
 ## 2. 唯一需求入口
 
@@ -206,7 +211,8 @@ build.start
 
 L6 分两层：
 - **编排层**：`managerAgent.ts` 判角色 → 计划链 → 按角色注入规范/工具 → 失败换角色 → 聚合；
-- **循环内核层**：`kernel/`（`TaskBudget` 轮次/墙钟/Token/金额 + `Reflector` 阶梯 + `TaskLedger` JSONL）。
+- **循环内核层**：`kernel/`（`Driver`、`TaskBudget` 轮次/墙钟/Token/金额 + `Reflector` 阶梯 + `TaskLedger` JSONL）。
+- **主循环现状（V9.2/9.3）**：生产侧仅保留 `brain` 异步循环与 `kernel::Driver`；旧的 `LoopKernel` / `run_loop` / `brain_build` 死代码已删除，不再有双实现。
 
 V9.0 关键修复：**账本与 L6 开关解耦**。
 - 以前 `budget.json enabled=false`（默认）时，`record_kernel_ledger_at` 直接 return，账本永远是空的；
@@ -276,4 +282,12 @@ V8.5 修复：`agent.routeAndSend` 在意图接收、编译中、编译完成/�
 3. **工具循环依赖模型 function calling**：小模型不吐 tool_calls 时依赖 `salvageToolCalls` 与代码块降级。
 4. **`agent.ts` 过大**：约 6000 行，抓码/编译/修复/站点切换全在一个 store，后续应按阶段拆分。
 5. **多端协同主脑桥**：桥内实现仍是兜底编译（见 07），并未真正把手机任务转进本地 orchestrator。
-6. **意图理解上限**：规则 + 可选副脑/免费池兜底，复合意图不拆、验收项来自模板。逐级判定与修复清单见 [12 L6 意图理解评估与 V9.0 差距](12-l6-intent-v9-gap.md)。
+6. **意图理解上限**：规则 + 可选副脑/免费池兜底；复合需求在 V9.2+ 由办公室/TaskStep 拆分，但单轮自然语言歧义仍需澄清。逐级判定与修复清单见 [12 L6 意图理解评估与 V9.0 差距](12-l6-intent-v9-gap.md)。
+
+## 10. V9.3 工具与技能挂载增量
+
+- **工具数**：`toolRegistry.ts` 注册 **64** 个工具（新增文档/PDF/海报、定时任务、专家咨询、exe 插件相关工具）；完整清单以注册表为准。
+- **技能数**：内置 **54** 个技能（`BUILTIN_SKILL_VERSION = 23`），另有工程技能、开发专家技能与 **80** 个游戏开发技能按需挂载。
+- **挂载规则**：重复能力不重复接入；技能正文按需读取，不整份塞入上下文；主脑 tier 固定 `on-demand`，平时不占基础 Token。
+- **并行约束**：多任务并行在 `orchestrator.ts` 做 fail-closed 阻断；隔离项目根、上下文、产物路径、预算与执行状态，无冲突才并行分派。
+- **自愈/验收**：阶段验收通过才交棒；工具参数缺失等内部错误由前端拦截为友好文案或折叠到执行日志，主面板不展示底层报错刷屏。

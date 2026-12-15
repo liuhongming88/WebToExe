@@ -27,9 +27,10 @@ npm run dev                        # 仅前端 Vite，http://localhost:1420
 ```bash
 cd app
 npm run build                      # gen-qa-stats + vue-tsc --noEmit + vite build
-npm test                           # vitest run（186 个 spec / 1900 个 it）
+npm test                           # vitest run（285 个 spec / 3175 个 it，qa-stats 口径）
 cd src-tauri
-cargo test --lib                   # Rust 单元测试（1002 #[test] + 63 #[tokio::test]）
+cargo test --lib                   # Rust 测试（qa-stats：1399 个，含 #[ignore] 42）
+cargo test --all-targets -j 1      # 提交前完整跑法：-j 1 串行编译，避免 rustc 内存峰值崩溃
 cargo build --release              # 仅 Rust
 ```
 
@@ -159,6 +160,11 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 ### Q13：API 一直 402 / 429，任务失败
 
 - V9.0 起底层 402/429/5xx 由巡航调度吞掉：402 冷却 30 分钟、429/5xx 冷却 5 分钟，并自动切下一个健康节点；
+- V9.3.x 排障补充：
+  - 自动任务不触发 → 检查「自动任务」总开关、任务启用状态及 `%APPDATA%/WebToExeLhm/` 下调度持久化文件；调度器在网关启动后常驻。
+  - 办公室任务停在 blocked → 看该 TaskStep 缺什么（工具/环境/权限/上游产物），先解除阻塞，不允许盲生成。
+  - exe 插件被拒 → 命中 LOLBins 黑名单（导入即拒，属安全设计）；正常 exe 需先经路径识别与契约登记。
+  - 圆桌/专家无输出 → 检查专家配置与模型通道；圆桌日志已并入专家分页，旧路由会自动跳转。
 - 若全灭，控制台会显示友好提示，不会把 402 原文抛给用户；
 - 打开「扩展中心 → 🚀 巡航引擎」看事件流与冷却节点，点「一键复探」或「立即扫描全网池子」；
 - 仍持续失败时绑定自有 Key 兜底（扩展中心 → 模型源）。
@@ -182,12 +188,13 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 8. 配置 `TAURI_SIGNING_PRIVATE_KEY`，验证自动更新链路。
 9. 真机验证：启动、专业模式抓码、开发者工具闭环、网关、手机遥控、更新。
 
-## 8. 测试现状（2026-11-22 静态盘点）
+## 8. 测试现状（2026-12-15，qa-stats 口径）
 
 | 套件 | 结果 |
 |---|---|
-| `cargo test --lib` | 1002 个 `#[test]` + 63 个 `#[tokio::test]`（静态盘点；实际通过数随版本变化） |
-| `vitest run` | 186 个 spec、1900 个 `it()`（静态盘点；实际通过数随版本变化） |
+| `cargo test --lib` | 1399 个 Rust 测试（其中 `#[ignore]` 42；`--all-targets` 请加 `-j 1`） |
+| `vitest run` | 285 个 spec、3175 个 `it()`（磁盘当前 287 个 spec 文件） |
+| 统计生成 | `npm run qa:stats` → `app/src/data/qa-stats.json`（IPC 439 / 工具 64 / 技能 54 v23 / 代码 247,619 行） |
 
 > 测试 exe 启动即报 `0xc0000139` 的修复：tauri 导入 comctl32 v6 的 `TaskDialogIndirect`，
 > 但单元测试 harness 默认没有 v6 清单。`build.rs` 已把 `resource.lib` 的搜索路径加入，

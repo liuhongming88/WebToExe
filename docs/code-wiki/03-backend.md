@@ -2,29 +2,39 @@
 
 ## 1. 模块地图
 
-`app/src-tauri/src/lib.rs:3-28` 声明了全部模块：
+`app/src-tauri/src/lib.rs` 声明了全部模块（当前源文件 **176 个 `.rs`**，命令子模块 **64 个**）：
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
 | `builder` | `builder/*` | C++17 / Python / Web 套壳 / APK / 依赖部署 / yield 输出 |
-| `brain` | `brain.rs`（378KB） | 模型配置、chat / stream、tool_calls、路由、审查、测试生成 |
-| `orchestrator` | `orchestrator.rs`（134KB） | 主脑协议循环（纯核心，可单测） |
-| `commands` | `commands/*`（52 个子模块） | 283 个 Tauri IPC handler（含 V9.0 `commands/cruise.rs`、L6 账本汇总） |
-| `gateway` | `gateway/*` | 内嵌 axum 网关、调度、健康、WS、完整性、V9.0 `cruise.rs` 免费算力巡航 |
-| `security` | `security/*` | 项目根校验、审批门、契约预检 |
-| `skills` | `skills.rs`（182KB） | 内置技能、外部技能安装、Gitee/GitHub 搜索 |
-| `plugin_runtime` | `plugin_runtime.rs`（108KB） | 插件 JSON-RPC over stdio、进程看门狗 |
-| `memory` | `memory.rs` | 长期记忆（环境/偏好/修复） |
+| `brain` | `brain.rs` | 模型配置、chat / stream、tool_calls、路由、审查、测试生成 |
+| `orchestrator` | `orchestrator.rs` | 多智能体总控协议（TaskStep / 分派 / 交棒 / 验收）；生产主循环为 brain 异步循环 + `kernel::Driver` |
+| `kernel` | `kernel/*` | Driver、TaskBudget、TaskLedger、Reflector、limits 等循环内核组件 |
+| `commands` | `commands/*`（64 个子模块） | **439 个** Tauri IPC handler（含巡航、exe 插件、自动任务、圆桌、Office/PDF/海报等） |
+| `gateway` | `gateway/*` | 内嵌 axum 网关（11 条路由）、多源调度、健康、WS、手机遥控、免费算力巡航 |
+| `security` | `security/*` | 项目根校验、审批门（一次性 Token）、契约预检 |
+| `skills` | `skills.rs` + `skills/builtin_docs.rs` | 内置技能 54 个（v23）、外部技能安装、Gitee/GitHub 搜索 |
+| `eng_skills` / `dev_expert_skills` / `gamedev_skills` | 同名 `.rs` | 工程技能、开发专家技能、游戏开发 80 技能包 |
+| `skill_brain` | `skill_brain.rs` | 技能路由大脑：按需求推荐/挂载技能 |
+| `plugin_runtime` | `plugin_runtime.rs` | 插件 JSON-RPC over stdio、进程池 LRU、看门狗、权限与沙箱 |
+| `memory` / `hindsight` | `memory.rs` / `hindsight.rs` | 长期记忆（环境/偏好/修复）与历史回溯摘要 |
 | `toolchain` | `toolchain/*` | MinGW/Qt/Node/Python 检测、安装、清单校验 |
+| `experts` / `roundtable` | `experts.rs` / `roundtable.rs` | 内建专家库（16 专家 / 3 团队）与圆桌多专家讨论 |
+| `agent_schedule` | `agent_schedule.rs` | 自动任务调度（持久化、定时/间隔触发、历史备注） |
+| `office_kit` / `pdf_kit` / `poster_kit` | 同名 `.rs` | docx/xlsx/pptx 读写、PDF 文本抽取、海报导出 PDF |
+| `exe_analysis` / `commands/exe_plugin.rs` | — | exe/快捷方式路径识别、插件化接入、LOLBins 拦截 |
+| `model_stats` | `model_stats.rs` | 模型调用次数/耗时/Token/金额统计 |
 | `reports` | `reports.rs` | 联邦自进化上报与下行应用 |
-| `publish` | `publish.rs` | Gitee 发布 |
+| `publish` / `gitee_tokens` | — | Gitee Release 发布与令牌管理 |
 | `bootstrap` | `bootstrap.rs` | 源码自举配置、补丁应用、回滚 |
 | `crash_diag` | `crash_diag.rs` | 崩溃诊断 |
 | `clipboard_watch` | `clipboard_watch.rs` | 按需读取剪贴板代码 |
-| `web_sites` | `web_sites.rs` | 网页 AI 站点适配器清单 |
-| `web_acquire` | `commands/web_acquire.rs` | 10 个开源采集引擎的统一探测与路由 |
-| `ext_env` / `qt` | `ext_env.rs` / `qt.rs` | 扩展环境变量、Qt 环境 |
+| `web_sites` / `web_acquire` | — | 网页 AI 站点适配器清单；10 个开源采集引擎的统一探测与路由 |
+| `ext_env` / `qt` | — | 扩展环境变量、Qt 环境 |
 | `updater_manifest` | `updater_manifest.rs` | 自动更新清单生成与 Gitee 写入 |
+| `anthropic` | `anthropic.rs` | Anthropic / Claude 协议适配 |
+| `personality` | `personality.rs` | 人物性格/语气配置 |
+| `kid_games` | `kid_games.rs` | 儿童模式内置小游戏后端 |
 
 ## 2. 全局状态
 
@@ -46,7 +56,7 @@ pub struct AppState {
 
 ### 3.1 注册
 
-全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **283 个** handler；前端 `api/` 层共 **325 处** `invoke()` 调用。按领域分组：
+全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **439 个** handler（Rust 源文件 176 个）；前端统一经 `app/src/api/` 封装调用。按领域分组：
 
 | 分组 | 代表命令 |
 |---|---|
@@ -58,6 +68,10 @@ pub struct AppState {
 | 网关 | `gateway_upstreams_get/save`、`gateway_external_key_get/rotate`、`proxy_gateway_get`、`gateway_provider_health`、`remote_access_get/set` |
 | L6 循环内核 | `kernel_limits`、`kernel_set_enabled`、`kernel_ledger_recent`、`kernel_ledger_summary`（近 24h 汇总） |
 | 免费算力巡航（V9.0） | `cruise_status`、`cruise_scan_now`、`cruise_probe`、`cruise_events`、`cruise_claim`、`cruise_claim_report` |
+| 自动任务（V9.3） | `schedule_list/add/update/remove/toggle/run_now/logs/remark` |
+| 办公室 / 圆桌 / 专家（V9.2–9.3） | `office_*`、`roundtable_*`、`experts_*`、`employee_*` |
+| 文档 / 图像工具箱（V9.1–9.2） | `office_read`、`office_write`、`pdf_extract_text`、`poster_export_pdf` |
+| exe 插件（V9.3） | `exe_to_plugin`、`inspect_exe_plugin`、`list_exe_plugins` |
 | 插件 / 技能 | `get_plugins`、`install_plugin_zip`、`exe_to_plugin`、`web_to_plugin`、`api_to_plugin`、`scavenge_skill`、`dsh_market_*`、`mcp_preset_*` |
 | 桌面自动化 | `computer_click`、`computer_type_text`、`computer_key_press`、`computer_key_chord`、`computer_foreground_window`、`computer_clipboard_write`、`desktop_snapshot`、`desktop_find`、`desktop_click_ref`、`desktop_type_ref` |
 | 环境 / 工具链 | `get_toolchain_status`、`install_toolchain`、`get_env_health`、`fix_all_env`、`install_missing_env` |

@@ -39,7 +39,7 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
 │  │    ├─ /v1/chat/completions 多源聚合 + 降级                │
 │  │    ├─ /v1/ws 多端协同 WebSocket                           │
 │  │    ├─ /v1/mobile 手机静态页                               │
-│  │    └─ V9.0 巡航引擎（6h 雷达 / 3min 复探 / 402·429 冷却） │
+│  │    └─ 免费算力巡航（6h 雷达 / 3min 复探 / 402·429 冷却）  │
 │  └─ 子进程：g++ / windres / PyInstaller / 插件 stdio         │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -58,11 +58,14 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
            │  api.*()（app/src/api/invoke.ts）
 IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
            │  #[tauri::command]
-命令层    app/src-tauri/src/commands/*（283 个 handler / 52 个模块）
+命令层    app/src-tauri/src/commands/*（64 个模块；lib.rs 注册 439 个 IPC handler）
            │
 领域层    brain（模型） / builder（构建） / gateway（网关）
-          gateway::cruise（V9.0 免费算力巡航）
+          gateway::cruise（免费算力巡航）
           skills / plugin_runtime / memory / security / toolchain
+          agent_schedule（自动任务） / roundtable（圆桌专家） / experts（专家库）
+          office_kit / pdf_kit / poster_kit（文档与图像工具箱）
+          skill_brain / hindsight / model_stats / publish / evolve
            │
 系统层    g++ / windres / PyInstaller / Edge WebView2 / Win32 / UIA
 ```
@@ -150,6 +153,7 @@ commands::build::start_build
    - `brain::heal_persisted_local_endpoints()` 归一历史顺延端口；
    - 启动内嵌网关（`WTE_GATEWAY=off` 可关闭）+ 插件市场轮询；
    - 网关启动后调用 `gateway::cruise::spawn_cruise()`：90s 后首次雷达，之后每 6h；每 3min 复探冷却节点；
+   - 自动任务调度器（`agent_schedule`）：按持久化任务表定时/间隔触发无人值守任务；
    - 联邦自愈下拉：拉取 `reports-index.json` → minisign 验签 → 白名单热重载；
    - 写入内置技能 / 内置插件；
    - 清洗失效环境缓存（`envs.json` / `env_memory.json` / `env-index.json`）；
@@ -169,18 +173,18 @@ WebToExe 工业级多智能体工作台/
 │  │  ├─ App.vue                根组件：主题、模式、首帧回执、事件绑定
 │  │  ├─ router.ts              /（工作台）/settings
 │  │  ├─ api/                   invoke.ts / events.ts / govern.ts
-│  │  ├─ stores/                79 个 Pinia store（见 02-frontend.md）
+│  │  ├─ stores/                129 个 Pinia store（qa:stats 口径，见 02-frontend.md）
 │  │  ├─ components/            布局 / 工作台 / 代码 / 技能 / 生态组件
 │  │  ├─ utils/                 意图契约 / 接缝门禁 / 独立验证等纯函数
 │  │  └─ data/                  内置技能排名等静态数据
-│  ├─ tests/                    186 个 Vitest 测试文件
+│  ├─ tests/                    285 个 Vitest spec / 3175 个 it()
 │  └─ src-tauri/
 │     ├─ src/
 │     │  ├─ lib.rs              模块声明 / AppState / 命令注册 / 启动
 │     │  ├─ brain.rs            模型调用（chat / stream / tool_calls）
 │     │  ├─ orchestrator.rs     主脑协议循环（纯核心，可测）
 │     │  ├─ builder/            cpp17 / python / web_exe / apk / dep_fetch
-│     │  ├─ commands/           283 个 IPC handler（52 个子模块）
+│     │  ├─ commands/           64 个子模块（lib.rs 注册 439 个 IPC handler）
 │     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度 + cruise 巡航引擎
 │     │  ├─ security/           项目根校验 + 审批门
 │     │  ├─ skills.rs           内置技能 + 外部技能安装
@@ -202,10 +206,23 @@ WebToExe 工业级多智能体工作台/
 
 | 取舍 | 现状 | 影响 |
 |---|---|---|
-| 一条命令一个文件 vs 合并 | 命令按领域拆成 52 个模块，`project.rs` 233KB、`plugins.rs` 210KB、`brain.rs` 378KB 偏大 | 可维护性下降，后续应按子域再拆 |
+| 一条命令一个文件 vs 合并 | 命令按领域拆成 64 个模块，`project.rs`、`plugins.rs`、`brain.rs` 等单文件仍偏大 | 可维护性下降，后续应按子域再拆 |
 | 前端意图 vs 后端意图 | 主入口统一在 `requirement.analyzeIntent`，后端 `brain::route_intent` 仅辅助 | 避免多套规则打架，但前后端仍有两套提示词需同步 |
 | 网页 RPA vs API | 专业模式白嫖网页，开发者模式走网关 | 网页侧不稳定因素多（限流/验证码/截断），需要多重兜底 |
 | 演示态 vs 真实链路 | 多端协同已有主脑桥，但桥内实现仍是兜底编译 | 功能“接通”但未真正执行用户 prompt，见 07 审计 |
+
+## 9.1 V9.3.1 新增系统（增量架构）
+
+| 系统 | 前端入口 | 后端模块 | 作用 |
+|---|---|---|---|
+| 自动任务调度 | `stores/agentSchedule.ts` + `api/modules/schedule.ts` | `agent_schedule.rs` | 定时/周期/手动触发无人值守任务，历史与备注持久化 |
+| 多智能体办公室 | `components/hub/*`、`stores/office*.ts` | `experts.rs`、`orchestrator.rs`、`brain.rs` | 意图探员 → 主脑 → 总经理 → 员工分派与实时看板（15 员工 / 16 专家 / 3 团队 / 5 层） |
+| 圆桌专家 | 圆桌日志并入专家分页 | `roundtable.rs` | 主持人 + 多专家讨论、发言队列与首轮生成 |
+| 文档/图像工具箱 | 工艺/海报/表格面板 | `office_kit.rs`、`pdf_kit.rs`、`poster_kit.rs` | docx/xlsx/pptx 读写、PDF 文本抽取、海报导出 PDF |
+| exe 插件接入 | 拖入 exe/快捷方式 | `commands/exe_plugin.rs`、`exe_analysis.rs` | 自动识别路径并注册为插件；LOLBins 黑名单导入即拒 |
+| 模型与成本统计 | 设置页统计卡片 | `model_stats.rs`、`kernel::TaskLedger` | 模型调用次数/耗时/Token/金额汇总 |
+| 技能大脑与三套技能包 | 技能库 | `skill_brain.rs`、`eng_skills.rs`、`dev_expert_skills.rs`、`gamedev_skills.rs` | 内置 54 技能 v23 + 游戏开发 80 技能 + 工程/开发专家技能 |
+| 发布与报告 | 发布面板 | `publish.rs`、`reports.rs`、`gitee_tokens.rs` | Gitee Release 发布、问题上报、令牌管理 |
 
 ## 10. 模块依赖关系（编译期与运行期）
 

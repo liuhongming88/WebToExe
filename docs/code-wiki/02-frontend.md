@@ -49,9 +49,9 @@ TitleBar（全窗口唯一 36px 自绘标题栏：logo + 运行时版本 chip + 
 - `MainLayout.vue`：右栏日志、轨迹、代码预览、产物面板；分隔线双击展开/隐藏（`layout` store）。
 - 浮层统一在根部：`ToastHost`、`SecurityGate`、`AutoScavengeBubble`、`UiClonerModal`、`FilePreviewHost`。
 
-## 4. Pinia stores（79 个）分组
+## 4. Pinia stores（129 个，qa:stats 口径）分组
 
-> 只列职责与关键入口，不逐一展开 79 个文件。核心 10 个在下一节单独说明。
+> 只列职责与关键入口，不逐一展开全部文件（`stores/` 下含 `agent/`、`requirement/` 两个子目录）。核心 10 个在下一节单独说明。
 
 ### 4.1 任务编排 / Agent
 
@@ -61,7 +61,7 @@ TitleBar（全窗口唯一 36px 自绘标题栏：logo + 运行时版本 chip + 
 | `agent.ts` | 专业模式执行体：网页注入、抓码、落盘、编译、自愈（约 6000 行，最大 store） |
 | `agentloop.ts` | 顺序执行工具计划，`runAgentLoop()`，失败诊断 |
 | `toolLoop.ts` | 模型工具循环 `runModelToolLoop()`，最多轮次、计划门禁、finish 门禁 |
-| `toolRegistry.ts` | 40 个工具的定义与执行，权限 gate、参数校验、超时 |
+| `toolRegistry.ts` | **64 个工具**的定义与执行，权限 gate、参数校验、超时（含 exe 插件、桌面动作、定时任务等） |
 | `requirement.ts` | 意图识别、能力探测、TaskSpec、需求澄清 |
 | `devmode.ts` | 开发者模式：会话、流式输出、工具闭环、构建等待 |
 | `employee.ts` | 多员工（角色）注册与 @ 提及 |
@@ -116,6 +116,18 @@ TitleBar（全窗口唯一 36px 自绘标题栏：logo + 运行时版本 chip + 
 | `trace.ts` | 执行轨迹事件与摘要 |
 | `toast.ts` / `layout.ts` / `theme.ts` / `log.ts` | 全局 UI 状态 |
 | `teamWork.ts` / `federation.ts` / `office.ts` / `evoIntrospect.ts` | 团队协同、联邦、办公、自进化 |
+
+### 4.6 V9.3.x 新增 store 分组
+
+| store / 模块 | 职责 |
+|---|---|
+| `agentSchedule.ts` | 自动任务调度面板：任务 CRUD、启用/暂停、手动触发、历史与备注、全局开关 |
+| `office*.ts` / `employee*.ts` | 多智能体办公室：员工名单、任务步骤、分派状态、实时活动（queued/running/blocked/done/failed） |
+| `roundtable*.ts` | 圆桌专家讨论：主持人/参会专家、发言流、首轮生成 |
+| `exePlugin*.ts` | exe / 快捷方式拖入识别、插件注册、LOLBins 风险提示 |
+| `officeKit.ts` / `pdfKit.ts` / `posterKit.ts` | 文档读写、PDF 抽取、海报导出 |
+| `gamedev*.ts` / `devExpert*.ts` | 游戏开发技能包（80 项）与开发专家技能挂载 |
+| `api/modules/exePlugin.ts` / `schedule.ts` / `office.ts` / `experts.ts` / `personality.ts` | 对应领域 API 封装 |
 
 ## 5. 核心 store 与关键函数
 
@@ -188,7 +200,9 @@ MCP 意图短路 → 研究型需求走 researchLane
   - 到达 `maxSteps` 或不可恢复错误 → 返回失败原因，不假报成功。
 - `DESKTOP_LOOP_PROMPT`（`28`）定义工具使用协议。
 
-### 5.5 `toolRegistry.ts` — 40 个工具
+### 5.5 `toolRegistry.ts` — 64 个工具（V9.3.1 口径）
+
+> 下表列出主要类别与代表工具；完整清单以 `toolRegistry.ts` 中 64 处 `register()` 为准。
 
 | 类别 | 工具 |
 |---|---|
@@ -203,6 +217,8 @@ MCP 意图短路 → 研究型需求走 researchLane
 | 桌面 | `open_app` `desktop_snapshot` `desktop_find` `desktop_act` `desktop_pointer` `desktop_input`（物理键鼠，SendInput + 审批） |
 | 环境 | `check_env` `install_env` |
 | 设计 | `analyze_ui_style` |
+| 文档/图像 | `office_read` / `office_write`（docx/xlsx/pptx）、`pdf_extract_text`、`poster_export_pdf` |
+| 定时与专家 | `schedule_task`（登记自动任务）、`expert_consult`（专家/圆桌） |
 
 执行入口 `executeTool()`（`1677`）：
 1. 工具不存在 → `TOOL_NOT_FOUND`；
@@ -267,7 +283,8 @@ MCP 意图短路 → 研究型需求走 researchLane
 - 专家清单 = 内置 `public/experts.json` + 导入 `public/experts.ext.json`；`mergeExpertDocs` 按 id / 同名去重，**内置优先**。
 - 导入源是桌面 `SKILL/<专家>/SKILL.md`（每个目录只有一份 md，无脚本/素材，因此选**单文件**而非目录包）；`node scripts/import-desktop-experts.mjs` 生成 `experts.ext.json`（当前 129 位、17 个垂类）。
 - 导入时把人设压缩到约 200-400 字，只保留「定位 + 擅长场景 + 工作方式」，避免撑爆网页首轮单条协议预算；名称含空格 / `·` / 括号时额外生成可被 `@` 解析的别名。
-- 团队页 L2 增加搜索框，可按名称 / 职责 / 垂类过滤 135 位专家（6 内置 + 129 导入）。
+- 团队页 L2 增加搜索框，可按名称 / 职责 / 垂类过滤 **135 位专家**（6 内置 + 129 桌面导入）。
+  - ⚠️ 口径区分：这里 **135 位**是「桌面 `SKILL/<专家>/SKILL.md` 技能导入的专家库」；与 qa-stats 的 `experts=16`（**内置圆桌专家**，见 04 文档 §10）是两套独立体系，勿混用。
 
 ### 5.13 `cruise.ts` + `CruiseConsole.vue` — 算力巡航
 
@@ -289,9 +306,11 @@ MCP 意图短路 → 研究型需求走 researchLane
 
 `app/src/api/events.ts`：封装 `listen`，统一事件命名与取消订阅。
 
+API 模块目录 `app/src/api/modules/`（qa 统计 28 个模块）按领域拆分：`brain`、`build`、`connectors`、`desktop`、`evolve`、`exePlugin`、`experts`、`git`、`lsp`、`misc`、`multiend`、`office`、`personality`、`project`、`runState`、`schedule`、`skills`、`system`、`terminal`、`video`、`videoTools`、`web`、`welfare` 等；新增 IPC 时在对应领域模块加薄封装，不要在组件里直接 `invoke`。
+
 ## 7. 测试
 
-- 目录：`app/tests/`，**186 个 spec / 1900 个 `it()`**（静态盘点口径）。
+- 目录：`app/tests/`，**285 个 spec / 3175 个 `it()`**（`qa:stats` 口径，2026-12-15）。
 - 覆盖重点：
   - 意图识别与需求契约：`requirement.spec.ts`、`intent-contract.spec.ts`；
   - 工具循环与权限：`tool-loop.spec.ts`、`permission-gate.spec.ts`；

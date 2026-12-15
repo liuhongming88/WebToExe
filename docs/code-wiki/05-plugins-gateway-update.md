@@ -224,7 +224,8 @@ MCP 适配器采用标准 JSON-RPC stdio：`initialize → tools/list → tools/
 `skills.rs`：
 
 - 内置技能写入 `%APPDATA%/WebToExeLhm/skills/`，首次启动 `ensure_default_skills()`；
-- 内置技能版本 `BUILTIN_SKILL_VERSION = 12`（V8.5 新增 `rust_web3` / `go_backend` / `embedded_c`）；
+- 内置技能版本 **`BUILTIN_SKILL_VERSION = 23`**，内置技能 **54** 个（正文在 `src-tauri/src/skills/builtin_docs.rs`，纯数据；新增/删改时同步数组长度与版本号）；
+- 另有工程技能（`eng_skills.rs`）、开发专家技能（`dev_expert_skills.rs`）、游戏开发 80 技能（`gamedev_skills.rs`）按需挂载；
 - 升级时旧文件备份保留，自定义内容不丢；
 - 外部技能：`pick_skill_package` / `install_skill_package` / `uninstall_skill`；
 - Gitee/GitHub 搜索：`search_gitee_skills` / `search_skill_repos` / `install_skill_from_gitee`；
@@ -316,5 +317,15 @@ APK 模板位于 `app/src-tauri/resources/mobile/` 与 `plugins/`，WebView 壳�
 1. 主脑桥未真正转发 prompt，跨端任务只编译 Hello World。
 2. `gateway/ws.rs` 仍保留 demo 任务分支（无桥无 g++ 时）。
 3. `rust_web3` / `go_backend` / `embedded_c` 技能无构建器。
+
+## 9. V9.1–V9.3.1 生态增量
+
+- **exe 插件**：拖入 exe / 快捷方式自动识别路径并注册为插件；LOLBins 黑名单命中时导入即拒（`commands/exe_plugin.rs`、`exe_analysis.rs`）。插件运行时补强权限声明与沙箱隔离，安装侧增加签名校验入口。
+- **Office / PDF / 海报**：`office_kit.rs`（docx/xlsx/pptx）、`pdf_kit.rs`（文本抽取）、`poster_kit.rs`（海报导出 PDF）。
+- **自动任务**：`agent_schedule.rs` 提供持久化任务表与调度循环；与工具 `schedule_task` 打通，可无人值守执行。
+- **多智能体办公室 / 圆桌**：`experts.rs`（16 专家 / 3 团队）、`roundtable.rs`；办公室实时展示员工状态，阶段验收通过后交棒。
+- **模型统计**：`model_stats.rs` + `kernel::TaskLedger` 汇总调用数、耗时、Token、金额；设置页展示。
+- **发布与报告**：`publish.rs` / `gitee_tokens.rs`（Release 附件上传 token 走 URL 查询参数）、`reports.rs`（问题上报）。
+- **网关**：路由保持 11 条；免费池、402/429 冷却与发现池机制沿用 V9.0 设计。
 4. 编译参数 TOML 档位仍是 TODO（`orchestrator.rs:1469-1489`）。
 5. 网关绑定 `0.0.0.0`，依赖 `remote_guard` 兜底；公网开关误开时暴露面需注意。
