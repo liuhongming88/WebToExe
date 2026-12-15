@@ -57,11 +57,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-/// 文件的 SHA-256（小写 hex）。
+/// 文件的 SHA-256（小写 hex）。分块流式读取，避免把大文件（安装包 / exe）整份读进内存。
 pub fn sha256_file(path: &Path) -> Result<String, AppError> {
-    let bytes = std::fs::read(path)
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)
         .map_err(|e| AppError::internal().with_detail(format!("读取文件计算哈希失败：{e}")))?;
-    Ok(sha256_hex(&bytes))
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| AppError::internal().with_detail(format!("读取文件计算哈希失败：{e}")))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", h.finalize()))
 }
 
 /// 把 `git status` 的 XY 状态码归一为补丁动作。
@@ -108,20 +120,22 @@ pub fn write_patch_zip(
 
     for (rel, abs) in changed {
         let entry = format!("diff/{rel}");
-        let bytes = std::fs::read(abs)
+        // 流式写入，避免把变更文件整份读进内存
+        let mut f = std::fs::File::open(abs)
             .map_err(|e| AppError::internal().with_detail(format!("读取 {rel} 失败：{e}")))?;
         zip.start_file(entry, opts)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-        zip.write_all(&bytes)
-            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::io::copy(&mut f, &mut zip)
+            .map_err(|e| AppError::internal().with_detail(format!("写入 {rel} 失败：{e}")))?;
     }
 
-    let exe = std::fs::read(exe_path)
+    // 补丁 exe 可能几十 MB：同样流式写入，避免整份驻留内存
+    let mut exe_f = std::fs::File::open(exe_path)
         .map_err(|e| AppError::internal().with_detail(format!("读取补丁 exe 失败：{e}")))?;
     zip.start_file(EXE_ENTRY, opts)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    zip.write_all(&exe)
-        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::io::copy(&mut exe_f, &mut zip)
+        .map_err(|e| AppError::internal().with_detail(format!("写入补丁 exe 失败：{e}")))?;
 
     let sig = std::fs::read(sig_path)
         .map_err(|e| AppError::internal().with_detail(format!("读取补丁 sig 失败：{e}")))?;

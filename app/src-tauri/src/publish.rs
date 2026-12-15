@@ -156,9 +156,11 @@ pub async fn publish_release(
         .and_then(|x| x.to_str())
         .unwrap_or("artifact.bin")
         .to_string();
-    let bytes = std::fs::read(&file)
-        .map_err(|e| AppError::new("PUBLISH_INVALID", "产物文件读取失败").with_detail(e.to_string()))?;
-    let size_mb = bytes.len() as f64 / 1048576.0;
+    // 发布产物可达上百 MB：只取元数据算大小，正文用流式 Body 上传，避免整份读进内存。
+    let size_bytes = std::fs::metadata(&file)
+        .map_err(|e| AppError::new("PUBLISH_INVALID", "产物文件读取失败").with_detail(e.to_string()))?
+        .len();
+    let size_mb = size_bytes as f64 / 1048576.0;
 
     let mut parts = cfg.repo.splitn(2, '/');
     let (owner, repo) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -186,11 +188,14 @@ pub async fn publish_release(
     let artifact_url = if cfg.platform == "github" {
         let fallback =
             format!("https://github.com/{owner}/{repo}/releases/download/{tag}/{}", urlencoded(&file_name));
-        upload_github_asset(&client, &cfg.token, &upload_url, &file_name, bytes, &fallback).await?
+        let body = stream_file_body(&file)?;
+        upload_github_asset(&client, &cfg.token, &upload_url, &file_name, body, size_bytes, &fallback)
+            .await?
     } else {
         let fallback =
             format!("https://gitee.com/{owner}/{repo}/releases/download/{tag}/{}", urlencoded(&file_name));
-        upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, &file_name, bytes, &fallback)
+        let body = stream_file_body(&file)?;
+        upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, &file_name, body, &fallback)
             .await?
     };
 
@@ -229,10 +234,13 @@ pub async fn publish_release(
         let manifest_bytes = manifest.as_bytes().to_vec();
         let _ = if cfg.platform == "github" {
             let fallback = format!("https://github.com/{owner}/{repo}/releases/latest/download/latest.json");
-            upload_github_asset(&client, &cfg.token, &upload_url, "latest.json", manifest_bytes, &fallback).await?
+            let body = reqwest::Body::from(manifest_bytes.clone());
+            let len = manifest_bytes.len() as u64;
+            upload_github_asset(&client, &cfg.token, &upload_url, "latest.json", body, len, &fallback).await?
         } else {
             let fallback = format!("https://gitee.com/{owner}/{repo}/releases/download/{tag}/latest.json");
-            upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, "latest.json", manifest_bytes, &fallback)
+            let body = reqwest::Body::from(manifest_bytes.clone());
+            upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, "latest.json", body, &fallback)
                 .await?
         };
 
@@ -334,14 +342,15 @@ fn parse_github_release(v: &serde_json::Value, tag: &str) -> Result<(u64, String
     Ok((id, upload, html))
 }
 
-/// GitHub：上传附件（原始二进制 + query 传文件名）。
+/// GitHub：上传附件（原始二进制流 + query 传文件名）。
 /// 返回附件的浏览器下载地址（响应缺失时用 fallback 兜底）。
 async fn upload_github_asset(
     client: &reqwest::Client,
     token: &str,
     upload_url: &str,
     file_name: &str,
-    bytes: Vec<u8>,
+    body: reqwest::Body,
+    content_len: u64,
     fallback_url: &str,
 ) -> Result<String, AppError> {
     let url = format!("{upload_url}?name={}", urlencoded(file_name));
@@ -350,7 +359,8 @@ async fn upload_github_asset(
         .bearer_auth(token)
         .header("Accept", "application/vnd.github+json")
         .header("Content-Type", "application/octet-stream")
-        .body(bytes)
+        .header("Content-Length", content_len.to_string())
+        .body(body)
         .send()
         .await
         .map_err(|e| AppError::new("PUBLISH_NET", "附件上传失败（网络）").with_detail(e.to_string()))?;
@@ -415,13 +425,13 @@ async fn upload_gitee_asset(
     repo: &str,
     release_id: &str,
     file_name: &str,
-    bytes: Vec<u8>,
+    body: reqwest::Body,
     fallback_url: &str,
 ) -> Result<String, AppError> {
     let url = format!(
         "https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files"
     );
-    let part = reqwest::multipart::Part::bytes(bytes).file_name(file_name.to_string());
+    let part = reqwest::multipart::Part::stream(body).file_name(file_name.to_string());
     let form = reqwest::multipart::Form::new()
         .text("access_token", token.to_string())
         .part("file", part);
@@ -456,6 +466,25 @@ fn urlencoded(s: &str) -> String {
         }
     }
     out
+}
+
+/// 把文件包装成流式 `reqwest::Body`（64KB 分块读取），避免把上百 MB 产物整份读进内存。
+fn stream_file_body(path: &std::path::Path) -> Result<reqwest::Body, AppError> {
+    use tokio::io::AsyncReadExt;
+    let file = std::fs::File::open(path)
+        .map_err(|e| AppError::new("PUBLISH_INVALID", "产物文件读取失败").with_detail(e.to_string()))?;
+    let file = tokio::fs::File::from_std(file);
+    let stream = futures_util::stream::try_unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            Ok::<_, std::io::Error>(None)
+        } else {
+            buf.truncate(n);
+            Ok(Some((buf, f)))
+        }
+    });
+    Ok(reqwest::Body::wrap_stream(stream))
 }
 
 #[cfg(test)]

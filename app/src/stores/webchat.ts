@@ -47,6 +47,8 @@ let windowMinimized = false;
 /** 最近一次已下发的原生显隐状态（去抖，避免 resize/弹层判定反复 show/hide 闪烁） */
 let lastVisible: boolean | null = null;
 let windowGuardStarted = false;
+/** `window://minimized` 监听的解除函数（必须持有，否则热重载会重复绑定） */
+let windowGuardUnlisten: (() => void) | null = null;
 
 /**
  * 监听主窗口最小化/恢复（Rust 在 `sync_child_webview_visibility` 里发出）。
@@ -59,7 +61,7 @@ async function ensureWindowStateGuard() {
   windowGuardStarted = true;
   try {
     const { listen } = await import("@tauri-apps/api/event");
-    await listen<boolean>("window://minimized", (e) => {
+    const unlisten = await listen<boolean>("window://minimized", (e) => {
       const st = useWebchatStore();
       if (e.payload) {
         windowMinimized = true;
@@ -75,8 +77,10 @@ async function ensureWindowStateGuard() {
         })();
       });
     });
+    windowGuardUnlisten = unlisten;
   } catch {
     windowGuardStarted = false; // 失败允许下次重试
+    windowGuardUnlisten = null;
   }
 }
 
@@ -1149,6 +1153,11 @@ export const useWebchatStore = defineStore("webchat", {
       }
       for (const t of burstTimers) clearTimeout(t);
       burstTimers = [];
+      if (windowGuardUnlisten) {
+        windowGuardUnlisten();
+        windowGuardUnlisten = null;
+        windowGuardStarted = false;
+      }
       lastSent = null;
       host = null;
       this.onWorkbench = false;

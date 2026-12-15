@@ -157,7 +157,7 @@ onMounted(() => {
           {{ schedule.enabledGlobal ? "已开启 · 点击关闭" : "未开启 · 点击开启（需确认）" }}
         </button>
         <span class="mem-ts">
-          {{ schedule.enabledGlobal ? "调度器与 Webhook(127.0.0.1:8792) 已授权" : "默认关闭：定时/Webhook 均不触发" }}
+          {{ schedule.enabledGlobal ? "调度器与 Webhook(127.0.0.1:8797) 已授权" : "默认关闭：定时/Webhook 均不触发" }}
         </span>
       </div>
 
@@ -267,7 +267,7 @@ onMounted(() => {
         <code>weekly:1,09:00</code> 每周一 09:00（day 0-6，0=周日）·
         <code>cron:0 18 * * 1-5</code> 工作日 18:00（分 时 日 月 周，支持 * */n a-b a,b）。
         执行方式：<code>prompt</code> 模型回合（默认）/ <code>tool</code> 直调工具（不走模型）。
-        Webhook：POST <code>http://127.0.0.1:8792/hook/任务id</code>。均本地时区。
+        Webhook：POST <code>http://127.0.0.1:8797/hook/任务id</code>（被占则自动顺延到 8801）。均本地时区。
       </p>
     </div>
   </details>

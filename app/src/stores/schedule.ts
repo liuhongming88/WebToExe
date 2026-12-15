@@ -120,7 +120,7 @@ export const useScheduleStore = defineStore("schedule", {
           subtitle: "定时任务 / Webhook 本地触发",
           items: [
             "计划任务 / 服务持久化属于安全红线：开启后智能体无需你开口即可定时执行指令。",
-            "已启用的定时任务按 cron 到点自动触发；Webhook（127.0.0.1:8792）可本地 HTTP 触发任务。",
+            "已启用的定时任务按 cron 到点自动触发；Webhook（127.0.0.1:8797）可本地 HTTP 触发任务。",
             "任务只执行你配置的指令。建议限定为只读/分析类，勿配置高危写盘/执行指令。",
           ],
           level: "warn",

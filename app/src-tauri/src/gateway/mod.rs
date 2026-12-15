@@ -101,11 +101,11 @@ fn external_key_slot() -> &'static std::sync::RwLock<Option<String>> {
 
 /// 读取外部固定 Key（未生成 → None）。首次读盘解密后缓存，后续零 IO。
 pub fn external_key_opt() -> Option<String> {
-    if let Some(k) = external_key_slot().read().unwrap().as_ref() {
+    if let Some(k) = external_key_slot().read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return Some(k.clone());
     }
     let loaded = crate::commands::plugins::secret_load(EXTERNAL_KEY_SECRET);
-    let mut w = external_key_slot().write().unwrap();
+    let mut w = external_key_slot().write().unwrap_or_else(|e| e.into_inner());
     if w.is_none() {
         *w = loaded;
     }
@@ -119,7 +119,7 @@ fn new_external_key() -> String {
 fn persist_external_key(key: &str) -> Result<(), String> {
     crate::commands::plugins::secret_save(EXTERNAL_KEY_SECRET, key)
         .map_err(|e| format!("写入网关外部 Key 失败：{e}"))?;
-    *external_key_slot().write().unwrap() = Some(key.to_string());
+    *external_key_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(key.to_string());
     Ok(())
 }
 
@@ -152,6 +152,23 @@ static ACTIVE_PORT: OnceLock<u16> = OnceLock::new();
 /// 当前网关真实端口（未上浮时 = DEFAULT_PORT）。
 pub fn active_port() -> u16 {
     ACTIVE_PORT.get().copied().unwrap_or(DEFAULT_PORT)
+}
+
+/// 网关 axum 服务的后台任务句柄：应用退出时统一 abort，避免长任务残留。
+static GATEWAY_TASK: OnceLock<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>> =
+    OnceLock::new();
+
+fn gateway_task_slot() -> &'static std::sync::Mutex<Option<tokio::task::JoinHandle<()>>> {
+    GATEWAY_TASK.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 应用退出时中止内嵌网关服务（幂等，可重复调用）。
+pub fn shutdown() {
+    if let Ok(mut g) = gateway_task_slot().lock() {
+        if let Some(h) = g.take() {
+            h.abort();
+        }
+    }
 }
 
 /// 本进程是否真的起过内嵌网关（`ACTIVE_PORT` 被写入 = 曾成功上浮）。
@@ -620,7 +637,7 @@ pub async fn start_server_with_limits(
             "[WebToExeLhm] 多端协同 WS 已就绪：ws://{addr}/v1/ws（协议 v{}，配对 token 120s）",
             ws::PROTOCOL_V
         );
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             // 带入连接来源信息（ConnectInfo<SocketAddr>），供 remote_access 闸门判断公网/私网来源。
             // 没有它就只能看到「有请求」而看不到「谁来的」，安全开关形同虚设。
             if let Err(e) = axum::serve(
@@ -632,6 +649,7 @@ pub async fn start_server_with_limits(
                 eprintln!("[WebToExeLhm] 服务异常退出：{e}");
             }
         });
+        *gateway_task_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         return Ok(candidate);
     }
     Err(format!(

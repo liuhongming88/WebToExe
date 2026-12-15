@@ -1254,6 +1254,11 @@ pub fn run() {
             // 主窗口销毁（托盘「退出」/ 应用退出）时保存最后一次几何
             if let tauri::WindowEvent::Destroyed = event {
                 crate::window_state::persist_last();
+                // 退出前中止无自然出口的后台长任务（网关 / 视频接口 / 工具探测循环），
+                // 避免进程退出阶段残留任务或半截落盘。
+                crate::gateway::shutdown();
+                crate::gateway::video_api::shutdown();
+                crate::gateway::toolprobe::shutdown();
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = app.state::<AppState>();

@@ -2068,14 +2068,17 @@ pub async fn send_web_image(
     use tauri::Manager;
 
     let path = std::path::PathBuf::from(&image_path);
-    let bytes = std::fs::read(&path)
+    // 先按元数据判超限，避免把超大图整份读进内存后再报错
+    let meta = std::fs::metadata(&path)
         .map_err(|e| AppError::new("IMAGE_IO", format!("无法读取图片：{e}")))?;
-    if bytes.len() > 20 * 1024 * 1024 {
+    if meta.len() > 20 * 1024 * 1024 {
         return Err(AppError::new(
             "IMAGE_TOO_LARGE",
             "图片超过 20 MB，请先压缩再上传",
         ));
     }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| AppError::new("IMAGE_IO", format!("无法读取图片：{e}")))?;
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())

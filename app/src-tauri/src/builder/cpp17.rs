@@ -501,13 +501,24 @@ impl Cpp17Builder {
             Ok(rc) => {
                 let windres = gpp.with_file_name("windres.exe");
                 let obj = root.join("version.o");
-                let r = Command::new(&windres)
-                    .arg(dunce::simplified(&rc))
-                    .arg("-o")
-                    .arg(dunce::simplified(&obj))
-                    .env("PATH", &path_env)
-                    .output()
-                    .await;
+                let r = match tokio::time::timeout(
+                    std::time::Duration::from_secs(60),
+                    Command::new(&windres)
+                        .arg(dunce::simplified(&rc))
+                        .arg("-o")
+                        .arg(dunce::simplified(&obj))
+                        .env("PATH", &path_env)
+                        .kill_on_drop(true)
+                        .output(),
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "windres 编译 version.rc 超时（60s）",
+                    )),
+                };
                 match r {
                     Ok(o) if o.status.success() && obj.exists() => {
                         crate::events::emit_build(
@@ -572,14 +583,25 @@ impl Cpp17Builder {
             Ok(Some(rc)) => {
                 let windres = gpp.with_file_name("windres.exe");
                 let obj = root.join("icon.o");
-                let r = Command::new(&windres)
-                    .arg(dunce::simplified(&rc))
-                    .arg("-o")
-                    .arg(dunce::simplified(&obj))
-                    .current_dir(dunce::simplified(&root))
-                    .env("PATH", &path_env)
-                    .output()
-                    .await;
+                let r = match tokio::time::timeout(
+                    std::time::Duration::from_secs(60),
+                    Command::new(&windres)
+                        .arg(dunce::simplified(&rc))
+                        .arg("-o")
+                        .arg(dunce::simplified(&obj))
+                        .current_dir(dunce::simplified(&root))
+                        .env("PATH", &path_env)
+                        .kill_on_drop(true)
+                        .output(),
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "windres 编译 icon.rc 超时（60s）",
+                    )),
+                };
                 match r {
                     Ok(o) if o.status.success() && obj.exists() => {
                         crate::events::emit_build(
@@ -1731,42 +1753,49 @@ async fn resolve_ccache_wrapper(
     let probe_ok = std::fs::write(&probe_src, probe_code).is_ok();
     let probe_o = cache_dir.join("ccache_probe.o");
 
-    let selftest = |force_miss_probe: bool| -> bool {
-        if !probe_ok {
-            return false;
-        }
-        for _ in 0..2 {
-            let out = std::process::Command::new(&ccache_exe)
-                .arg(gpp)
-                .arg("-std=c11")
-                .arg("-c")
-                .arg(&probe_src)
-                .arg("-o")
-                .arg(&probe_o)
-                .env("CCACHE_DIR", &cache_dir)
-                .env("CCACHE_NODIRECT", "1")
-                .env("CCACHE_NOHASHDIR", "1")
-                .output();
-            let Ok(o) = out else {
-                return false;
-            };
-            let text = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            if !o.status.success() {
+    // 自检连编两次看是否命中缓存：放到阻塞线程执行（进程 IO 不占 async worker），
+    // 且单次编译带 60s 硬超时，ccache 假死不会拖住整个构建。
+    let hit = {
+        let ccache_exe = ccache_exe.clone();
+        let gpp = gpp.to_path_buf();
+        let probe_src = probe_src.clone();
+        let probe_o = probe_o.clone();
+        let cache_dir = cache_dir.clone();
+        tokio::task::spawn_blocking(move || -> bool {
+            if !probe_ok {
                 return false;
             }
-            if text.contains("Cache hit") || text.to_lowercase().contains("cache hit") {
-                return true;
+            for _ in 0..2 {
+                let mut cmd = std::process::Command::new(&ccache_exe);
+                cmd.arg(&gpp)
+                    .arg("-std=c11")
+                    .arg("-c")
+                    .arg(&probe_src)
+                    .arg("-o")
+                    .arg(&probe_o)
+                    .env("CCACHE_DIR", &cache_dir)
+                    .env("CCACHE_NODIRECT", "1")
+                    .env("CCACHE_NOHASHDIR", "1");
+                let Some(o) = run_std_command_with_timeout(cmd, 60) else {
+                    return false;
+                };
+                let text = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                if !o.status.success() {
+                    return false;
+                }
+                if text.to_lowercase().contains("cache hit") {
+                    return true;
+                }
             }
-        }
-        let _ = force_miss_probe;
-        false
+            false
+        })
+        .await
+        .unwrap_or(false)
     };
-
-    let hit = selftest(false);
     // 自检结论写回偏好（策略 / UI 可见），供下轮策略分派参考。时间戳一并回写，
     // 否则设置页括号里的「上次自检时间」永远是空（V8.4.35 修正）。
     {
@@ -2236,10 +2265,55 @@ pub(crate) fn kill_process_holding_exe(image: &str) -> bool {
     if DENY.iter().any(|d| *d == low) {
         return false;
     }
-    let out = std::process::Command::new("taskkill")
-        .args(["/IM", image, "/F", "/T"])
-        .output();
-    matches!(out, Ok(o) if o.status.success())
+    let mut cmd = std::process::Command::new("taskkill");
+    cmd.args(["/IM", image, "/F", "/T"]);
+    matches!(run_std_command_with_timeout(cmd, 15), Some(o) if o.status.success())
+}
+
+/// 同步执行子进程并设硬超时：超时直接 kill 并返回 None。
+/// 用于 ccache 自检、taskkill 这类短命令，避免子进程假死把调用方无限期挂住。
+/// 注意：等待期间不主动排空管道，故仅适用于输出很小的命令（超时后返回 None 而非死等）。
+fn run_std_command_with_timeout(
+    mut cmd: std::process::Command,
+    timeout_secs: u64,
+) -> Option<std::process::Output> {
+    use std::io::Read;
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                if let Some(mut s) = child.stdout.take() {
+                    let _ = s.read_to_end(&mut stdout);
+                }
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_end(&mut stderr);
+                }
+                return Some(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// 生成 version.rc（Windows 版本资源）：把创作者署名刻进产物 exe 的属性页。

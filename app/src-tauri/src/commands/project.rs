@@ -4637,14 +4637,16 @@ pub async fn read_project_files(
             warnings.push(format!("路径越界，已跳过 {}", rel));
             continue;
         }
-        let Ok(mut code) = std::fs::read_to_string(&abs) else {
+        let Ok(raw) = std::fs::read(&abs) else {
             warnings.push(format!("文件不可读 {}", rel));
             continue;
         };
         // 版本指纹：对磁盘完整原文算 sha256（截断发生在下面，不能拿截断后的算）
-        let sha = std::fs::read(&abs)
-            .map(|b| crate::commands::revision::sha_of_bytes(&b))
-            .unwrap_or_default();
+        let sha = crate::commands::revision::sha_of_bytes(&raw);
+        let Ok(mut code) = String::from_utf8(raw) else {
+            warnings.push(format!("文件不可读 {}", rel));
+            continue;
+        };
         if code.len() > MAX_FILE_READ_BYTES {
             code = truncate_code(&code, MAX_FILE_READ_BYTES).0;
             truncated = true;

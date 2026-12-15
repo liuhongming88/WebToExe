@@ -529,7 +529,7 @@ fn truncate(s: &str, n: usize) -> String {
 
 /// 后台探测主循环：随网关启动，永不阻塞请求路径。
 pub fn spawn_loop(health: Arc<ProviderHealthPool>) {
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         // 启动后先等 10s：避开网关自身初始化，之后尽快把免费池的工具能力摸出来
         tokio::time::sleep(Duration::from_secs(10)).await;
         loop {
@@ -540,6 +540,23 @@ pub fn spawn_loop(health: Arc<ProviderHealthPool>) {
             tokio::time::sleep(TICK).await;
         }
     });
+    *probe_task_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+}
+
+/// 探测循环句柄：应用退出时统一 abort（循环本身无自然出口）。
+static PROBE_TASK: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
+
+fn probe_task_slot() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
+    PROBE_TASK.get_or_init(|| Mutex::new(None))
+}
+
+/// 应用退出时中止探测循环（幂等）。
+pub fn shutdown() {
+    if let Ok(mut g) = probe_task_slot().lock() {
+        if let Some(h) = g.take() {
+            h.abort();
+        }
+    }
 }
 
 /// 一轮探测：先补工具能力（更重要），再补聊天可用性；每类各有配额。

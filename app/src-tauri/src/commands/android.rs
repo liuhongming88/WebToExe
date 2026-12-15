@@ -301,7 +301,8 @@ pub async fn adb_install(
         .arg(&target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -323,10 +324,19 @@ pub async fn adb_install(
         tokio::spawn(pump_adb_stream(app2, "stderr", s))
     });
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| AppError::new("ADB_FAILED", "等待 adb 进程失败").with_detail(e.to_string()))?;
+    // 硬超时：adb 可能因设备无响应/驱动假死永久挂起，超时后终止进程避免前端按钮一直转圈。
+    let status = match tokio::time::timeout(std::time::Duration::from_secs(300), child.wait()).await {
+        Ok(r) => r.map_err(|e| {
+            AppError::new("ADB_FAILED", "等待 adb 进程失败").with_detail(e.to_string())
+        })?,
+        Err(_) => {
+            let _ = child.start_kill();
+            return Err(AppError::new(
+                "ADB_TIMEOUT",
+                "adb install 超时（300 秒未响应），请检查设备连接后重试。",
+            ));
+        }
+    };
 
     let mut text = String::new();
     if let Some(t) = out_task {

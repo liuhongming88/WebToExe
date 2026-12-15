@@ -26,7 +26,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::commands::video::{
     build_project, evaluate, probe_deps, BuildRequest, QualityGateInput, QualityGateResult,
@@ -40,6 +40,22 @@ pub const VIDEO_API_MAX_PORT: u16 = 8796;
 
 const TOKEN_FILE: &str = "video_api.json";
 static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 视频接口 axum 服务的后台任务句柄：应用退出时统一 abort。
+static VIDEO_API_TASK: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
+
+fn video_api_task_slot() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
+    VIDEO_API_TASK.get_or_init(|| Mutex::new(None))
+}
+
+/// 应用退出时中止视频接口服务（幂等）。
+pub fn shutdown() {
+    if let Ok(mut g) = video_api_task_slot().lock() {
+        if let Some(h) = g.take() {
+            h.abort();
+        }
+    }
+}
 
 /// 接口信息：外部客户端读这个文件拿地址与 token。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,11 +363,12 @@ pub async fn start() -> Result<VideoApiInfo, String> {
             "[video-api] 视频生成接口就绪：{}/video/status（token 在 %APPDATA%\\WebToExeLhm\\{TOKEN_FILE}）",
             info.url
         );
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, router).await {
                 eprintln!("[video-api] 服务异常退出：{e}");
             }
         });
+        *video_api_task_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         return Ok(info);
     }
     Err(format!("视频接口端口 {VIDEO_API_PORT}~{VIDEO_API_MAX_PORT} 均不可用（{last_err}）"))

@@ -3,7 +3,7 @@
 //! 能力闭环：**定时任务 + webhook 本地触发 + 主动推送**。
 //!   - 定时任务：简化 cron 表达式（`every:30s` 相对间隔 / `daily:HH:MM` 按 UTC），
 //!     到点由后台调度循环 emit `agent-schedule:fire` 给前端，前端调总控派发执行。
-//!   - webhook：127.0.0.1 专用端口（默认 8792）POST `/hook/:taskId` 触发同款 fire。
+//!   - webhook：127.0.0.1 专用端口（默认 8797，被占则顺延到 8801）POST `/hook/:taskId` 触发同款 fire。
 //!     只绑本机回环（不是外部暴露），是「本地 HTTP 触发入口」，安全面可控。
 //!   - 主动推送：执行结果经 IPC `schedule_note` 回写状态，前端日志 + toast 回推。
 //!
@@ -21,8 +21,12 @@ use tauri::Emitter;
 
 /// 调度循环 tick 间隔（秒）：每 10 秒扫一次任务表，到点且未跑过的任务触发。
 const TICK_SECS: u64 = 10;
-/// webhook 监听端口（127.0.0.1；8787 归网关、8792 空闲，冲突则放弃启动）。
-pub const WEBHOOK_PORT: u16 = 8792;
+/// webhook 监听端口（127.0.0.1）。8787~8791 归网关、8792~8796 归视频接口/OpenMotion，
+/// 这里用 8797 起的一段，避免与已占用端口冲突；被占则顺延，全部占用才放弃。
+pub const WEBHOOK_PORT: u16 = 8797;
+
+/// webhook 端口扫描上限（含）。
+pub const WEBHOOK_MAX_PORT: u16 = 8801;
 
 /// 单条用户级主动任务。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -637,15 +641,22 @@ pub fn start_webhook() {
                 }
             }),
         );
-        match tokio::net::TcpListener::bind(("127.0.0.1", WEBHOOK_PORT)).await {
-            Ok(listener) => {
-                eprintln!("[agent-schedule] webhook 触发入口已启动：127.0.0.1:{WEBHOOK_PORT}/hook/:taskId");
-                let _ = axum::serve(listener, router).await;
-            }
-            Err(e) => {
-                eprintln!("[agent-schedule] webhook 端口 {WEBHOOK_PORT} 被占，放弃启动：{e}");
+        // 依次尝试 WEBHOOK_PORT..=WEBHOOK_MAX_PORT，避开被其它本地服务占用的端口。
+        for port in WEBHOOK_PORT..=WEBHOOK_MAX_PORT {
+            match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(listener) => {
+                    eprintln!("[agent-schedule] webhook 触发入口已启动：127.0.0.1:{port}/hook/:taskId");
+                    let _ = axum::serve(listener, router).await;
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("[agent-schedule] webhook 端口 {port} 被占，尝试下一个：{e}");
+                }
             }
         }
+        eprintln!(
+            "[agent-schedule] webhook 端口 {WEBHOOK_PORT}~{WEBHOOK_MAX_PORT} 均被占，放弃启动"
+        );
     });
 }
 

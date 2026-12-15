@@ -129,7 +129,7 @@ fn build_pool() -> Vec<ModelEntry> {
 
 /// 当前模型池快照（首次调用时初始化；找不到 upstreams.json 则纯内置池）。
 pub fn pool() -> Arc<Vec<ModelEntry>> {
-    pool_slot().read().unwrap().clone()
+    pool_slot().read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// 重新读取 upstreams.json 并原子换池（保存「我的模型源」后调用，免重启）。
@@ -137,7 +137,7 @@ pub fn pool() -> Arc<Vec<ModelEntry>> {
 pub fn reload_pool() -> usize {
     let fresh = Arc::new(build_pool());
     let len = fresh.len();
-    *pool_slot().write().unwrap() = fresh;
+    *pool_slot().write().unwrap_or_else(|e| e.into_inner()) = fresh;
     len
 }
 

@@ -576,6 +576,16 @@ export const useDevmodeStore = defineStore("devmode", {
         if (this.streamIndex >= 0) this.streamIndex -= removed;
       }
     },
+    /**
+     * 新一轮入口统一复位流式状态：清模块级流式缓冲、死循环熔断标记与心跳时间戳。
+     * 之前只有 `clear()` / `beginStreamTurn` 会复位，直接调入口（快捷键/团队页/排队的下一轮）
+     * 可能读到上一轮残留（plan 去重表、旧心跳），导致首轮计划不打印或看门狗误判。
+     */
+    resetStreamState() {
+      resetStreamBuffers();
+      resetReasonLoopGuard();
+      resetDevStreamBeat();
+    },
     clear() {
       // 清空流式缓冲（含 100ms 合并定时器、plan 去重表、轮次计数）
       resetStreamBuffers();
@@ -1168,6 +1178,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const usage = useUsageStore();
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.currentJob = "chat"; // 团队页：总控/对话岗位亮灯
       this.reasonSeen = false;
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
@@ -1251,6 +1262,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const project = useProjectStore();
       const usage = useUsageStore();
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.currentJob = "code"; // 团队页：设计出稿岗位亮灯
       this.reasonSeen = false;
       this.streamSeenText = false; // 开跑即等待模型返回，收到思考或正文后按真实阶段改口
@@ -1360,6 +1372,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const project = useProjectStore();
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
@@ -1455,6 +1468,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const project = useProjectStore();
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
@@ -1648,6 +1662,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const toast = useToastStore();
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
@@ -1843,6 +1858,7 @@ export const useDevmodeStore = defineStore("devmode", {
       }
 
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.currentJob = "analysis";
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
@@ -2210,6 +2226,7 @@ export const useDevmodeStore = defineStore("devmode", {
         return outcome;
       };
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.currentJob = "code";
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
@@ -2475,6 +2492,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       // 本轮已进入生成链路：必须立刻把岗位从上一轮的 analysis/chat 改成 code，
       // 否则右栏空态会一直显示「本次为只读分析，不产出代码」，与新任务自相矛盾。
       this.currentJob = "code";
@@ -3313,6 +3331,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
+      this.resetStreamState(); // 新一轮统一复位流式状态，避免上一轮残留污染本轮
       this.currentJob = "code"; // 团队页：编码岗位（执行者）亮灯
       this.reasonSeen = false;
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口

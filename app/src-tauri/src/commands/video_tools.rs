@@ -242,7 +242,7 @@ pub async fn video_tools_run(
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| AppError::new("VIDEO_TOOL_SPAWN", format!("启动失败：{e}")))?;
 
@@ -251,7 +251,7 @@ pub async fn video_tools_run(
         cancel: Arc::new(AtomicBool::new(false)),
         child: Mutex::new(Some(child)),
     });
-    jobs().lock().unwrap().insert(job_id.clone(), ctrl.clone());
+    jobs().lock().unwrap_or_else(|e| e.into_inner()).insert(job_id.clone(), ctrl.clone());
 
     let app2 = app.clone();
     let job_id2 = job_id.clone();
@@ -284,7 +284,7 @@ fn run_pump(
     // 注意：child.stdout/stderr 在 spawn 后仍挂在 child 上，这里通过再 spawn 读线程时
     // 借用；由于 child 在 Mutex 里，我们先取走管道再放回（读线程持有管道句柄）。
     let (out_r, err_r) = {
-        let mut guard = ctrl.child.lock().unwrap();
+        let mut guard = ctrl.child.lock().unwrap_or_else(|e| e.into_inner());
         let child = guard.as_mut().expect("child present");
         (child.stdout.take(), child.stderr.take())
     };
@@ -315,7 +315,7 @@ fn run_pump(
             kill_child(&ctrl);
             break;
         }
-        let mut guard = ctrl.child.lock().unwrap();
+        let mut guard = ctrl.child.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_mut() {
             Some(c) => match c.try_wait() {
                 Ok(Some(st)) => {
@@ -366,11 +366,11 @@ fn run_pump(
             outputs,
         },
     );
-    jobs().lock().unwrap().remove(&job_id);
+    jobs().lock().unwrap_or_else(|e| e.into_inner()).remove(&job_id);
 }
 
 fn kill_child(ctrl: &JobControl) {
-    if let Some(mut c) = ctrl.child.lock().unwrap().take() {
+    if let Some(mut c) = ctrl.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = c.kill();
     }
 }
@@ -397,7 +397,7 @@ fn pump_reader<R: Read + Send + 'static>(
             Ok(_) => {
                 let text = String::from_utf8_lossy(&line).to_string();
                 {
-                    let mut t = tail.lock().unwrap();
+                    let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
                     t.push_back(text.clone());
                     if t.len() > 200 {
                         t.pop_front();
@@ -419,7 +419,7 @@ fn pump_reader<R: Read + Send + 'static>(
 }
 
 fn join_tail(tail: &Mutex<VecDeque<String>>, cap: usize) -> String {
-    let t = tail.lock().unwrap();
+    let t = tail.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = String::new();
     for l in t.iter() {
         s.push_str(l);
@@ -471,7 +471,7 @@ fn scan_outputs(output_dir: Option<&str>, exit_code: Option<i32>) -> Vec<String>
 #[tauri::command]
 pub async fn video_tools_cancel(job_id: String) -> Result<bool, AppError> {
     let found = {
-        let map = jobs().lock().unwrap();
+        let map = jobs().lock().unwrap_or_else(|e| e.into_inner());
         map.get(&job_id).map(|c| {
             c.cancel.store(true, Ordering::SeqCst);
         })
@@ -506,7 +506,7 @@ mod tests {
     fn join_tail_caps_and_keeps_recent() {
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         {
-            let mut t = tail.lock().unwrap();
+            let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
             t.push_back("a\n".into());
             t.push_back("b\n".into());
             t.push_back("c\n".into());
