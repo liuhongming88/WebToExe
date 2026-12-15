@@ -15,7 +15,7 @@ beforeEach(() => {
 
 describe("System Matrix 数据大屏", () => {
   it("渲染的数量与 qa-stats.json 完全一致（无手填死值）", () => {
-    const w = mount(SystemMatrix, { props: { visible: true, version: "9.3.0" } });
+    const w = mount(SystemMatrix, { props: { visible: true, version: "9.3.1" } });
     const text = w.text();
     const n = (x: number) => x.toLocaleString("en-US");
 

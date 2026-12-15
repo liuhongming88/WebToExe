@@ -1,6 +1,6 @@
-# WebToExeLhm 功能全景报告（V9.3）
+# WebToExeLhm 功能全景报告（V9.3.1）
 
-> 核查日期：2026-12-14 · 代码：main（V9.3）· 用途：产品功能底账 / 对外介绍口径
+> 核查日期：2026-12-15 · 代码：main（V9.3.1）· 用途：产品功能底账 / 对外介绍口径
 > 本文替代 v6.4 版功能总结，按「用户能做什么 + 底层靠什么实现」重写，并在末尾列出**已知缺口与半截功能**。
 
 **一句话定位**：把「一句中文需求」变成「可运行的桌面 / 手机程序」的工业级多智能体工作台。
@@ -160,7 +160,7 @@
 - 前端：vitest **3,175 passed / 285 specs**；`vue-tsc --noEmit` 零错误。新增覆盖含 L1 秒回/路由拦截层（常用聊天秒回不连大模型，降首字延迟/省 API/防幻觉；实测驱动补齐同类型语句/短语变体触发面——寒暄语气词尾/全角标点/复合任务动词/系统口语/咨询变体）、只读探针白名单（probe_command 拒绝垫片/管道，仅 .exe）、报告数字出处审计（无出处数字列页脚，且不把 port/exitCode 误判为出处）、工具输出截断保留尾部 + 关键诊断提取、read_file 按行分段（startLine/endLine）。
 - IPC：注册 **439** 条；工具注册表 **64** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool、probe_command、video_tool_run、exe_plugin_list 等）。
 - 规模：前端 **121k 行**（129 store / 98 组件 / 27 api 模块）＋ Rust **126k 行**（175 个 `.rs`）；内置技能 54（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。
-- 测试包：9.3.0 NSIS 安装包 **28.07 MiB**（正式配置 opt=2+LTO），构建后已过 `verify-self-signature` 验签（本地出包只走 `app/scripts/build-release.ps1`）。
+- 测试包：9.3.1 NSIS 安装包（正式配置 opt=2+LTO），构建后已过 `verify-self-signature` 验签（本地出包只走 `app/scripts/build-release.ps1`）。
 
 ## 十六、已知缺口 / 半截功能（如实记录）
 

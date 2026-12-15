@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
       <div class="fg-card">
         <div class="fg-hero">
           <div class="fg-hero-text">
-            <div class="fg-badge">WebToExeLhm · V9.3 · AI 软件工厂</div>
+            <div class="fg-badge">WebToExeLhm · V9.3.1 · AI 软件工厂</div>
             <div class="fg-title">软件功能引导</div>
             <div class="fg-sub">说一句话 → 主脑自主拆任务 → 写码 / 编译 / 修错 → 直接产出可双击运行的软件</div>
           </div>
