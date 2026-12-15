@@ -2,7 +2,7 @@
 // 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后，
 // 在全局浮层里完成「确认 → 候选 → 结果」三段式交互。
 // 原生 Webview 图层永远盖住同矩形 HTML，故显示期间驱动 webchat.setToastOverlay 临时隐藏网页。
-import { watch, onBeforeUnmount } from "vue";
+import { watch, onBeforeUnmount, computed } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useDevmodeStore } from "../../stores/devmode";
@@ -11,6 +11,15 @@ import { useWebchatStore } from "../../stores/webchat";
 const auto = useAutoScavengeStore();
 const dev = useDevmodeStore();
 const webchat = useWebchatStore();
+
+// V9.3.1 open_app 运行侧安全确认：黄卡上醒目展示将拉起的可执行文件路径，
+// 而不是只泛化写「执行 open_app」让用户看不到具体跑了什么。
+const openAppTarget = computed<string | null>(() => {
+  const pt = auto.pendingTool;
+  if (pt?.toolName !== "open_app") return null;
+  const t = pt.args?.target;
+  return typeof t === "string" && t.trim() ? t : null;
+});
 
 // 专业模式下平台对用户隐形：绝不渲染任何黄卡/气泡。仅开发者模式才显示平台交互浮层。
 watch(
@@ -146,6 +155,10 @@ onBeforeUnmount(() => {
             <span class="scav-item-path">
               参数：<code>{{ JSON.stringify(auto.pendingTool.args).slice(0, 200) }}</code>
             </span>
+          </div>
+          <div v-if="openAppTarget" class="scav-item">
+            <span class="scav-item-name">将运行：</span>
+            <span class="scav-item-path"><code>{{ openAppTarget }}</code></span>
           </div>
         </div>
         <div class="scav-warn">
