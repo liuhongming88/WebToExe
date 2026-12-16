@@ -99,6 +99,9 @@ app/src-tauri/resources/bin/wte_hunter-worker.exe
 /*-setup.exe
 /*-setup.exe.sig
 
+# 独立网关安装包（约 88MB，走 Release 分发，不入库；历史 blob 已于 2026-12-16 从历史清除）
+/app/src-tauri/resources/WebToExe-Gateway-Setup.exe
+
 # 平台自己在 app/src 里生成的示例 C++ 工程与编译中间产物（2026-11-17 真机走查时被误纳入版本库）
 /app/src/src/
 /app/src/*.o
