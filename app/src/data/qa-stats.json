@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-15 12:43",
-  "rustTests": 1399,
+  "generatedAt": "2026-12-15 22:13",
+  "rustTests": 1402,
   "rustIgnored": 42,
-  "frontendTests": 3175,
-  "specFiles": 285,
+  "frontendTests": 3178,
+  "specFiles": 286,
   "ipcCommands": 439,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 247619,
-  "frontendLines": 121363,
-  "rustLines": 126256,
+  "codeLines": 247952,
+  "frontendLines": 121428,
+  "rustLines": 126524,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,35 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1210,
-  "commitsLast7d": 125,
-  "commitsToday": 2,
+  "gitCommits": 1215,
+  "commitsLast7d": 130,
+  "commitsToday": 7,
   "recentCommits": [
+    {
+      "hash": "eb6c5e9a",
+      "date": "2026-12-15",
+      "subject": "docs(wiki): 同步 V9.3.1 架构文档、版本号与统计口径"
+    },
+    {
+      "hash": "b644d309",
+      "date": "2026-12-15",
+      "subject": "fix(core): 修复发布/构建/网关/调度链路的内存峰值、超时与端口冲突"
+    },
+    {
+      "hash": "ddceb582",
+      "date": "2026-12-15",
+      "subject": "fix(ui): open_app 安全黄卡醒目展示将运行的可执行文件路径"
+    },
+    {
+      "hash": "0b61dda7",
+      "date": "2026-12-15",
+      "subject": "fix(exe-plugin): 补齐 exe 插件导入黑名单 + 运行前黄卡确认（安全红线）"
+    },
+    {
+      "hash": "3c7f3e02",
+      "date": "2026-12-15",
+      "subject": "docs: 同步统计口径与 V9.3.1 包信息（qa-stats 12:43 / Git 1210）"
+    },
     {
       "hash": "dac96a92",
       "date": "2026-12-15",
@@ -46,37 +71,12 @@
       "hash": "59b6dbb3",
       "date": "2026-12-14",
       "subject": "docs: 同步统计口径至自动任务增强落地（Rust 1397、Git 1205）\\n\\nqa:stats 重跑（agent_schedule +5 单测）：r"
-    },
-    {
-      "hash": "0c3bfc18",
-      "date": "2026-12-14",
-      "subject": "feat(schedule): 自动任务增强——cron 5 字段 / weekly / tool 直调 / 历史落盘"
-    },
-    {
-      "hash": "9d032fce",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径至秒回实测优化落地（前端 3175/285、Git 1203）\\n\\nqa:stats 重跑（秒回层 +42 用例）：frontendT"
-    },
-    {
-      "hash": "bb63c901",
-      "date": "2026-12-14",
-      "subject": "fix(dev): L1 秒回层实测优化——同类型语句/短语变体全触发\\n\\n实测 quick-reply 变体用例发现 21 处漏网，修正 6 组正则：\\n-"
-    },
-    {
-      "hash": "22be4d72",
-      "date": "2026-12-14",
-      "subject": "docs: 同步 FEATURE_SUMMARY 统计附注至最新（秒回层 + V9.3 口径）"
-    },
-    {
-      "hash": "bb61b414",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径 qa-stats/dashboard 至秒回层落地"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-02",
-      "n": 7
+      "n": 2
     },
     {
       "date": "12-03",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-15",
-      "n": 2
+      "n": 7
     }
   ],
   "tags": [
     {
       "tag": "v9.3.1",
       "date": "2026-12-15",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 212 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 217 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 28,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（176 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（285 个 spec）",
+    "frontend": "vitest list --json（286 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
