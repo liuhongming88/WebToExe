@@ -3,6 +3,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { useScheduleStore } from "../../stores/schedule";
+import { parseToolArgs } from "../../stores/schedule";
 import type { ScheduleTask } from "../../api/modules/schedule";
 import { errMsg } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
@@ -41,6 +42,7 @@ function newTask() {
     lastRunAt: 0,
     lastStatus: "",
     runCount: 0,
+    missedCount: 0,
   };
   draft.value = { name: "", schedule: "every:30m", prompt: "", target: "", enabled: true, runType: "prompt", toolName: "", toolInput: "" };
 }
@@ -87,8 +89,10 @@ async function save() {
       err.value = "直调工具需填工具名";
       return;
     }
-    if (draft.value.toolInput.trim() && !/^\{[\s\S]*\}$/.test(draft.value.toolInput.trim())) {
-      err.value = "工具入参须是 JSON 对象，如 {\"path\":\"src\"}";
+    // 真实 JSON 解析（旧实现只数花括号，`{bad}` 能保存，执行时又静默当成 {} 跑）
+    const args = parseToolArgs(draft.value.toolInput);
+    if (!args.ok) {
+      err.value = `工具入参须是合法 JSON 对象，如 {"path":"src"}（${args.error}）`;
       return;
     }
   } else if (!draft.value.prompt.trim()) {
@@ -118,6 +122,8 @@ async function save() {
 
 function fmtStatus(t: ScheduleTask): string {
   if (!t.lastStatus) return "未运行";
+  // 「已派发」≠「已成功」：总控接管后真实结果看总控执行记录，不能显示成「上次成功」
+  if (t.lastStatus === "dispatched") return "已派发（未验证完成）";
   if (t.lastStatus === "ok") return "上次成功";
   return t.lastStatus.slice(0, 40);
 }
@@ -158,6 +164,30 @@ onMounted(() => {
         </button>
         <span class="mem-ts">
           {{ schedule.enabledGlobal ? "调度器与 Webhook(127.0.0.1:8797) 已授权" : "默认关闭：定时/Webhook 均不触发" }}
+        </span>
+      </div>
+
+      <!-- 系统级守护：开机自启（P0） -->
+      <div class="mem-row" style="align-items: center">
+        <label class="an-label">开机自启（系统级守护）</label>
+        <button
+          class="btn"
+          :class="{ danger: schedule.autostart.enabled }"
+          :disabled="!!schedule.busy || !schedule.autostart.supported"
+          @click="schedule.setAutostart(!schedule.autostart.enabled)"
+        >
+          {{ schedule.autostart.enabled ? "已登记 · 点击取消" : "未登记 · 点击开启（需确认）" }}
+        </button>
+        <span class="mem-ts">
+          {{
+            !schedule.autostart.supported
+              ? "当前平台不支持（仅 Windows）"
+              : !schedule.autostart.enabled
+                ? "未登记：软件退出后定时任务不会执行"
+                : schedule.autostart.stale
+                  ? "已登记，但指向的不是当前程序（程序被移动/换目录过），建议重新登记"
+                  : "用户登录后自动启动，离线错过的任务启动后补跑一次"
+          }}
         </span>
       </div>
 
@@ -222,7 +252,10 @@ onMounted(() => {
         <div v-for="t in schedule.tasks" :key="t.id" class="sc-task">
           <div class="sc-task-head">
             <strong>{{ t.name }}</strong>
-            <span class="mem-ts">[{{ t.schedule }}]{{ t.runType === "tool" ? " · tool" : "" }} · 运行 {{ t.runCount }} 次 · {{ fmtStatus(t) }}</span>
+            <span class="mem-ts"
+              >[{{ t.schedule }}]{{ t.runType === "tool" ? " · tool" : "" }} · 运行 {{ t.runCount }} 次
+              <template v-if="t.missedCount"> · 补跑 {{ t.missedCount }} 次</template> · {{ fmtStatus(t) }}</span
+            >
           </div>
           <div class="mem-val path">{{ t.runType === "tool" ? `工具·${t.toolName || "?"}${t.toolInput ? " " + t.toolInput : ""}` : t.prompt }}</div>
           <div class="sc-actions">

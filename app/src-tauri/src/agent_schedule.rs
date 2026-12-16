@@ -61,6 +61,9 @@ pub struct ScheduleTask {
     pub last_status: String,
     #[serde(default)]
     pub run_count: u64,
+    /// 补跑次数：应用关闭/关机期间错过、重新启动后补跑过的累计次数
+    #[serde(default)]
+    pub missed_count: u64,
 }
 
 fn default_true() -> bool {
@@ -92,22 +95,52 @@ fn schedule_file() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("agent_schedule.json")
 }
 
-fn load_store() -> ScheduleStore {
-    let Ok(raw) = std::fs::read_to_string(schedule_file()) else {
-        return ScheduleStore::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
-}
-
-fn save_store(store: &ScheduleStore) -> Result<(), AppError> {
-    let dir = schedule_file();
-    if let Some(parent) = dir.parent() {
+/// 原子落盘：先写同目录临时文件再 rename 覆盖。
+///
+/// 直接 `fs::write` 一旦在写入中途崩溃 / 断电 / 被杀进程，磁盘上会留下半截 JSON，
+/// 下次 `load_store` 解析失败就退化成「任务表全丢」。磁盘满时抛出错误，由调用方
+/// 决定「不派发」而不是「派发了却没记住」。
+fn write_atomic(path: &std::path::Path, raw: &str) -> Result<(), AppError> {
+    if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("{}.{stamp}.tmp", std::process::id()));
+    std::fs::write(&tmp, raw).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        AppError::internal().with_detail(e.to_string())
+    })
+}
+
+fn load_store() -> ScheduleStore {
+    let path = schedule_file();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return ScheduleStore::default();
+    };
+    match serde_json::from_str::<ScheduleStore>(&raw) {
+        Ok(s) => s,
+        Err(e) => {
+            // 损坏不能静默当空：留一份原始档供人工恢复，同时把原因打到 stderr
+            let bak = path.with_extension("corrupt.json");
+            let _ = std::fs::copy(&path, &bak);
+            eprintln!(
+                "[agent-schedule] 任务表解析失败，原始档已备份到 {}：{e}",
+                bak.display()
+            );
+            ScheduleStore::default()
+        }
+    }
+}
+
+fn save_store(store: &ScheduleStore) -> Result<(), AppError> {
     let raw = serde_json::to_string_pretty(store)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    std::fs::write(&dir, raw).map_err(|e| AppError::internal().with_detail(e.to_string()))
+    write_atomic(&schedule_file(), &raw)
 }
 
 // ---------------------------------------------------------------------------
@@ -140,26 +173,32 @@ fn load_history() -> Vec<ScheduleHistoryEntry> {
 }
 
 fn save_history(history: &[ScheduleHistoryEntry]) -> Result<(), AppError> {
-    let dir = history_file();
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    }
     let raw = serde_json::to_string_pretty(history)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    std::fs::write(&dir, raw).map_err(|e| AppError::internal().with_detail(e.to_string()))
+    write_atomic(&history_file(), &raw)
 }
 
-/// 追加一条历史（每任务截断到 HISTORY_LIMIT，异常不阻断写状态）。
-fn push_history(entry: ScheduleHistoryEntry) {
-    let mut history = load_history();
-    history.push(entry);
+/// 每任务只保留**最新** `HISTORY_LIMIT` 条（纯函数，可单测）。
+///
+/// 旧实现是从最旧开始数并保留前 50 条，于是第 51 条新记录追加在末尾、计数 51 被删掉——
+/// 之后每条新历史都因同样原因被丢弃，历史永久停在「最早 50 条」，与「最近 50 条」正好相反。
+pub(crate) fn trim_history(mut history: Vec<ScheduleHistoryEntry>) -> Vec<ScheduleHistoryEntry> {
     let mut count = std::collections::HashMap::<String, usize>::new();
+    history.reverse();
     history.retain(|h| {
         let c = count.entry(h.id.clone()).or_insert(0);
         *c += 1;
         *c <= HISTORY_LIMIT
     });
+    history.reverse();
+    history
+}
+
+/// 追加一条历史（每任务只保留最新 HISTORY_LIMIT 条，异常不阻断写状态）。
+fn push_history(entry: ScheduleHistoryEntry) {
+    let mut history = load_history();
+    history.push(entry);
+    let history = trim_history(history);
     let _ = save_history(&history);
 }
 
@@ -175,20 +214,28 @@ fn now_secs() -> u64 {
 // ---------------------------------------------------------------------------
 
 /// 解析 `every:30s` / `every:5m` / `every:1h` → 间隔秒数。
+///
+/// **禁止用字节切片取单位**：`split_at(len - 1)` 的 `len` 是字节数，遇到多字节字符
+/// （`every:1天`、`every:1🙂`）会在字符中间切开而 panic，直接打死整个调度后台任务
+/// （该任务无自动重启）。这里按字符后缀剥离，任何非法/非 ASCII 输入只返回 `None`。
 pub(crate) fn parse_duration(raw: &str) -> Option<u64> {
-    let raw = raw.trim();
-    let (num, unit) = raw.split_at(raw.len().saturating_sub(1));
+    let raw = raw.trim().to_ascii_lowercase();
+    let (num, mult) = if let Some(n) = raw.strip_suffix('s') {
+        (n, 1)
+    } else if let Some(n) = raw.strip_suffix('m') {
+        (n, 60)
+    } else if let Some(n) = raw.strip_suffix('h') {
+        (n, 3600)
+    } else if let Some(n) = raw.strip_suffix('d') {
+        (n, 86400)
+    } else {
+        return None;
+    };
     let n: u64 = num.trim().parse().ok()?;
     if n == 0 {
         return None;
     }
-    match unit.to_ascii_lowercase().as_str() {
-        "s" => Some(n),
-        "m" => Some(n.saturating_mul(60)),
-        "h" => Some(n.saturating_mul(3600)),
-        "d" => Some(n.saturating_mul(86400)),
-        _ => None,
-    }
+    Some(n.saturating_mul(mult))
 }
 
 /// 解析 `HH:MM`（0-23 / 0-59）→ 当天分钟数。
@@ -349,36 +396,63 @@ pub(crate) struct CronFields {
 }
 
 /// 解析 cron 单字段：支持 `*`、`*/n`、`a-b`、`a,b,c`（含组合）。
+///
+/// 两条硬要求（都是真能打死调度线程的静默 bug）：
+///   ① 显式值/范围端点必须落在 `lo..=hi` 内，否则 `cron:61 * * * *` 这类表达式会被
+///      「解析成功」但永不匹配，用户只看到任务长期不跑；
+///   ② 步进必须用 `checked_add`。旧实现用 `saturating_add`，当 `v` 到达 `u32::MAX`
+///      时加法饱和回自身，`while v <= b` 永不退出 —— `0-4294967295/4294967295`
+///      会让整个调度后台线程死循环（比 panic 更难发现）。
 fn cron_field(s: &str, lo: u32, hi: u32) -> Option<Vec<u32>> {
     let mut set = std::collections::BTreeSet::new();
     for seg in s.split(',') {
+        if seg.is_empty() {
+            return None;
+        }
         let mut step = 1u32;
         let mut range = seg;
         if let Some(idx) = range.find('/') {
-            step = range[idx + 1..].parse::<u32>().ok()?.max(1u32);
+            let step_raw = range[idx + 1..].trim();
+            step = step_raw.parse::<u32>().ok()?;
+            // `*/0` 属于非法输入，不能悄悄降级成「每分钟」
+            if step == 0 {
+                return None;
+            }
             range = &range[..idx];
         }
         if range == "*" {
             let mut v = lo;
             while v <= hi {
                 set.insert(v);
-                v = v.saturating_add(step);
+                match v.checked_add(step) {
+                    Some(next) => v = next,
+                    None => break,
+                }
             }
         } else if let Some(idx) = range.find('-') {
-            let a: u32 = range[..idx].parse().ok()?;
-            let b: u32 = range[idx + 1..].parse().ok()?;
-            if a > b {
+            let a: u32 = range[..idx].trim().parse().ok()?;
+            let b: u32 = range[idx + 1..].trim().parse().ok()?;
+            if a > b || a < lo || b > hi {
                 return None;
             }
             let mut v = a;
             while v <= b {
                 set.insert(v);
-                v = v.saturating_add(step);
+                match v.checked_add(step) {
+                    Some(next) => v = next,
+                    None => break,
+                }
             }
         } else {
-            let v: u32 = range.parse().ok()?;
+            let v: u32 = range.trim().parse().ok()?;
+            if v < lo || v > hi {
+                return None;
+            }
             set.insert(v);
         }
+    }
+    if set.is_empty() {
+        return None;
     }
     Some(set.into_iter().collect())
 }
@@ -407,6 +481,49 @@ pub(crate) fn parse_weekly(raw: &str) -> Option<(u32, u64, u64)> {
     }
     let (h, m) = parse_hhmm(at)?;
     Some((day, h, m))
+}
+
+/// **唯一权威校验入口**：保存任务 / 手动触发 / 从磁盘加载后复核都走这里。
+///
+/// 为什么必须放在后端：前端只做字符集正则，`daily:25:00`、`weekly:1,99:99`、
+/// `cron:61 * * * *` 都能通过「保存成功」，然后解析失败永不匹配 —— 用户看到的是
+/// 「保存成功、任务长期不跑」，几乎无法自查。
+pub(crate) fn validate_schedule(schedule: &str) -> Result<(), String> {
+    let s = schedule.trim();
+    if s.is_empty() {
+        return Err("调度表达式不能为空".to_string());
+    }
+    if let Some(rest) = s.strip_prefix("every:") {
+        return match parse_duration(rest) {
+            Some(n) if n > 0 => Ok(()),
+            _ => Err(
+                "every 间隔非法：须为 every:30s / every:5m / every:1h / every:2d，且数值 > 0"
+                    .to_string(),
+            ),
+        };
+    }
+    if let Some(rest) = s.strip_prefix("daily:") {
+        return match parse_hhmm(rest) {
+            Some(_) => Ok(()),
+            None => Err("daily 时刻非法：须为 daily:HH:MM（小时 0-23、分钟 0-59）".to_string()),
+        };
+    }
+    if let Some(rest) = s.strip_prefix("weekly:") {
+        return match parse_weekly(rest) {
+            Some(_) => Ok(()),
+            None => Err("weekly 非法：须为 weekly:<0-6>,<HH:MM>（0=周日，时刻 0-23:0-59）".to_string()),
+        };
+    }
+    if let Some(rest) = s.strip_prefix("cron:") {
+        return match parse_cron(rest) {
+            Some(_) => Ok(()),
+            None => Err(
+                "cron 非法：须为 5 字段（分 时 日 月 周），支持 * / */n / a-b / a,b 且数值不越界"
+                    .to_string(),
+            ),
+        };
+    }
+    Err("调度表达式须以 every: / daily: / weekly: / cron: 开头".to_string())
 }
 
 /// cron 到期判定（纯函数）：当前本地分钟命中 cron 表达式，且本分钟未触发过。
@@ -463,6 +580,151 @@ pub(crate) fn weekly_due_pure(
 }
 
 // ---------------------------------------------------------------------------
+// 补跑：离线窗口内是否错过计划点（纯函数，可单测）
+//
+// 语义：应用退出/关机期间没人唤醒调度器，这些「错过」在下次启动时补跑一次，
+// 并计入 task.missed_count。日历类规则（daily/weekly/cron）只补一次，不按天补齐
+// （与 L7 kernel 的 scheduler 口径一致：不假装关机期间真的执行过）。
+// ---------------------------------------------------------------------------
+
+/// 心跳文件：记录调度器最后一次存活时间，用于判断离线窗口。
+fn heartbeat_file() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("agent_schedule_heartbeat.json")
+}
+
+/// 读上次存活时间（0 = 从未记录）。
+fn load_last_seen() -> u64 {
+    let Ok(raw) = std::fs::read_to_string(heartbeat_file()) else {
+        return 0;
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("lastSeenAt").and_then(|x| x.as_u64()))
+        .unwrap_or(0)
+}
+
+/// 写上次存活时间（失败不阻断调度）。
+fn save_last_seen(now: u64) {
+    let path = heartbeat_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({ "lastSeenAt": now });
+    if let Ok(raw) = serde_json::to_string_pretty(&body) {
+        let _ = std::fs::write(&path, raw);
+    }
+}
+
+/// 本地天序号对应 0 点（本地时间）的 unix 秒。
+fn local_day_start_unix(day: u64, offset_secs: i64) -> i64 {
+    day as i64 * 86400 - offset_secs
+}
+
+/// 判断日历类计划点是否落在 `(gap_start, gap_end]` 内（纯函数）。
+/// `day_filter`：`Some(wd)` = 仅匹配该星期（weekly）；`None` = 每天。
+fn calendar_hit(
+    gap_start: u64,
+    gap_end: u64,
+    offset_secs: i64,
+    day_filter: Option<u32>,
+    hh: u64,
+    mm: u64,
+) -> bool {
+    let (d0, _) = local_day_and_min(gap_start, offset_secs);
+    let (d1, _) = local_day_and_min(gap_end, offset_secs);
+    if d1 < d0 {
+        return false;
+    }
+    // 窗口超过 400 天就不再逐天扫描（防长循环），直接判「错过」：
+    // 宁可多补跑一次，也不能因为窗口太长而静默漏判。
+    if d1 > d0.saturating_add(400) {
+        return true;
+    }
+    for day in d0..=d1 {
+        if let Some(want) = day_filter {
+            let wd = ((day as i64).rem_euclid(7) + 4) % 7; // 1970-01-01 = 周四
+            if wd as u32 != want {
+                continue;
+            }
+        }
+        let at = local_day_start_unix(day, offset_secs) + (hh * 3600 + mm * 60) as i64;
+        if at > gap_start as i64 && at <= gap_end as i64 {
+            return true;
+        }
+    }
+    false
+}
+
+/// cron 计划点是否落在离线窗口内（纯函数）：逐天匹配 日/月/周，再逐 时×分 比对窗口。
+fn cron_gap_hit(gap_start: u64, gap_end: u64, offset_secs: i64, expr: &str) -> bool {
+    let Some(f) = parse_cron(expr) else {
+        return false;
+    };
+    let (d0, _) = local_day_and_min(gap_start, offset_secs);
+    let (d1, _) = local_day_and_min(gap_end, offset_secs);
+    if d1 < d0 {
+        return false;
+    }
+    // 同上：超长窗口直接判「错过」，不因扫描上限而漏判（例如 2 月 29 日这类稀有规则）
+    if d1 > d0.saturating_add(366) {
+        return true;
+    }
+    for day in d0..=d1 {
+        let (_, mon, dom) = civil_from_days(day as i64);
+        let wd = (((day as i64).rem_euclid(7) + 4) % 7) as u32;
+        if !f.mon.contains(&mon) || !f.dom.contains(&dom) || !f.dow.contains(&wd) {
+            continue;
+        }
+        let base = local_day_start_unix(day, offset_secs);
+        for h in &f.hour {
+            for m in &f.min {
+                let at = base + (*h as i64) * 3600 + (*m as i64) * 60;
+                if at > gap_start as i64 && at <= gap_end as i64 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 判断离线窗口 `(gap_start, gap_end]` 内是否至少有一个计划触发点（纯函数，可单测）。
+/// 非法表达式 / 空窗口 → false。
+pub(crate) fn missed_in_gap(
+    schedule: &str,
+    gap_start: u64,
+    gap_end: u64,
+    offset_secs: i64,
+) -> bool {
+    if gap_end <= gap_start {
+        return false;
+    }
+    let s = schedule.trim();
+    if let Some(rest) = s.strip_prefix("every:") {
+        return match parse_duration(rest) {
+            Some(interval) => gap_end.saturating_sub(gap_start) >= interval,
+            None => false,
+        };
+    }
+    if let Some(rest) = s.strip_prefix("daily:") {
+        return match parse_hhmm(rest) {
+            Some((hh, mm)) => calendar_hit(gap_start, gap_end, offset_secs, None, hh, mm),
+            None => false,
+        };
+    }
+    if let Some(rest) = s.strip_prefix("weekly:") {
+        return match parse_weekly(rest) {
+            Some((day, hh, mm)) => calendar_hit(gap_start, gap_end, offset_secs, Some(day), hh, mm),
+            None => false,
+        };
+    }
+    if let Some(rest) = s.strip_prefix("cron:") {
+        return cron_gap_hit(gap_start, gap_end, offset_secs, rest);
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
 // IPC：任务增删改查 + 授权门 + 立即触发 + 执行回执
 // ---------------------------------------------------------------------------
 
@@ -473,14 +735,67 @@ pub async fn schedule_state() -> Result<ScheduleStore, AppError> {
 }
 
 /// schedule_save_task(task)：新建/覆盖一条任务（保存前不校验授权，只存配置）。
+///
+/// 两条硬约束：
+///   ① **只覆盖配置字段**。旧实现 `*t = task` 整对象替换：前端打开编辑窗口期间任务若刚跑过，
+///      点保存就会把 `lastRunAt / runCount / missedCount` 回滚成旧值（daily 当天重复触发）。
+///   ② 保存前必须过 `validate_schedule` + tool 入参校验，绝不落一份「保存成功但永不触发」的配置。
 #[tauri::command]
 pub async fn schedule_save_task(task: ScheduleTask) -> Result<ScheduleStore, AppError> {
-    let mut store = load_store();
-    if let Some(t) = store.tasks.iter_mut().find(|t| t.id == task.id) {
-        *t = task;
+    validate_schedule(&task.schedule).map_err(|m| AppError::new("SCHEDULE_INVALID", m))?;
+    let run_type = if task.run_type.trim().is_empty() {
+        "prompt".to_string()
     } else {
-        store.tasks.push(task);
+        task.run_type.trim().to_string()
+    };
+    if run_type == "tool" {
+        if task.tool_name.trim().is_empty() {
+            return Err(AppError::new("SCHEDULE_INVALID", "tool 类型任务必须填工具名"));
+        }
+        if !task.tool_input.trim().is_empty() {
+            let v: serde_json::Value = serde_json::from_str(&task.tool_input).map_err(|e| {
+                AppError::new("SCHEDULE_INVALID", format!("工具入参不是合法 JSON：{e}"))
+            })?;
+            if !v.is_object() {
+                return Err(AppError::new(
+                    "SCHEDULE_INVALID",
+                    "工具入参必须是 JSON 对象，如 {\"path\":\"src\"}",
+                ));
+            }
+        }
     }
+    let mut store = load_store();
+    let mut next = task;
+    if let Some(t) = store.tasks.iter_mut().find(|t| t.id == next.id) {
+        t.name = next.name;
+        t.schedule = next.schedule;
+        t.prompt = next.prompt;
+        t.target = next.target;
+        t.run_type = next.run_type;
+        t.tool_name = next.tool_name;
+        t.tool_input = next.tool_input;
+        t.enabled = next.enabled;
+    } else {
+        // 新任务的运行统计一律从零开始，不接受前端传入的历史值
+        next.last_run_at = 0;
+        next.last_status = String::new();
+        next.run_count = 0;
+        next.missed_count = 0;
+        store.tasks.push(next);
+    }
+    save_store(&store)?;
+    Ok(store)
+}
+
+/// schedule_set_enabled(id, enabled)：单独改启用状态。
+/// 为「停用/启用」整对象保存会把运行统计覆盖回旧值，所以单开一条只碰 enabled 的命令。
+#[tauri::command]
+pub async fn schedule_set_enabled(id: String, enabled: bool) -> Result<ScheduleStore, AppError> {
+    let mut store = load_store();
+    let Some(t) = store.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err(AppError::internal().with_detail(format!("任务不存在：{id}")));
+    };
+    t.enabled = enabled;
     save_store(&store)?;
     Ok(store)
 }
@@ -511,21 +826,40 @@ pub async fn schedule_trigger(id: String) -> Result<(), AppError> {
     let Some(task) = store.tasks.iter().find(|t| t.id == id) else {
         return Err(AppError::internal().with_detail(format!("任务不存在：{id}")));
     };
-    emit_fire(task.clone());
+    validate_schedule(&task.schedule)
+        .map_err(|m| AppError::new("SCHEDULE_INVALID", format!("任务配置无效，已拒绝触发：{m}")))?;
+    deliver_fire(task.clone(), false, 0);
     Ok(())
 }
 
-/// schedule_note(id, ok, summary)：前端执行完回写状态（主动推送闭环）+ 记录历史。
+/// schedule_note(id, ok, summary, runId?, status?)：前端执行完回写状态 + 记录历史。
+/// `runId` 用于从待执行队列里确认移除（at-least-once：执行前崩溃则下次启动重放）；
+/// `status` 是执行语义（`ok` / `error:...` / `dispatched`）——「已被总控接管」不等于
+/// 「执行成功」，前端必须能用 `dispatched` 如实标注，而不是冒充「上次成功」。
 #[tauri::command]
-pub async fn schedule_note(id: String, ok: bool, summary: String) -> Result<(), AppError> {
+pub async fn schedule_note(
+    id: String,
+    ok: bool,
+    summary: String,
+    run_id: Option<String>,
+    status: Option<String>,
+) -> Result<(), AppError> {
     let mut store = load_store();
     if let Some(t) = store.tasks.iter_mut().find(|t| t.id == id) {
-        t.last_status = if ok {
-            "ok".to_string()
-        } else {
-            format!("error:{}", summary.chars().take(160).collect::<String>())
+        t.last_status = match status.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => {
+                if ok {
+                    "ok".to_string()
+                } else {
+                    format!("error:{}", summary.chars().take(160).collect::<String>())
+                }
+            }
         };
         save_store(&store)?;
+    }
+    if let Some(rid) = run_id.as_deref() {
+        ack_pending(rid);
     }
     push_history(ScheduleHistoryEntry {
         id: id.clone(),
@@ -552,13 +886,282 @@ pub async fn schedule_history(id: String, n: usize) -> Result<Vec<ScheduleHistor
 }
 
 // ---------------------------------------------------------------------------
+// 系统级守护（开机自启）
+//
+// 「调度器常驻」的最小可信实现：只写 `HKCU\...\Run`（当前用户、免管理员、可一键撤销），
+// **不装服务、不写计划任务**（schtasks 在平台黑名单里）。开启前必须经前端
+// `security.request` 显式确认——与 `enabled_global` 同一条安全红线。
+// ---------------------------------------------------------------------------
+
+/// 注册表启动项名称（删除时按它精确移除）。
+pub const AUTOSTART_VALUE_NAME: &str = "WebToExeLhmAutostart";
+
+const AUTOSTART_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// 开机自启状态（前端开关展示用）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartState {
+    /// 当前平台是否支持（非 Windows 一律 false）
+    pub supported: bool,
+    /// 是否已登记开机自启
+    pub enabled: bool,
+    /// 已登记的启动命令（未开启时为空）
+    pub command: String,
+    /// 当前可执行文件路径（供前端展示）
+    pub exe_path: String,
+    /// 已登记但指向的不是当前 exe（程序被移动/换安装目录）——UI 必须提示，不能谎报「已生效」
+    pub stale: bool,
+}
+
+fn current_exe_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// 开机启动命令：带引号（路径含空格）+ `--autostart` 标记。
+fn autostart_command(exe: &str) -> String {
+    format!("\"{exe}\" --autostart")
+}
+
+/// 已登记命令是否指向当前 exe（大小写不敏感：Windows 路径不区分大小写）。
+fn autostart_stale(command: &str, exe: &str) -> bool {
+    if command.trim().is_empty() || exe.trim().is_empty() {
+        return false;
+    }
+    !command.to_ascii_lowercase().contains(&exe.to_ascii_lowercase())
+}
+
+/// ERROR_FILE_NOT_FOUND：注册表键/值本来就不存在，属于幂等成功。
+#[cfg(windows)]
+const REG_ERROR_FILE_NOT_FOUND: u32 = 2;
+
+#[cfg(windows)]
+fn autostart_read_named(value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
+    };
+    let sub: Vec<u16> = AUTOSTART_RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: *mut core::ffi::c_void = core::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != 0 {
+        return None;
+    }
+    // 2048 个 UTF-16 足够放下「exe 路径 + 参数」；REG_SZ/REG_EXPAND_SZ 均可读。
+    let mut buf = vec![0u16; 2048];
+    let mut size = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    let mut ty: u32 = 0;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            buf.as_mut_ptr() as *mut u8,
+            &mut size,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if rc != 0 {
+        return None;
+    }
+    let chars = ((size as usize) / std::mem::size_of::<u16>()).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..chars]);
+    Some(s.trim_end_matches('\0').trim().to_string())
+}
+
+#[cfg(windows)]
+fn autostart_write_named(value_name: &str, cmd: &str) -> Result<(), AppError> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ,
+    };
+    let sub: Vec<u16> = AUTOSTART_RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    // REG_SZ 的 cbData 必须含终止 NUL（MSDN），否则读回会截断/乱码。
+    let data: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: *mut core::ffi::c_void = core::ptr::null_mut();
+    let mut disposition: u32 = 0;
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            &mut disposition,
+        )
+    };
+    if rc != 0 {
+        return Err(AppError::new(
+            "AUTOSTART_REG_OPEN",
+            format!("打开注册表启动项失败（L{rc}）"),
+        ));
+    }
+    let rc = unsafe {
+        RegSetValueExW(
+            hkey,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr() as *const u8,
+            (data.len() * std::mem::size_of::<u16>()) as u32,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if rc != 0 {
+        return Err(AppError::new(
+            "AUTOSTART_REG_WRITE",
+            format!("写入开机启动项失败（L{rc}）"),
+        ));
+    }
+    Ok(())
+}
+
+/// 删除启动项。只有 `ERROR_FILE_NOT_FOUND` 才算幂等成功；
+/// 其它错误（如权限不足）必须上报——旧实现把任何打开失败都当成功，
+/// 会出现「点了取消、UI 显示已取消、注册表里其实还在」的假成功。
+#[cfg(windows)]
+fn autostart_clear_named(value_name: &str) -> Result<(), AppError> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_WRITE,
+    };
+    let sub: Vec<u16> = AUTOSTART_RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: *mut core::ffi::c_void = core::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_WRITE, &mut hkey) };
+    if rc != 0 {
+        if rc == REG_ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        return Err(AppError::new(
+            "AUTOSTART_REG_OPEN",
+            format!("打开注册表启动项失败（L{rc}）"),
+        ));
+    }
+    let rc = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+    unsafe { RegCloseKey(hkey) };
+    // 2 = ERROR_FILE_NOT_FOUND：值本来就不存在，同样视为成功（幂等）
+    if rc != 0 && rc != REG_ERROR_FILE_NOT_FOUND {
+        return Err(AppError::new(
+            "AUTOSTART_REG_DELETE",
+            format!("移除开机启动项失败（L{rc}）"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn autostart_read() -> Option<String> {
+    autostart_read_named(AUTOSTART_VALUE_NAME)
+}
+
+#[cfg(windows)]
+fn autostart_write(cmd: &str) -> Result<(), AppError> {
+    autostart_write_named(AUTOSTART_VALUE_NAME, cmd)
+}
+
+#[cfg(windows)]
+fn autostart_clear() -> Result<(), AppError> {
+    autostart_clear_named(AUTOSTART_VALUE_NAME)
+}
+
+/// 组装自启状态（含 stale 判定），让 get / set 两条路径口径一致。
+fn autostart_state_from(cur: Option<String>, exe_path: String) -> AutostartState {
+    let stale = cur
+        .as_deref()
+        .map(|c| autostart_stale(c, &exe_path))
+        .unwrap_or(false);
+    AutostartState {
+        supported: true,
+        enabled: cur.is_some(),
+        command: cur.unwrap_or_default(),
+        exe_path,
+        stale,
+    }
+}
+
+/// schedule_autostart_get()：读开机自启状态。
+#[tauri::command]
+pub async fn schedule_autostart_get() -> Result<AutostartState, AppError> {
+    let exe_path = current_exe_path();
+    #[cfg(windows)]
+    {
+        Ok(autostart_state_from(autostart_read(), exe_path))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(AutostartState {
+            supported: false,
+            enabled: false,
+            command: String::new(),
+            exe_path,
+            stale: false,
+        })
+    }
+}
+
+/// schedule_autostart_set(enabled)：**显式授权门**。前端必须先过 `security.request`
+/// 确认（开机自启属于「服务持久化」红线），这里只做注册表读写。
+#[tauri::command]
+pub async fn schedule_autostart_set(enabled: bool) -> Result<AutostartState, AppError> {
+    let exe_path = current_exe_path();
+    #[cfg(windows)]
+    {
+        if enabled {
+            if exe_path.is_empty() {
+                return Err(AppError::new(
+                    "AUTOSTART_NO_EXE",
+                    "无法获取当前可执行文件路径，已取消登记",
+                ));
+            }
+            let cmd = autostart_command(&exe_path);
+            autostart_write(&cmd)?;
+            // 写后读回校验：安全软件拦截 / 注册表重定向时，绝不向用户报告「已登记」
+            let back = autostart_read();
+            if back.as_deref() != Some(cmd.as_str()) {
+                return Err(AppError::new(
+                    "AUTOSTART_VERIFY_FAILED",
+                    "写入了启动项但读回不一致（可能被安全软件拦截），请检查系统启动项",
+                ));
+            }
+            return Ok(autostart_state_from(back, exe_path));
+        }
+        autostart_clear()?;
+        let back = autostart_read();
+        if back.is_some() {
+            return Err(AppError::new(
+                "AUTOSTART_VERIFY_FAILED",
+                "已执行删除但启动项仍存在（可能被安全软件锁定），请手动检查系统启动项",
+            ));
+        }
+        Ok(autostart_state_from(back, exe_path))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err(AppError::new(
+            "AUTOSTART_UNSUPPORTED",
+            "当前平台不支持开机自启（仅 Windows）",
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 调度循环 + webhook（启动时由 lib.rs setup 调用）
 // ---------------------------------------------------------------------------
 
 /// fire 事件载荷（emit 给前端）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FirePayload {
+    /// 本次执行唯一 ID：前端回执 `schedule_note` 时带上，用于从待执行队列确认移除
+    #[serde(default)]
+    pub run_id: String,
     pub id: String,
     pub name: String,
     pub prompt: String,
@@ -568,10 +1171,154 @@ pub struct FirePayload {
     pub tool_name: String,
     #[serde(default)]
     pub tool_input: String,
+    /// 是否为「离线期间错过、启动后补跑」的触发
+    #[serde(default)]
+    pub missed: bool,
+    /// 补跑时的离线时长（秒；正常到点为 0）
+    #[serde(default)]
+    pub gap_secs: u64,
 }
 
-fn emit_fire(task: ScheduleTask) {
+// ---------------------------------------------------------------------------
+// 待执行队列（落盘兜底）
+//
+// emit 是「尽力而为」：前端监听还没挂上、WebView 重载、事件被丢时，fire 会永久消失，
+// 而任务的 lastRunAt/runCount 已经推进 —— 等于「没执行却记成执行过」。
+// 因此每次交付都先落盘再 emit，前端启动时用 `schedule_pending_take` 兜底拉取，
+// 执行完带 runId 回执 `schedule_note` 确认移除（at-least-once，宁可重放一次也不静默丢任务）。
+// ---------------------------------------------------------------------------
+
+/// 待执行条目 = fire 载荷（同一结构，避免两套字段漂移）。
+pub type PendingRun = FirePayload;
+
+/// 队列上限：前端长期不开也不至于无限增长（超限丢最旧的，保留最新）。
+const PENDING_LIMIT: usize = 200;
+
+fn pending_file() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("agent_schedule_pending.json")
+}
+
+fn load_pending() -> Vec<PendingRun> {
+    let Ok(raw) = std::fs::read_to_string(pending_file()) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_pending(list: &[PendingRun]) -> Result<(), AppError> {
+    let raw = serde_json::to_string_pretty(list)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    write_atomic(&pending_file(), &raw)
+}
+
+/// 限制队列长度（纯函数，可单测）：只保留最新 `PENDING_LIMIT` 条。
+pub(crate) fn trim_pending(mut list: Vec<PendingRun>) -> Vec<PendingRun> {
+    if list.len() > PENDING_LIMIT {
+        let cut = list.len() - PENDING_LIMIT;
+        list.drain(0..cut);
+    }
+    list
+}
+
+fn enqueue_pending(payload: &PendingRun) {
+    let mut list = load_pending();
+    list.push(payload.clone());
+    let list = trim_pending(list);
+    if let Err(e) = save_pending(&list) {
+        eprintln!("[agent-schedule] 待执行队列落盘失败（本次仍会 emit，但崩溃后无法重放）：{e}");
+    }
+}
+
+/// 前端回执后确认移除（幂等：不存在直接返回）。
+pub(crate) fn ack_pending(run_id: &str) {
+    let list = load_pending();
+    if !list.iter().any(|p| p.run_id == run_id) {
+        return;
+    }
+    let kept: Vec<PendingRun> = list.into_iter().filter(|p| p.run_id != run_id).collect();
+    if let Err(e) = save_pending(&kept) {
+        eprintln!("[agent-schedule] 待执行队列确认移除失败（下次启动可能重放一次）：{e}");
+    }
+}
+
+/// schedule_pending_take()：前端启动时兜底拉取未确认的执行（不清空，靠回执移除）。
+#[tauri::command]
+pub async fn schedule_pending_take() -> Result<Vec<PendingRun>, AppError> {
+    Ok(load_pending())
+}
+
+/// 前端监听就绪标记：补跑必须等它，否则启动瞬间的 fire 会打空。
+static FRONTEND_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// schedule_frontend_ready()：前端 fire 监听挂好后调用（幂等）。
+#[tauri::command]
+pub async fn schedule_frontend_ready() -> Result<(), AppError> {
+    FRONTEND_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// 等前端就绪，最多 30 秒。超时也继续：待执行队列会兜底，不会丢任务。
+async fn wait_frontend_ready() {
+    for _ in 0..60 {
+        if FRONTEND_READY.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    eprintln!("[agent-schedule] 等前端就绪超时 30s，继续启动（待执行队列兜底）");
+}
+
+/// 调度器单实例闸门：第二个进程只开窗口，不再跑第二个调度循环。
+/// 没有它的话（开机自启 + 用户再手动打开），同一任务会被两个进程各触发一次，
+/// 并且互相覆盖任务 JSON / 心跳文件。
+#[cfg(windows)]
+fn acquire_scheduler_lock() -> bool {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    static HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if HANDLE.get().is_some() {
+        return true;
+    }
+    let name: Vec<u16> = "Local\\WebToExeLhmScheduler"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if h.is_null() {
+        // 拿不到互斥量：宁可本进程继续跑（单实例是保护，不是功能），也不要彻底不调度
+        return true;
+    }
+    // 183 = ERROR_ALREADY_EXISTS
+    let already = unsafe { windows_sys::Win32::Foundation::GetLastError() } == 183;
+    if already {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+        return false;
+    }
+    if HANDLE.set(h as usize).is_err() {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+        return false;
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn acquire_scheduler_lock() -> bool {
+    true
+}
+
+/// 退出时写一次心跳，让下次启动的「离线窗口」不被 60s 心跳间隔放大。
+pub fn save_last_seen_now() {
+    save_last_seen(now_secs());
+}
+
+/// runId 自增序号：前端按 runId 去重，同一秒内同一任务两次触发若撞 ID
+/// 会让后者被当成重复而静默丢弃，所以必须保证唯一。
+static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 交付一次触发：**先落待执行队列，再 emit**。
+fn deliver_fire(task: ScheduleTask, missed: bool, gap_secs: u64) {
+    let seq = RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let payload = FirePayload {
+        run_id: format!("r_{}_{}_{}", now_secs(), seq, task.id),
         id: task.id.clone(),
         name: task.name,
         prompt: task.prompt,
@@ -579,7 +1326,10 @@ fn emit_fire(task: ScheduleTask) {
         run_type: if task.run_type.is_empty() { "prompt".into() } else { task.run_type },
         tool_name: task.tool_name,
         tool_input: task.tool_input,
+        missed,
+        gap_secs,
     };
+    enqueue_pending(&payload);
     let Some(app) = crate::app_handle() else {
         return;
     };
@@ -587,32 +1337,105 @@ fn emit_fire(task: ScheduleTask) {
 }
 
 /// 启动后台调度循环：每 TICK_SECS 扫任务表，到点且授权 → emit fire。
+///
+/// 新增「补跑」：启动时读心跳文件判断离线窗口，离线期间错过的任务补跑一次
+/// （`missed=true`，计入 `missedCount`）；日历类只补一次，不按天补齐。
 pub fn start_scheduler() {
+    if !acquire_scheduler_lock() {
+        eprintln!(
+            "[agent-schedule] 已有实例持有调度器，本实例不再重复调度（单实例保护：避免同一任务双跑）"
+        );
+        return;
+    }
     tauri::async_runtime::spawn(async move {
+        // 等前端把 fire 监听挂上再补跑（超时也继续，待执行队列兜底）。
+        wait_frontend_ready().await;
+        let boot_now = now_secs();
+        let last_seen = load_last_seen();
+        let gap = boot_now.saturating_sub(last_seen);
+        // 离线不足 3 个 tick 视为快速重启，不补跑（避免重复触发）。
+        if last_seen > 0 && gap >= TICK_SECS * 3 {
+            catch_up(last_seen, boot_now, gap);
+        }
+        save_last_seen(boot_now);
+        let mut last_beat = boot_now;
+
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
-            let mut store = load_store();
-            if !store.enabled_global {
-                continue;
-            }
             let now = now_secs();
-            let mut fired: Vec<ScheduleTask> = Vec::new();
-            for task in store.tasks.iter_mut() {
-                let last = if task.last_run_at == 0 { None } else { Some(task.last_run_at) };
-                if schedule_is_due(store.enabled_global, task.enabled, &task.schedule, now, last) {
-                    task.last_run_at = now;
-                    task.run_count += 1;
-                    fired.push(task.clone());
+            let mut store = load_store();
+            if store.enabled_global {
+                let mut fired: Vec<(ScheduleTask, bool, u64)> = Vec::new();
+                for task in store.tasks.iter_mut() {
+                    let last = if task.last_run_at == 0 { None } else { Some(task.last_run_at) };
+                    if schedule_is_due(store.enabled_global, task.enabled, &task.schedule, now, last)
+                    {
+                        task.last_run_at = now;
+                        task.run_count += 1;
+                        fired.push((task.clone(), false, 0));
+                    }
+                }
+                if !fired.is_empty() {
+                    // 落盘失败就不能派发：否则重启后会按旧 lastRunAt 再触发一次（重复执行）
+                    match save_store(&store) {
+                        Ok(()) => {
+                            for (t, missed, gap_secs) in fired {
+                                deliver_fire(t, missed, gap_secs);
+                            }
+                        }
+                        Err(e) => eprintln!(
+                            "[agent-schedule] 触发状态落盘失败，本轮不派发（避免重启后重复执行）：{e}"
+                        ),
+                    }
                 }
             }
-            if !fired.is_empty() {
-                let _ = save_store(&store);
-                for t in fired {
-                    emit_fire(t);
-                }
+            // 心跳每 60 秒落盘一次，避免每 tick 写盘。
+            if now.saturating_sub(last_beat) >= 60 {
+                save_last_seen(now);
+                last_beat = now;
             }
         }
     });
+}
+
+/// 离线补跑：对每条启用任务，判断 `(start, gap_end]` 内是否有错过的计划点，补跑一次。
+fn catch_up(last_seen: u64, gap_end: u64, gap_secs: u64) {
+    let store = load_store();
+    if !store.enabled_global {
+        return;
+    }
+    let mut store = store;
+    let offset = local_utc_offset_secs(gap_end);
+    let mut fired: Vec<(ScheduleTask, bool, u64)> = Vec::new();
+    for task in store.tasks.iter_mut() {
+        if !task.enabled {
+            continue;
+        }
+        // 从未跑过的任务交给正常到期判定（首次到点即触发），不重复补跑。
+        if task.last_run_at == 0 {
+            continue;
+        }
+        let start = task.last_run_at.max(last_seen);
+        if !missed_in_gap(&task.schedule, start, gap_end, offset) {
+            continue;
+        }
+        task.last_run_at = gap_end;
+        task.run_count += 1;
+        task.missed_count += 1;
+        fired.push((task.clone(), true, gap_secs));
+    }
+    if !fired.is_empty() {
+        match save_store(&store) {
+            Ok(()) => {
+                for (t, missed, g) in fired {
+                    deliver_fire(t, missed, g);
+                }
+            }
+            Err(e) => eprintln!(
+                "[agent-schedule] 补跑状态落盘失败，本轮不派发（避免重复补贴）：{e}"
+            ),
+        }
+    }
 }
 
 /// 启动 webhook 触发入口：127.0.0.1:8792，POST /hook/:taskId → emit fire。
@@ -633,7 +1456,7 @@ pub fn start_webhook() {
                 }
                 match store.tasks.iter().find(|t| t.id == task_id) {
                     Some(task) if task.enabled => {
-                        emit_fire(task.clone());
+                        deliver_fire(task.clone(), false, 0);
                         (axum::http::StatusCode::ACCEPTED, "accepted")
                     }
                     Some(_) => (axum::http::StatusCode::CONFLICT, "任务已停用"),
@@ -673,6 +1496,21 @@ mod tests {
         assert_eq!(parse_duration("0s"), None);
         assert_eq!(parse_duration("x"), None);
         assert_eq!(parse_duration(""), None);
+    }
+
+    /// 多字节字符绝不能 panic（旧实现 `split_at(len - 1)` 会切在字符中间，
+    /// 真机表现为「调度后台任务无声退出、之后所有定时任务都不再触发」）。
+    #[test]
+    fn parse_duration_rejects_multibyte_without_panic() {
+        assert_eq!(parse_duration("1天"), None);
+        assert_eq!(parse_duration("1秒"), None);
+        assert_eq!(parse_duration("1🙂"), None);
+        assert_eq!(parse_duration("天"), None);
+        // 后缀合法但数字部分含多字节字符 → 解析失败而非崩溃
+        assert_eq!(parse_duration("🙂s"), None);
+        assert_eq!(parse_duration("1🙂s"), None);
+        // 大量前缀 + 多字节后缀（旧实现切片位置必然落在字符内部）
+        assert_eq!(parse_duration("12345🚀"), None);
     }
 
     #[test]
@@ -815,5 +1653,244 @@ mod tests {
         // 未授权 / 停用 → 即使 cron 命中也不触发
         assert!(!schedule_is_due(false, true, "cron:* * * * *", 0, None));
         assert!(!schedule_is_due(true, false, "cron:* * * * *", 0, None));
+    }
+
+    // -----------------------------------------------------------------------
+    // 补跑：离线窗口错过判定（offset=0，等价 UTC，保证跨机器可复现）
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn missed_in_gap_every_needs_full_interval() {
+        assert!(missed_in_gap("every:30s", 1_000, 1_040, 0));
+        assert!(missed_in_gap("every:30s", 1_000, 1_030, 0));
+        assert!(!missed_in_gap("every:30s", 1_000, 1_029, 0));
+        // 空窗口 / 倒挂窗口 → 不算错过
+        assert!(!missed_in_gap("every:30s", 1_000, 1_000, 0));
+        assert!(!missed_in_gap("every:30s", 1_100, 1_000, 0));
+        // 非法表达式
+        assert!(!missed_in_gap("every:x", 0, 100_000, 0));
+        assert!(!missed_in_gap("bogus", 0, 100_000, 0));
+    }
+
+    #[test]
+    fn missed_in_gap_daily_hits_only_when_window_covers_hhmm() {
+        let day = days_from_civil(2026, 1, 1) as u64;
+        let at = day * 86_400 + 9 * 3600; // 本地 09:00（offset=0）
+        assert!(missed_in_gap("daily:09:00", at - 60, at + 60, 0));
+        assert!(missed_in_gap("daily:09:00", at - 60, at, 0));
+        // 已过点之后再关机 → 不算错过
+        assert!(!missed_in_gap("daily:09:00", at + 1, at + 3_600, 0));
+        // 窗口只到 08:59 → 不算错过
+        assert!(!missed_in_gap("daily:09:00", day * 86_400, at - 60, 0));
+        // 跨天窗口覆盖次日 09:00 → 算错过
+        assert!(missed_in_gap("daily:09:00", at + 60, at + 86_400 + 60, 0));
+    }
+
+    #[test]
+    fn missed_in_gap_weekly_matches_weekday() {
+        let day = days_from_civil(2026, 1, 1) as u64;
+        let wd = ((day as i64).rem_euclid(7) + 4) % 7; // 1970-01-01 = 周四
+        let at = day * 86_400 + 9 * 3600;
+        let same = format!("weekly:{wd},09:00");
+        let other = format!("weekly:{},09:00", (wd + 1) % 7);
+        assert!(missed_in_gap(&same, at - 60, at + 60, 0));
+        assert!(!missed_in_gap(&other, at - 60, at + 60, 0));
+        // 跨一周窗口（7 天后同一星期的 09:00）→ 算错过
+        assert!(missed_in_gap(&same, at + 60, at + 7 * 86_400 + 60, 0));
+    }
+
+    #[test]
+    fn missed_in_gap_cron_matches_instant() {
+        let day = days_from_civil(2026, 1, 1) as u64;
+        let at = day * 86_400 + 9 * 3600;
+        assert!(missed_in_gap("cron:0 9 * * *", at - 60, at + 60, 0));
+        assert!(!missed_in_gap("cron:0 9 * * *", at + 60, at + 3_600, 0));
+        // 非法 cron → 不补跑
+        assert!(!missed_in_gap("cron:bad", 0, 100_000, 0));
+        // 月份不匹配（1 月 1 日 vs 只在 7 月）→ 不算
+        assert!(!missed_in_gap("cron:0 9 1 7 *", at - 60, at + 60, 0));
+    }
+
+    // -----------------------------------------------------------------------
+    // 开机自启：注册表读写链路真机冒烟
+    //
+    // 用**独立测试值名**，不碰用户真实的 `WebToExeLhmAutostart`：旧实现直接读写真实值，
+    // 测试与正在运行的应用会互相覆盖（应用显示「已登记」但实际被测试改掉）。
+    // -----------------------------------------------------------------------
+
+    #[cfg(windows)]
+    const TEST_AUTOSTART_VALUE: &str = "WebToExeLhmAutostart__test";
+
+    #[cfg(windows)]
+    #[test]
+    fn autostart_registry_roundtrip() {
+        let _ = autostart_clear_named(TEST_AUTOSTART_VALUE);
+        let cmd = autostart_command(r"C:\Program Files\WebToExe\WebToExe LHM.exe");
+        autostart_write_named(TEST_AUTOSTART_VALUE, &cmd).expect("写 HKCU Run 测试值失败");
+        let back = autostart_read_named(TEST_AUTOSTART_VALUE)
+            .expect("读回失败：读链路断裂（会被误判为未登记）");
+        assert_eq!(back, cmd, "读回被截断/变形：REG_SZ 的 cbData 必须含终止 NUL");
+        autostart_clear_named(TEST_AUTOSTART_VALUE).expect("删除测试值失败");
+        assert!(
+            autostart_read_named(TEST_AUTOSTART_VALUE).is_none(),
+            "删除后仍能读到测试值"
+        );
+        // 重复删除幂等（ERROR_FILE_NOT_FOUND 视为成功）
+        autostart_clear_named(TEST_AUTOSTART_VALUE).expect("重复删除应幂等");
+    }
+
+    /// stale 判定：登记路径与当前 exe 不一致时必须报出来，不能谎报「已生效」。
+    #[test]
+    fn autostart_stale_detects_moved_exe() {
+        let exe = r"C:\Apps\WebToExe\app.exe";
+        assert!(!autostart_stale(
+            &autostart_command(exe),
+            exe
+        ));
+        // 大小写不敏感（Windows 路径）
+        assert!(!autostart_stale(
+            r#""c:\apps\webtoexe\APP.EXE" --autostart"#,
+            exe
+        ));
+        // 换安装目录 → stale
+        assert!(autostart_stale(
+            r#""D:\Old\app.exe" --autostart"#,
+            exe
+        ));
+        // 空值不算 stale（未登记）
+        assert!(!autostart_stale("", exe));
+        assert!(!autostart_stale(&autostart_command(exe), ""));
+    }
+
+    // -----------------------------------------------------------------------
+    // cron 解析边界：越界必须拒绝，且极端步进不能被「饱和加法」卡成死循环
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn parse_cron_rejects_out_of_range_values() {
+        assert!(parse_cron("61 * * * *").is_none(), "分钟 61 越界");
+        assert!(parse_cron("0 24 * * *").is_none(), "小时 24 越界");
+        assert!(parse_cron("0 0 0 * *").is_none(), "日 0 越界");
+        assert!(parse_cron("0 0 * 13 *").is_none(), "月 13 越界");
+        assert!(parse_cron("0 0 * * 7").is_none(), "周 7 越界（本实现 0-6）");
+        assert!(parse_cron("0-70 * * * *").is_none(), "范围端点越界");
+        assert!(parse_cron("*/0 * * * *").is_none(), "步长 0 非法");
+        assert!(parse_cron("0,,5 * * * *").is_none(), "空枚举段非法");
+    }
+
+    /// 旧实现用 `saturating_add`：`v` 到达 u32::MAX 时加法饱和回自身，循环永不退出。
+    /// 这个用例本身就是「如果再次引入该写法会直接卡死测试进程」的护栏。
+    #[test]
+    fn parse_cron_huge_step_terminates() {
+        assert!(parse_cron("0-4294967295/4294967295 * * * *").is_none());
+        assert!(parse_cron("0-59/4294967295 * * * *").is_some());
+        assert!(parse_cron("* * * * *").is_some());
+    }
+
+    // -----------------------------------------------------------------------
+    // validate_schedule：后端唯一权威校验（保存 / 触发共用）
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn validate_schedule_accepts_all_forms() {
+        assert!(validate_schedule("every:30s").is_ok());
+        assert!(validate_schedule("every:2d").is_ok());
+        assert!(validate_schedule("daily:09:30").is_ok());
+        assert!(validate_schedule("weekly:1,09:00").is_ok());
+        assert!(validate_schedule("cron:0 18 * * 1-5").is_ok());
+        assert!(validate_schedule("  cron:*/30 * * * *  ").is_ok());
+    }
+
+    #[test]
+    fn validate_schedule_rejects_silently_dead_configs() {
+        // 这些都能通过前端的字符集正则，解析失败后就是「永不触发」
+        assert!(validate_schedule("daily:25:00").is_err());
+        assert!(validate_schedule("weekly:1,99:99").is_err());
+        assert!(validate_schedule("cron:61 * * * *").is_err());
+        assert!(validate_schedule("cron:0 18 * *").is_err());
+        assert!(validate_schedule("every:0s").is_err());
+        assert!(validate_schedule("every:天").is_err());
+        assert!(validate_schedule("").is_err());
+        assert!(validate_schedule("bogus").is_err());
+    }
+
+    // -----------------------------------------------------------------------
+    // 历史 / 待执行队列截断方向（保留最新，不是最早）
+    // -----------------------------------------------------------------------
+
+    fn hist_entry(id: &str, at: u64) -> ScheduleHistoryEntry {
+        ScheduleHistoryEntry {
+            id: id.to_string(),
+            at,
+            ok: true,
+            summary: format!("run-{at}"),
+            ms: 0,
+        }
+    }
+
+    #[test]
+    fn trim_history_keeps_newest_per_task() {
+        // 同一任务插入 HISTORY_LIMIT + 3 条：必须保留最后 50 条（最新），
+        // 旧实现从最旧开始数，会把新记录全删掉。
+        let mut list: Vec<ScheduleHistoryEntry> = (0..HISTORY_LIMIT as u64 + 3)
+            .map(|i| hist_entry("a", i))
+            .collect();
+        // 另一个任务只插 1 条，不能被一起清掉
+        list.push(hist_entry("b", 999));
+        let out = trim_history(list);
+        let a: Vec<_> = out.iter().filter(|h| h.id == "a").collect();
+        assert_eq!(a.len(), HISTORY_LIMIT, "每任务应保留 HISTORY_LIMIT 条");
+        assert_eq!(a.first().unwrap().at, 3, "最旧的 3 条应被丢弃");
+        assert_eq!(
+            a.last().unwrap().at,
+            HISTORY_LIMIT as u64 + 2,
+            "最新一条必须保留"
+        );
+        assert_eq!(out.iter().filter(|h| h.id == "b").count(), 1);
+    }
+
+    fn pending_run(task_id: &str, seq: u64) -> PendingRun {
+        PendingRun {
+            run_id: format!("r_{seq}"),
+            id: task_id.to_string(),
+            name: task_id.to_string(),
+            prompt: String::new(),
+            target: String::new(),
+            run_type: "prompt".to_string(),
+            tool_name: String::new(),
+            tool_input: String::new(),
+            missed: false,
+            gap_secs: 0,
+        }
+    }
+
+    #[test]
+    fn trim_pending_keeps_newest_and_caps_size() {
+        let list: Vec<PendingRun> = (0..PENDING_LIMIT as u64 + 5)
+            .map(|i| pending_run("a", i))
+            .collect();
+        let out = trim_pending(list);
+        assert_eq!(out.len(), PENDING_LIMIT, "队列必须封顶");
+        assert_eq!(out.first().unwrap().run_id, "r_5", "超限时丢最旧的");
+        assert_eq!(
+            out.last().unwrap().run_id,
+            format!("r_{}", PENDING_LIMIT + 4)
+        );
+        // 未超限原样返回
+        let small = vec![pending_run("a", 1)];
+        assert_eq!(trim_pending(small).len(), 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // 补跑窗口超长：不能因为扫描上限而漏判
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn missed_in_gap_long_window_does_not_miss() {
+        let day = days_from_civil(2026, 1, 1) as u64;
+        let start = day * 86_400;
+        // 3 年窗口 + 只在 2 月 29 日触发的稀有规则：超限也必须判「错过」
+        assert!(missed_in_gap("cron:0 9 29 2 *", start, start + 3 * 366 * 86_400, 0));
+        assert!(missed_in_gap("daily:09:00", start, start + 500 * 86_400, 0));
     }
 }

@@ -1,7 +1,7 @@
 # 14 V9.3 新系统专题
 
 > 覆盖 V9.1–V9.3.1 相对 V9.0 的主要增量：自动任务调度、多智能体办公室与圆桌、Office/PDF/海报工具箱、exe 插件、模型统计、技能大脑与发布链路。
-> 代码基线 `9.3.1`；统计口径来自 `app/src/data/qa-stats.json`（2026-12-15）。
+> 代码基线 `9.3.1`；统计口径来自 `app/src/data/qa-stats.json`（2026-12-16）。
 
 ## 1. 自动任务调度（`agent_schedule`）
 
@@ -15,19 +15,35 @@
 | `ScheduleStore` | 持久化容器（加载/保存由 `schedule_state` / `schedule_save_task` 负责） |
 | `ScheduleHistoryEntry` | 单次执行记录（成功/失败、摘要、时间）；`HISTORY_LIMIT = 50` 条/任务 |
 | `WEBHOOK_PORT = 8797`（~8801 顺延） | 本地 Webhook 入口，`start_webhook()` 启动 |
-| `start_scheduler()` | 常驻调度循环，按触发规则派发任务 |
-| `schedule_trigger(id)` | 手动立即触发；`schedule_note(id, ok, summary)` 写执行结果 |
-| `schedule_history(id, n)` | 读取最近 n 条历史 |
-| `schedule_set_global(enabled)` | 全局总开关 |
+| `start_scheduler()` | 常驻调度循环（`TICK_SECS = 10`），按触发规则派发任务 |
+| `schedule_trigger(id)` | 手动立即触发；`schedule_note(id, ok, summary, runId?, status?)` 写执行结果 |
+| `schedule_history(id, n)` | 读取最近 n 条历史（每任务只保留**最新** 50 条） |
+| `schedule_set_global(enabled)` / `schedule_set_enabled(id, enabled)` | 全局总开关 / 单任务启停（启停不整对象保存，避免覆盖运行统计） |
+| `validate_schedule(s)` | **后端唯一权威校验**：`every/daily/weekly/cron` 全形态 + 范围校验，保存与触发共用 |
+| `missed_in_gap(schedule, gap_start, gap_end, offset)` | 纯函数：某调度规则在离线窗口内是否「本该触发过」（every / daily / weekly / cron 全覆盖） |
+| `start_scheduler()` 内的 `catch_up()` | 启动时读 heartbeat，若离线 ≥ 30s（`TICK_SECS * 3`）则对每个「本该触发过」的任务补跑一次 |
+| `deliver_fire()` + `agent_schedule_pending.json` | 每次触发**先落待执行队列再 emit**；`schedule_pending_take` 供前端启动兜底拉取，`schedule_note` 带 `runId` 确认移除（at-least-once） |
+| `schedule_frontend_ready()` | 前端监听就绪握手：补跑最多等 30s，避免启动瞬间事件打空 |
+| `schedule_autostart_get` / `schedule_autostart_set(enabled)` | 系统级守护：读写 `HKCU\...\CurrentVersion\Run` 的 `WebToExeLhmAutostart`（值 = `"<exe>" --autostart`），返回 `AutostartState { supported, enabled, command, exePath, stale }`；写后读回校验，删除后验证 |
 
-**前端**：`app/src/stores/agentSchedule.ts` + `api/modules/schedule.ts` + 自动任务面板。支持任务 CRUD、启停/暂停、立即执行、历史与备注、全局开关。
+**前端**：`app/src/stores/schedule.ts` + `api/modules/schedule.ts` + `components/settings/SchedulePanel.vue`。支持任务 CRUD、启停/暂停、立即执行、历史与备注、全局开关、开机自启开关、补跑计数展示。
 
 **关键设计**：
 - 调度器随网关/应用启动常驻，**首次触发不阻塞启动**；
 - 所有触发执行都写历史与备注，失败不会静默；
 - 工具侧 `schedule_task` 可供 Agent 登记任务，实现「对话里定规则 → 到点无人值守执行」。
+- **系统级守护（P0）**：不写计划任务/服务（`schtasks` 在平台黑名单），只用当前用户 `Run` 键登记自启——无需管理员、一条命令可撤销、只影响本人。开关必须过 `security.request` 确认（服务持久化是安全红线），撤销不需要确认。语义是「**用户登录后**自动启动」，不是登录前常驻服务；`stale` 表示登记路径与当前 exe 不一致（程序被移动过）；卸载由 `installer-hooks.nsh` 的 `PREUNINSTALL` 连带清理该值。
+- **补跑（P0）**：`agent_schedule_heartbeat.json` 每 ≥60s 落一次 `lastSeenAt`（正常退出时也会写一次）；重启后若间隙 ≥30s，则计算 `[max(last_run_at, lastSeenAt), now]` 窗口，命中规则的每个任务**只补跑一次**（不补齐所有遗漏次数，避免开机瞬间雪崩），并累加 `missedCount` 作为诚实计数；前端标注「距上次调度心跳约 N 分钟，补跑一次」，不伪装成准点触发。从未跑过的任务（`lastRunAt == 0`）走正常到期逻辑，不参与补跑。超长离线窗口（>400 天 / >366 天）直接判「错过」，不因扫描上限漏判。
+- **可靠性闭环（P0 加固）**：
+  1. `deliver_fire` 先入 `agent_schedule_pending.json` 再 emit，前端 `initListeners` 里做 ready 握手 + `schedule_pending_take` 兜底，按 `runId` 去重 → 事件丢失不再等于「没执行却记成执行过」；
+  2. 前端 `fireQueue` **串行**消费：总控忙时退避重试（5s × 12），不把「忙」写成失败、不丢任务；
+  3. 触发状态**落盘失败就不派发**（否则重启按旧 `lastRunAt` 再跑一次 = 重复执行）；`save_store/history/pending` 全部走 `write_atomic`（临时文件 + rename），损坏的原档备份成 `agent_schedule.corrupt.json`；
+  4. `schedule_save_task` **只覆盖配置字段**，`lastRunAt/runCount/missedCount/lastStatus` 由调度器与回执维护；启停走 `schedule_set_enabled`；
+  5. 调度器用命名互斥量 `Local\WebToExeLhmScheduler` 做**单实例**闸门：第二实例只开窗口，不再跑第二个调度循环；
+  6. prompt 任务的「已派发」写 `dispatched`（≠ 成功），tool 任务只有 `executeTool` 真实返回才算 `ok`。
+- **无人值守安全边界**：定时工具任务**只放行 `low`（只读）工具**，中/高危一律 fail-closed——因为无人值守没人能点黄卡，而 `checkPermissionGate` 在默认 `auto` 权限下会给高危工具开绿灯；tool 入参必须是合法 JSON **对象**，非法则拒绝执行，绝不静默降级成 `{}`。
 
-**排障**：任务不触发先查全局开关与单任务启用状态，再查持久化文件；Webhook 占用 8797~8801（8787~8791 归网关、8792~8796 归视频接口/OpenMotion），全部被占时 Webhook 入口放弃启动，但不影响定时调度。
+**排障**：任务不触发先查全局开关与单任务启用状态，再查持久化文件；重启后没补跑先查 heartbeat 文件是否被清理（首次安装/清空数据时无 heartbeat，视为首次启动不补跑）；自启不生效先查注册表值是否被安全软件清除。Webhook 占用 8797~8801（8787~8791 归网关、8792~8796 归视频接口/OpenMotion），全部被占时 Webhook 入口放弃启动，但不影响定时调度。
 
 ## 2. 多智能体办公室（`experts` + `orchestrator` + `office`）
 
@@ -100,7 +116,9 @@
 ## 9. 与旧系统的关系（依赖图）
 
 ```
-agentSchedule.ts ──IPC──> agent_schedule.rs ──trigger──> orchestrator / devmode 链路
+schedule.ts ──IPC──> agent_schedule.rs ──trigger──> orchestrator / devmode 链路
+  └─ 系统级守护：schedule_autostart_* → HKCU\...\Run（WebToExeLhmAutostart）
+  └─ 补跑：heartbeat 文件 + missed_in_gap() → catch_up() → fire 事件带 missed/gapSecs
 office*.ts ──IPC──> experts.rs / orchestrator.rs / brain.rs
 roundtable*.ts ──IPC──> roundtable.rs ──> brain.rs（多角色并发调用）
 officeKit/pdfKit/posterKit ──IPC──> office_kit.rs / pdf_kit.rs / poster_kit.rs
@@ -112,7 +130,7 @@ skill_brain / gamedev_skills ──挂载──> skillAgent.ts / skills.ts
 ## 10. 验证清单（改动这些系统时）
 
 1. `npx vue-tsc --noEmit` 0 错误；
-2. `npm test` 全绿（285 spec / 3175 it，qa-stats 口径）；
-3. `cargo test --all-targets -j 1` 全绿（1399 个，`-j 1` 不可省）；
+2. `npm test` 全绿（286 spec / 3190 it，qa-stats 口径）；
+3. `cargo test --all-targets -j 1` 全绿（1416 个，`-j 1` 不可省）；
 4. `npm run qa:stats` 后同步 `docs/FEATURE_SUMMARY.md`、`docs/dashboard.html`、本 Wiki 数字；
 5. 涉及发版时只走 `app/scripts/build-release.ps1`（强制签名、清旧 `.sig`、构建后验签）。

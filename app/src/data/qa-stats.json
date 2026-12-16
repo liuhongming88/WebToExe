@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-15 22:13",
-  "rustTests": 1402,
+  "generatedAt": "2026-12-16 23:08",
+  "rustTests": 1416,
   "rustIgnored": 42,
-  "frontendTests": 3178,
+  "frontendTests": 3190,
   "specFiles": 286,
-  "ipcCommands": 439,
+  "ipcCommands": 444,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 247952,
-  "frontendLines": 121428,
-  "rustLines": 126524,
+  "codeLines": 249322,
+  "frontendLines": 121713,
+  "rustLines": 127609,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,69 +18,65 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1215,
-  "commitsLast7d": 130,
-  "commitsToday": 7,
+  "gitCommits": 1217,
+  "commitsLast7d": 107,
+  "commitsToday": 2,
   "recentCommits": [
     {
-      "hash": "eb6c5e9a",
+      "hash": "d1954c62",
+      "date": "2026-12-16",
+      "subject": "chore(qa): 同步 V9.3.1 测试统计口径"
+    },
+    {
+      "hash": "fdcfaab4",
+      "date": "2026-12-16",
+      "subject": "chore(git): 忽略 88MB 独立网关安装包，不再入库"
+    },
+    {
+      "hash": "9f128d12",
       "date": "2026-12-15",
       "subject": "docs(wiki): 同步 V9.3.1 架构文档、版本号与统计口径"
     },
     {
-      "hash": "b644d309",
+      "hash": "04b78f06",
       "date": "2026-12-15",
       "subject": "fix(core): 修复发布/构建/网关/调度链路的内存峰值、超时与端口冲突"
     },
     {
-      "hash": "ddceb582",
+      "hash": "99108b17",
       "date": "2026-12-15",
       "subject": "fix(ui): open_app 安全黄卡醒目展示将运行的可执行文件路径"
     },
     {
-      "hash": "0b61dda7",
+      "hash": "e70633a5",
       "date": "2026-12-15",
       "subject": "fix(exe-plugin): 补齐 exe 插件导入黑名单 + 运行前黄卡确认（安全红线）"
     },
     {
-      "hash": "3c7f3e02",
+      "hash": "df64e0ab",
       "date": "2026-12-15",
       "subject": "docs: 同步统计口径与 V9.3.1 包信息（qa-stats 12:43 / Git 1210）"
     },
     {
-      "hash": "dac96a92",
+      "hash": "c6d2987a",
       "date": "2026-12-15",
       "subject": "chore(release): 全仓版本统一 9.3.1"
     },
     {
-      "hash": "0352f23a",
+      "hash": "4b278213",
       "date": "2026-12-15",
       "subject": "docs(summary): 修正 FEATURE_SUMMARY 正文陈旧统计数字"
     },
     {
-      "hash": "28404170",
+      "hash": "4c3d41ae",
       "date": "2026-12-14",
       "subject": "docs: 同步统计口径至 exe 插件接入落地（Rust 1399、IPC 439、工具 64）\\n\\nqa:stats 重跑（exe_plugin +2 单"
-    },
-    {
-      "hash": "302ec197",
-      "date": "2026-12-14",
-      "subject": "feat(exe-plugin): 拖入 exe/快捷方式 → 自动识别路径 → 接入 exe 插件"
-    },
-    {
-      "hash": "59b6dbb3",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径至自动任务增强落地（Rust 1397、Git 1205）\\n\\nqa:stats 重跑（agent_schedule +5 单测）：r"
     }
   ],
   "dailyCommits": [
     {
-      "date": "12-02",
-      "n": 2
-    },
-    {
       "date": "12-03",
-      "n": 16
+      "n": 0
     },
     {
       "date": "12-04",
@@ -129,19 +125,33 @@
     {
       "date": "12-15",
       "n": 7
+    },
+    {
+      "date": "12-16",
+      "n": 2
     }
   ],
   "tags": [
     {
       "tag": "v9.3.1",
-      "date": "2026-12-15",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 217 次提交",
+      "date": "2026-12-16",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 219 次提交",
       "untagged": true
     },
     {
       "tag": "v9.2.0",
       "date": "2026-12-04",
       "subject": "feat(v9.2): P1-P3 落地——意图归一化文件补齐、flaky修复、task_plan编排桥梁、9.2签名链"
+    },
+    {
+      "tag": "v9.0.1",
+      "date": "2026-11-26",
+      "subject": "fix(v9.0.1): 手机遥控二维码本地渲染 + 任务池超期自动归档"
+    },
+    {
+      "tag": "v9.0.0",
+      "date": "2026-11-25",
+      "subject": "chore(release): 版本统一 V9.0.0 并更新数据大屏看板"
     },
     {
       "tag": "v8.4.44",
@@ -167,16 +177,6 @@
       "tag": "v6.6-pre-concurrency",
       "date": "2026-11-13",
       "subject": "feat(v6.6-dev): 视觉闭环、键鼠模拟与安全网关阶段性提交"
-    },
-    {
-      "tag": "v7.0.0",
-      "date": "2026-11-13",
-      "subject": "chore(release): 用最终构建产物重刷 latest.json 为 v7.0.0（与上传 exe 签名逐字节"
-    },
-    {
-      "tag": "v6.3.0",
-      "date": "2026-11-13",
-      "subject": "fix(release): 同步 v6.3.0 重打包安装包的更新器签名"
     }
   ],
   "rustFiles": 176,

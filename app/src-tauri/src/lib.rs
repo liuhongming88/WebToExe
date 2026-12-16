@@ -844,6 +844,11 @@ pub fn run() {
             agent_schedule::schedule_trigger,
             agent_schedule::schedule_note,
             agent_schedule::schedule_history,
+            agent_schedule::schedule_set_enabled,
+            agent_schedule::schedule_pending_take,
+            agent_schedule::schedule_frontend_ready,
+            agent_schedule::schedule_autostart_get,
+            agent_schedule::schedule_autostart_set,
             // 拖入 exe/快捷方式 → 自动识别路径 → 接入 exe 插件（解析/注册/管理，只读持久化）
             commands::exe_plugin::exe_plugin_import,
             commands::exe_plugin::exe_plugin_list,
@@ -1254,6 +1259,9 @@ pub fn run() {
             // 主窗口销毁（托盘「退出」/ 应用退出）时保存最后一次几何
             if let tauri::WindowEvent::Destroyed = event {
                 crate::window_state::persist_last();
+                // 退出前写一次调度心跳：让下次启动的「离线窗口」不被 60s 心跳间隔放大
+                // （否则补跑提示会把离线时长多算最多一分钟）。
+                agent_schedule::save_last_seen_now();
                 // 退出前中止无自然出口的后台长任务（网关 / 视频接口 / 工具探测循环），
                 // 避免进程退出阶段残留任务或半截落盘。
                 crate::gateway::shutdown();

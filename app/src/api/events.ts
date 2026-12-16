@@ -282,6 +282,8 @@ export function onDevWarn(cb: (p: DevWarn) => void): Promise<() => void> {
 }
 /** 用户级主动执行：定时任务/webhook 到点（agent-schedule:fire）——前端调总控派发 + 主动推送 */
 export interface AgentScheduleFire {
+  /** 本次执行唯一 ID：回执 scheduleNote 时带上，用于从待执行队列确认移除 */
+  runId?: string;
   id: string;
   name: string;
   prompt: string;
@@ -290,6 +292,10 @@ export interface AgentScheduleFire {
   runType: string;
   toolName: string;
   toolInput: string;
+  /** 是否为「离线期间错过、启动后补跑」的触发 */
+  missed?: boolean;
+  /** 补跑时的离线时长（秒；正常到点为 0） */
+  gapSecs?: number;
 }
 export function onAgentScheduleFire(cb: (p: AgentScheduleFire) => void): Promise<() => void> {
   return listen<AgentScheduleFire>("agent-schedule:fire", (e) => cb(e.payload));
