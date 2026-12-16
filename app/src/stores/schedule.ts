@@ -122,7 +122,7 @@ export const useScheduleStore = defineStore("schedule", {
           subtitle: "让定时任务在重启后仍能到点唤醒",
           items: [
             "会在当前用户的启动项（HKCU\\...\\Run）写入一条启动命令，不开服务、不写计划任务。",
-            "用户登录后软件自动启动，离线期间错过的定时任务会在启动后补跑一次。",
+            "用户登录后在**托盘静默启动**（不弹主窗口），离线期间错过的定时任务会在启动后补跑一次。",
             "随时可在本页一键撤销；撤销不会删除任何任务配置。",
           ],
           level: "warn",
@@ -138,7 +138,7 @@ export const useScheduleStore = defineStore("schedule", {
           this.autostart.enabled
             ? this.autostart.stale
               ? "已登记开机自启，但指向的不是当前程序（程序被移动过），建议重新登记"
-              : "已登记开机自启（用户登录后自动启动）"
+              : "已登记开机自启（登录后静默驻留托盘）"
             : "已取消开机自启",
         );
         return this.autostart.enabled;

@@ -113,15 +113,22 @@ describe("托盘挂机 · 源码链路契约", () => {
   const root = resolve(__dirname, "..");
   const read = (p: string) => readFileSync(resolve(root, p), "utf8");
 
-  it("通知点击唤起主窗口：Rust on_action 处理 tap → show + unminimize + set_focus", () => {
+  it("通知点击唤起主窗口：Rust on_action 处理 tap → 用户主动显示 + 聚焦", () => {
     const src = read("src-tauri/src/lib.rs");
     const at = src.indexOf("notification().on_action");
     expect(at).toBeGreaterThan(-1);
     const body = src.slice(at, at + 1800);
     expect(body).toContain('action.action_id() != "tap"');
-    expect(body).toContain("win.show()");
-    expect(body).toContain("win.unminimize()");
-    expect(body).toContain("win.set_focus()");
+    // 唤醒必须走「用户主动」入口：自启静默模式下也只有这条路径能解除隐藏
+    expect(body).toContain("reveal_main_window_by_user");
+    expect(body).toContain("notify-tap");
+    // show / unminimize / set_focus 仍由 reveal_main_window 统一负责
+    const revealAt = src.indexOf("pub fn reveal_main_window(");
+    expect(revealAt).toBeGreaterThan(-1);
+    const revealBody = src.slice(revealAt, revealAt + 1400);
+    expect(revealBody).toContain("win.show()");
+    expect(revealBody).toContain("win.unminimize()");
+    expect(revealBody).toContain("win.set_focus()");
     expect(body).toContain("artifact_notification_target");
     expect(body).toContain('emit("tray://open-artifact"');
   });

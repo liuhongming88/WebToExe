@@ -32,7 +32,7 @@
 - 调度器随网关/应用启动常驻，**首次触发不阻塞启动**；
 - 所有触发执行都写历史与备注，失败不会静默；
 - 工具侧 `schedule_task` 可供 Agent 登记任务，实现「对话里定规则 → 到点无人值守执行」。
-- **系统级守护（P0）**：不写计划任务/服务（`schtasks` 在平台黑名单），只用当前用户 `Run` 键登记自启——无需管理员、一条命令可撤销、只影响本人。开关必须过 `security.request` 确认（服务持久化是安全红线），撤销不需要确认。语义是「**用户登录后**自动启动」，不是登录前常驻服务；`stale` 表示登记路径与当前 exe 不一致（程序被移动过）；卸载由 `installer-hooks.nsh` 的 `PREUNINSTALL` 连带清理该值。
+- **系统级守护（P0）**：不写计划任务/服务（`schtasks` 在平台黑名单），只用当前用户 `Run` 键登记自启——无需管理员、一条命令可撤销、只影响本人。开关必须过 `security.request` 确认（服务持久化是安全红线），撤销不需要确认。语义是「**用户登录后在托盘静默启动**」（命令行带 `--autostart`，`AUTOSTART_SILENT` 拦掉 page-load / setup 兜底 / 首帧回执三条自动 reveal，托盘左键与菜单走 `reveal_main_window_by_user` 仍可唤出；托盘未建起来则不静默，避免隐身进程），不是登录前常驻服务；`stale` 表示登记路径与当前 exe 不一致（程序被移动过）；卸载由 `installer-hooks.nsh` 的 `PREUNINSTALL` 连带清理该值。
 - **补跑（P0）**：`agent_schedule_heartbeat.json` 每 ≥60s 落一次 `lastSeenAt`（正常退出时也会写一次）；重启后若间隙 ≥30s，则计算 `[max(last_run_at, lastSeenAt), now]` 窗口，命中规则的每个任务**只补跑一次**（不补齐所有遗漏次数，避免开机瞬间雪崩），并累加 `missedCount` 作为诚实计数；前端标注「距上次调度心跳约 N 分钟，补跑一次」，不伪装成准点触发。从未跑过的任务（`lastRunAt == 0`）走正常到期逻辑，不参与补跑。超长离线窗口（>400 天 / >366 天）直接判「错过」，不因扫描上限漏判。
 - **可靠性闭环（P0 加固）**：
   1. `deliver_fire` 先入 `agent_schedule_pending.json` 再 emit，前端 `initListeners` 里做 ready 握手 + `schedule_pending_take` 兜底，按 `runId` 去重 → 事件丢失不再等于「没执行却记成执行过」；
@@ -131,6 +131,6 @@ skill_brain / gamedev_skills ──挂载──> skillAgent.ts / skills.ts
 
 1. `npx vue-tsc --noEmit` 0 错误；
 2. `npm test` 全绿（286 spec / 3190 it，qa-stats 口径）；
-3. `cargo test --all-targets -j 1` 全绿（1416 个，`-j 1` 不可省）；
+3. `cargo test --all-targets -j 1` 全绿（1417 个，`-j 1` 不可省）；
 4. `npm run qa:stats` 后同步 `docs/FEATURE_SUMMARY.md`、`docs/dashboard.html`、本 Wiki 数字；
 5. 涉及发版时只走 `app/scripts/build-release.ps1`（强制签名、清旧 `.sig`、构建后验签）。

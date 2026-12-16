@@ -922,7 +922,21 @@ fn current_exe_path() -> String {
 
 /// 开机启动命令：带引号（路径含空格）+ `--autostart` 标记。
 fn autostart_command(exe: &str) -> String {
-    format!("\"{exe}\" --autostart")
+    format!("\"{exe}\" {AUTOSTART_FLAG}")
+}
+
+/// 自启标记参数：`autostart_command()` 写入注册表的命令行必须与这里保持一致。
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
+/// 启动参数里是否带自启标记（纯函数，可单测）。
+pub(crate) fn args_has_autostart<I: IntoIterator<Item = String>>(args: I) -> bool {
+    args.into_iter()
+        .any(|a| a.trim().eq_ignore_ascii_case(AUTOSTART_FLAG))
+}
+
+/// 本次进程是否由「开机自启」拉起：是则窗口保持隐藏、只驻留托盘，不在前台弹窗。
+pub fn launched_by_autostart() -> bool {
+    args_has_autostart(std::env::args())
 }
 
 /// 已登记命令是否指向当前 exe（大小写不敏感：Windows 路径不区分大小写）。
@@ -1741,8 +1755,7 @@ mod tests {
 
     /// stale 判定：登记路径与当前 exe 不一致时必须报出来，不能谎报「已生效」。
     #[test]
-    fn autostart_stale_detects_moved_exe() {
-        let exe = r"C:\Apps\WebToExe\app.exe";
+    fn autostart_stale_detects_moved_exe() {        let exe = r"C:\Apps\WebToExe\app.exe";
         assert!(!autostart_stale(
             &autostart_command(exe),
             exe
@@ -1760,6 +1773,30 @@ mod tests {
         // 空值不算 stale（未登记）
         assert!(!autostart_stale("", exe));
         assert!(!autostart_stale(&autostart_command(exe), ""));
+    }
+
+    /// 自启标记识别：写进注册表的命令行与启动判断必须用同一个常量，避免「登记了但认不出」。
+    #[test]
+    fn args_detect_autostart_flag() {
+        let exe = r"C:\Apps\WebToExe\app.exe";
+        // 真实自启命令行必须被识别（否则登录后仍会弹窗）
+        let cmd = autostart_command(exe);
+        let argv: Vec<String> = cmd
+            .split('"')
+            .filter(|s| !s.trim().is_empty())
+            .flat_map(|s| s.split_whitespace())
+            .map(|s| s.to_string())
+            .collect();
+        assert!(
+            args_has_autostart(argv),
+            "autostart_command 产出的参数必须能被 args_has_autostart 识别"
+        );
+        // 普通启动不静默
+        assert!(!args_has_autostart(vec![exe.to_string()]));
+        // 大小写/空白容错（Windows 命令行不区分大小写）
+        assert!(args_has_autostart(vec!["--AUTOSTART".to_string()]));
+        assert!(args_has_autostart(vec!["  --autostart ".to_string()]));
+        assert!(!args_has_autostart(vec!["--autostart=1".to_string()]));
     }
 
     // -----------------------------------------------------------------------

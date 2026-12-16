@@ -156,7 +156,7 @@
 
 > 以下为 **2026-12-12** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成）；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码。
 
-- Rust：`cargo test --all-targets -j 1` **1,416 条 / 0 failed**（1,374 passed + 42 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘、用户级主动执行调度器（cron 5 字段 / weekly / tool 直调 / 历史落盘纯函数 / 离线补跑判定 / HKCU 启动项读写往返）、拖入 exe/快捷方式接入（COM IShellLink 解析 .lnk 真实路径）。
+- Rust：`cargo test --all-targets -j 1` **1,417 条 / 0 failed**（1,375 passed + 42 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘、用户级主动执行调度器（cron 5 字段 / weekly / tool 直调 / 历史落盘纯函数 / 离线补跑判定 / HKCU 启动项读写往返）、拖入 exe/快捷方式接入（COM IShellLink 解析 .lnk 真实路径）。
 - 前端：vitest **3,190 passed / 286 specs**；`vue-tsc --noEmit` 零错误。新增覆盖含 L1 秒回/路由拦截层（常用聊天秒回不连大模型，降首字延迟/省 API/防幻觉；实测驱动补齐同类型语句/短语变体触发面——寒暄语气词尾/全角标点/复合任务动词/系统口语/咨询变体）、只读探针白名单（probe_command 拒绝垫片/管道，仅 .exe）、报告数字出处审计（无出处数字列页脚，且不把 port/exitCode 误判为出处）、工具输出截断保留尾部 + 关键诊断提取、read_file 按行分段（startLine/endLine）。
 - IPC：注册 **444** 条；工具注册表 **64** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool、probe_command、video_tool_run、exe_plugin_list 等）。
 - 规模：前端 **121.6k 行**（129 store / 98 组件 / 28 api 模块）＋ Rust **127.3k 行**（176 个 `.rs`）；内置技能 54（+ gamedev 80）、Agent 15 / 专家 16 / 团队 3。

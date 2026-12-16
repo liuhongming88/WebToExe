@@ -98,6 +98,14 @@ pub struct AppState {
 /// 用 `swap` 而不是 load+store，避免两个线程同时判定通过、连续两次 show 抢焦点。
 static MAIN_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
 
+/// 本次启动是否由「开机自启」拉起（命令行带 `--autostart`）：是则窗口默认不显示，
+/// 只驻留托盘，避免每次登录都在前台弹窗。
+static AUTOSTART_SILENT: AtomicBool = AtomicBool::new(false);
+
+/// 用户是否已显式要求显示主窗口（托盘左键 / 托盘菜单 / 通知点击）。
+/// 自启静默只拦「自动 reveal」，不拦用户主动唤出。
+static MAIN_WINDOW_USER_SHOWN: AtomicBool = AtomicBool::new(false);
+
 /// 进程启动时刻，仅用于启动耗时打点（排除"启动黑屏"这类时序问题时直接看日志）。
 static BOOT_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -121,6 +129,17 @@ fn boot_trace(event: &str) {
 /// 兜底路径：`on_page_load` 后 1200ms 仍没收到回执（前端 JS 报错 / 白屏 / 资源缺失），
 /// 由定时线程强制 show，避免窗口永远不出现。
 pub fn reveal_main_window(app: &tauri::AppHandle, from: &str) {
+    // 自启静默：由登录启动项拉起时**不**在前台弹窗（三条自动路径：page-load / setup 兜底 /
+    // 前端首帧回执都会走到这里），只驻留托盘。用户从托盘左键、托盘菜单、通知点击进来时
+    // 走 `reveal_main_window_by_user()` 先把 USER_SHOWN 置真，因此照样能唤出。
+    // 兜底：托盘没建起来就绝不静默 —— 否则用户会看到「有进程、没窗口、没图标」的隐身程序。
+    if AUTOSTART_SILENT.load(std::sync::atomic::Ordering::SeqCst)
+        && !MAIN_WINDOW_USER_SHOWN.load(std::sync::atomic::Ordering::SeqCst)
+        && app.tray_by_id("main-tray").is_some()
+    {
+        boot_trace(&format!("window-show skipped (autostart, trigger={from})"));
+        return;
+    }
     // 首次显示才记 boot_trace；但**不能**在已显示过后提前 return ——
     // 窗口关到托盘隐藏后，托盘菜单「常用设置 / 算力巡航」必须能把它重新叫出来。
     if !MAIN_WINDOW_SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -135,6 +154,13 @@ pub fn reveal_main_window(app: &tauri::AppHandle, from: &str) {
             let _ = web.show();
         }
     }
+}
+
+/// 用户主动要求显示主窗口（托盘左键 / 托盘菜单 / 通知点击）。
+/// 自启静默模式下必须先调这个，否则 `reveal_main_window` 会继续按「自动路径」跳过。
+pub fn reveal_main_window_by_user(app: &tauri::AppHandle, from: &str) {
+    MAIN_WINDOW_USER_SHOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+    reveal_main_window(app, from);
 }
 
 
@@ -334,6 +360,12 @@ fn shutdown_boot_tasks() {
 pub fn run() {
     // 启动耗时基准：后续 page-load / window-show 打点都以这一刻为 0ms
     mark_boot_start();
+    // 开机自启：本次由登录启动项拉起（命令行带 --autostart）→ 窗口保持隐藏、只驻留托盘。
+    // 必须在这里定，早于 on_page_load / setup 兜底 / 前端首帧回执三条 reveal 路径。
+    if agent_schedule::launched_by_autostart() {
+        AUTOSTART_SILENT.store(true, std::sync::atomic::Ordering::SeqCst);
+        boot_trace("launch-mode=autostart（静默驻留托盘）");
+    }
     // 孤儿 msedgewebview2 清理：必须在 tauri 窗口/WebView2 创建**之前**执行。
     // 若放在 setup 回调里（tauri.conf.json 的 windows 已在 setup 前自动创建，WebView2 进程
     // 命令行已带本应用数据目录标记），慢路径按标记精确杀会把**本实例刚创建的 WebView2**
@@ -1124,17 +1156,17 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "tray_settings" => {
                         // 常用设置：恢复窗口 → 前端路由到 /settings。
-                        reveal_main_window(app, "tray-settings");
+                        reveal_main_window_by_user(app, "tray-settings");
                         let _ = app.emit("tray://open-settings", ());
                     }
                     "tray_cruise" => {
                         // 算力巡航（并入「算力调度」页，旧 id cruise 由前端别名直达）。
-                        reveal_main_window(app, "tray-cruise");
+                        reveal_main_window_by_user(app, "tray-cruise");
                         let _ = app.emit("tray://open-hub", "cruise");
                     }
                     "tray_roundtable" => {
                         // V9.0 圆桌日志：多 Agent 辩论的群聊式回放。
-                        reveal_main_window(app, "tray-roundtable");
+                        reveal_main_window_by_user(app, "tray-roundtable");
                         let _ = app.emit("tray://open-hub", "roundtable");
                     }
                     "tray_quit" => app.exit(0),
@@ -1147,19 +1179,8 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                            // 🪟 托盘恢复时同步显示内嵌 Webview2 子窗口：
-                            // WebView2 独立 composition 宿主不保证跟随 WS_CHILD 自动恢复，
-                            // 显式 show() 兜底（幂等），杜绝恢复后子窗口仍不可见。
-                            if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL)
-                            {
-                                let _ = web.show();
-                            }
-                        }
+                        // 用户主动点击：自启静默模式下也必须能唤出（by_user 会先解除静默）
+                        reveal_main_window_by_user(tray.app_handle(), "tray-click");
                     }
                 });
             // 系统托盘（通知区域 / 最小化到状态栏）固定使用深蓝主图标，
@@ -1197,15 +1218,8 @@ pub fn run() {
                         let _ = win_handle.emit("tray://open-artifact", target);
                     }
                 }
-                if let Some(win) = win_handle.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                    // 与托盘恢复同款兜底：内嵌 WebView2 子窗口显式 show()，杜绝幽灵窗口。
-                    if let Some(web) = win_handle.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
-                        let _ = web.show();
-                    }
-                }
+                // 用户点了通知 / 剪贴板确认：属于主动唤出，自启静默也要显示（走 by_user）
+                reveal_main_window_by_user(&win_handle, "notify-tap");
             });
             // 账本/圆桌日志目录启动自检：目录缺失造不出来时，前端必须看到红字（不是默默空账本）
             match crate::kernel::config::ensure_runtime_dirs() {

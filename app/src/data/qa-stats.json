@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-16 23:08",
-  "rustTests": 1416,
+  "generatedAt": "2026-12-16 23:22",
+  "rustTests": 1417,
   "rustIgnored": 42,
   "frontendTests": 3190,
   "specFiles": 286,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 249322,
+  "codeLines": 249373,
   "frontendLines": 121713,
-  "rustLines": 127609,
+  "rustLines": 127660,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1217,
-  "commitsLast7d": 107,
-  "commitsToday": 2,
+  "gitCommits": 1218,
+  "commitsLast7d": 108,
+  "commitsToday": 3,
   "recentCommits": [
+    {
+      "hash": "e69a2b95",
+      "date": "2026-12-16",
+      "subject": "fix(schedule): 修复定时任务可靠性缺口与无人值守安全边界"
+    },
     {
       "hash": "d1954c62",
       "date": "2026-12-16",
@@ -66,11 +71,6 @@
       "hash": "4b278213",
       "date": "2026-12-15",
       "subject": "docs(summary): 修正 FEATURE_SUMMARY 正文陈旧统计数字"
-    },
-    {
-      "hash": "4c3d41ae",
-      "date": "2026-12-14",
-      "subject": "docs: 同步统计口径至 exe 插件接入落地（Rust 1399、IPC 439、工具 64）\\n\\nqa:stats 重跑（exe_plugin +2 单"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-16",
-      "n": 2
+      "n": 3
     }
   ],
   "tags": [
     {
       "tag": "v9.3.1",
       "date": "2026-12-16",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 219 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 220 次提交",
       "untagged": true
     },
     {
