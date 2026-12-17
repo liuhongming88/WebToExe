@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17 23:12",
+  "generatedAt": "2026-12-17 23:58",
   "rustTests": 1422,
   "rustIgnored": 42,
   "frontendTests": 3194,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1225,
-  "commitsLast7d": 108,
-  "commitsToday": 6,
+  "gitCommits": 1226,
+  "commitsLast7d": 109,
+  "commitsToday": 7,
   "recentCommits": [
+    {
+      "hash": "7990ec61",
+      "date": "2026-12-17",
+      "subject": "feat(brain): 免费算力来源开关 free_pool_mode（默认直连老行为，可切本地网关）"
+    },
     {
       "hash": "4aca5a7c",
       "date": "2026-12-17",
@@ -66,17 +71,12 @@
       "hash": "d1954c62",
       "date": "2026-12-16",
       "subject": "chore(qa): 同步 V9.3.1 测试统计口径"
-    },
-    {
-      "hash": "fdcfaab4",
-      "date": "2026-12-16",
-      "subject": "chore(git): 忽略 88MB 独立网关安装包，不再入库"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-04",
-      "n": 1
+      "n": 0
     },
     {
       "date": "12-05",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-17",
-      "n": 6
+      "n": 7
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-17",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 227 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 228 次提交",
       "untagged": true
     },
     {
