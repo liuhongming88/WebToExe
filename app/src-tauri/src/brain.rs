@@ -207,6 +207,14 @@ pub struct BrainConfig {
     /// 支持）；不支持的网关忽略该字段——由 content stall 看门狗兜底，绝不无限等正文。
     #[serde(default)]
     pub disable_reasoning: bool,
+    /// **免费算力从哪来**（2026-12-17，`free_pool_mode`）：
+    /// - `direct`（默认，行为与旧版一致）：auto 模式没有任何已填 Key 的通道时，brain 层
+    ///   **直连** Pollinations / OVH 匿名端点——境外、免 Key、不过预算。
+    /// - `gateway`：同样场景改为落到**本地内嵌网关**（8787 / `auto`），免费算力由网关统一
+    ///   调度，于是预算、熔断、限流、记账、日志全部生效；境外直连退出默认链路。
+    /// 空值 / 未知值按 `direct` 处理（老 brain.json 没有这个字段也能正常读）。
+    #[serde(default)]
+    pub free_pool_mode: String,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -236,6 +244,7 @@ impl Default for BrainConfig {
             free_pool_shuffle: false,
             embedding_model: String::new(),
             disable_reasoning: false,
+            free_pool_mode: String::new(),
         }
     }
 }
@@ -927,12 +936,35 @@ fn is_transient_failure(e: &AppError) -> bool {
     )
 }
 
+/// `free_pool_mode = gateway` 时的「免费算力」配置：落到**本地内嵌网关**（8787 / `auto`）。
+///
+/// 为什么不是直接改成"没 Key 就报错"：无 Key 用户必须还能用，区别只在于**免费算力由谁调度**。
+/// 走本地网关后，同一份额度账本、熔断、限流、记账、日志全部生效，境外匿名端点不再被默认链路命中。
+/// 端口不写死（`rewrite_local_url` 会纠到本进程实际上浮端口）；Key 与 `fallback_config`
+/// 的兜底分支同源（DPAPI 共享外部 Key → 跨实例也能过网关鉴权），避免出现两套半残兜底。
+pub(super) fn gateway_free_cfg(cfg: &BrainConfig) -> BrainConfig {
+    let mut c = cfg.clone();
+    c.base_url = crate::gateway::rewrite_local_url(DEFAULT_BASE_URL);
+    c.model = DEFAULT_MODEL.to_string();
+    c.api_key = crate::gateway::external_key_opt()
+        .or_else(|| crate::gateway::external_key_get().ok())
+        .unwrap_or_else(crate::gateway::gateway_token);
+    c.timeout_ms = 60_000;
+    c.api_kind = default_api_kind();
+    // 降级链路绝不回环到自身
+    c.api_fallback.enabled = false;
+    c
+}
+
 /// 由当前配置派生「降级兜底」配置。
 ///
 /// 优先级：
 /// 1. 用户配置的 `api_fallback`（且与主通道不同）；
 /// 2. 否则退回**内置本地网关免费池**（127.0.0.1:8787 / auto）——
 ///    手动 API 模式常把 api_fallback 镜像成主通道，此时仍必须保证免费池兜底可用。
+///
+/// `free_pool_mode = gateway` 的额外约束：用户兜底若写成「空地址 + free-pool 标记」（= 直连境外
+/// 匿名池），这里改走本地网关——开关一旦打开，境外直连在降级链路上也不出现。
 ///
 /// 返回 None 表示无需降级（本身已在免费池 / 内置网关）。
 fn fallback_config(cfg: &BrainConfig) -> Option<BrainConfig> {
@@ -954,6 +986,10 @@ fn fallback_config(cfg: &BrainConfig) -> Option<BrainConfig> {
     if usable_fb {
         if fb_base.is_empty() {
             // 旧公共免费池写法：空地址 + free-pool 标记
+            if free_pool_route(cfg) == FreePoolRoute::Gateway {
+                diag("[brain] 兜底原指向直连境外免费池，free_pool_mode=gateway → 改走本地网关");
+                return Some(gateway_free_cfg(cfg));
+            }
             c.base_url = String::new();
             c.model = FREE_POOL_MARKER.to_string();
             c.api_key = String::new();
@@ -2572,6 +2608,7 @@ pub async fn generate_code(
         free_pool_shuffle: false,
         embedding_model: String::new(),
         disable_reasoning: false,
+        free_pool_mode: String::new(),
     };
     let text = match chat(&api_cfg, system, req, 8000).await {
         Ok(t) => t,
@@ -2693,6 +2730,7 @@ pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
         free_pool_shuffle: false,
         embedding_model: String::new(),
         disable_reasoning: false,
+        free_pool_mode: String::new(),
     };
     let user = format!(
         "以下是网页抓取的碎片代码（可能截断/未闭合/含多余 markdown 标记）：\n\n{}",
@@ -4996,6 +5034,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
                 free_pool_shuffle: false,
                 embedding_model: String::new(),
                 disable_reasoning: false,
+                free_pool_mode: String::new(),
             },
         ));
     }

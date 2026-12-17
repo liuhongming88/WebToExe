@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-17 21:57",
-  "rustTests": 1419,
+  "generatedAt": "2026-12-17 23:12",
+  "rustTests": 1422,
   "rustIgnored": 42,
   "frontendTests": 3194,
   "specFiles": 286,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 249670,
-  "frontendLines": 121786,
-  "rustLines": 127884,
+  "codeLines": 249856,
+  "frontendLines": 121839,
+  "rustLines": 128017,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1224,
-  "commitsLast7d": 107,
-  "commitsToday": 5,
+  "gitCommits": 1225,
+  "commitsLast7d": 108,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "4aca5a7c",
+      "date": "2026-12-17",
+      "subject": "refactor(brain): 拆出 brain/free_pool.rs 与 brain/routing.rs（God File 拆分第一步）"
+    },
     {
       "hash": "e098df43",
       "date": "2026-12-17",
@@ -66,17 +71,12 @@
       "hash": "fdcfaab4",
       "date": "2026-12-16",
       "subject": "chore(git): 忽略 88MB 独立网关安装包，不再入库"
-    },
-    {
-      "hash": "9f128d12",
-      "date": "2026-12-15",
-      "subject": "docs(wiki): 同步 V9.3.1 架构文档、版本号与统计口径"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-04",
-      "n": 2
+      "n": 1
     },
     {
       "date": "12-05",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-17",
-      "n": 5
+      "n": 6
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-17",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 226 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 227 次提交",
       "untagged": true
     },
     {

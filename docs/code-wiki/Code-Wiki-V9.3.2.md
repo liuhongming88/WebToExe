@@ -177,7 +177,7 @@ E:\WebToExe 工业级多智能体工作台\
 - **brain/ + brain.rs**（`brain.rs` 已被拆成 1 个主文件 + 4 个功能子模块，2026-12-17 起）：
   - `brain_protocol_build`：生产主循环（由 `kernel::Driver` 统一判停/记账/反思）。
   - 副大脑：编译报错清洗（60s 超时 + 2 重试 + 免费池/正则兜底），失败不影响主流程。
-  - `brain/free_pool.rs`：内置免费池。`FREE_POOL_MARKER`、`FREE_POLL_URL`/`FREE_OVH_URL` 两级降级、`chat_free_pool*`（非流式/流式）、`free_pool_once`/`free_pool_stream_once`、`free_pool_cfg`、`is_free_pool`；每级都先过 `quota_core::reserve_for` 预留，拿不到就不发请求。
+  - `brain/free_pool.rs`：内置免费池。`FREE_POOL_MARKER`、`FREE_POLL_URL`/`FREE_OVH_URL` 两级降级、`chat_free_pool*`（非流式/流式）、`free_pool_once`/`free_pool_stream_once`、`free_pool_cfg`、`is_free_pool`；每级都先过 `quota_core::reserve_for` 预留，拿不到就不发请求。**免费算力来源开关**：`FreePoolRoute { Direct, Gateway }` + `free_pool_route(cfg)` 读 `BrainConfig.free_pool_mode`（默认空＝`direct` 老行为；`gateway` 时无 Key 场景改走本地 8787 网关，由 `brain.rs::gateway_free_cfg` 构造配置，预算/熔断/记账生效且不再二次外跳）。
   - `brain/routing.rs`：通道路由与熔断。`auto_channel_ring`（轮询环，自有 Key 优先、本地免费网关压尾）、`auto_route_cfg`、`record_api_provider`/`provider_score`（健康度评分）、`block_provider`/`is_provider_blocked`（402 冻结，TTL 600s，落 `provider_block.json` 重启仍生效）、`is_multimodal_request`/`model_supports_vision`。
   - `brain/intent.rs`、`brain/tools.rs`：意图与工具白名单。
   - 全局仍留在主文件：单并发闸门 `CHAT_GATE`、`BRAIN_FAIL_STREAK` 快速降级、`MAX_TOKENS_GENERATION=16384`。
@@ -290,6 +290,8 @@ E:\WebToExe 工业级多智能体工作台\
 | `ApiFallback` | `brain.rs:73` | API 兜底生成配置 |
 | `FREE_POOL_MARKER` / `MAX_TOKENS_GENERATION` | `brain.rs` | 免费池标记 / 输出保底 |
 | `chat_free_pool_with_timeout` / `is_free_pool` | `brain/free_pool.rs` | 免费池补全（额度预留后发请求）/ 免费池判定 |
+| `free_pool_route` / `FreePoolRoute` | `brain/free_pool.rs` | 读 `free_pool_mode`，决定无 Key 时走境外直连还是本地网关 |
+| `gateway_free_cfg` | `brain.rs` | gateway 模式下的免费算力配置（本地 8787 + auto + 60s + 禁二次外跳） |
 | `auto_route_cfg` / `auto_channel_ring` / `block_provider` | `brain/routing.rs` | 自动择优选路 / 轮询环 / 402 冻结（TTL 600s） |
 
 ### 7.4 构建

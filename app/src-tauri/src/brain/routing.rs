@@ -343,6 +343,11 @@ pub(super) fn auto_route_cfg(cfg: &BrainConfig, user: &str) -> BrainConfig {
     }
     let mut ring = auto_channel_ring(cfg);
     if ring.is_empty() {
+        // 没有一条已填 Key 的通道：这里决定「免费算力从哪来」
+        if free_pool_route(cfg) == FreePoolRoute::Gateway {
+            diag("[brain] auto-route -> 本地网关免费算力（free_pool_mode=gateway，不直连境外匿名池）");
+            return gateway_free_cfg(cfg);
+        }
         diag("[brain] auto-route -> 内置免费池（没有已填 Key 的通道）");
         return free_pool_cfg(cfg);
     }

@@ -1546,6 +1546,74 @@
         assert!(fallback_config(&cfg).is_none());
     }
 
+    /// 免费算力开关（2026-12-17，`free_pool_mode`）：`gateway` 模式下「无 Key + auto」
+    /// 必须落到本地内嵌网关，而不是直连境外匿名池。
+    #[test]
+    fn free_pool_mode_gateway_routes_to_local_gateway() {
+        let mut cfg = BrainConfig::default();
+        cfg.enabled = true;
+        cfg.base_url = String::new();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.free_pool_mode = "gateway".to_string();
+        let routed = auto_route_cfg(&cfg, "写一个登录页");
+        assert!(
+            routed.base_url.starts_with("http://127.0.0.1:"),
+            "必须落本地网关，实际 = {:?}",
+            routed.base_url
+        );
+        assert_eq!(routed.model, DEFAULT_MODEL);
+        assert!(
+            !is_free_pool(&routed),
+            "gateway 模式不得落成境外直连免费池"
+        );
+        assert!(!routed.api_fallback.enabled, "降级链路不得回环");
+    }
+
+    /// 默认（空值 / direct）必须与升级前**完全一致**：无 Key + auto 仍直连内置免费池。
+    /// 这条是"默认值不动"的守门测试——改了它等于擅自改产品默认体验。
+    #[test]
+    fn free_pool_mode_direct_keeps_overseas_direct() {
+        for mode in ["", "direct", "DIRECT"] {
+            let mut cfg = BrainConfig::default();
+            cfg.enabled = true;
+            cfg.base_url = String::new();
+            cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+            cfg.free_pool_mode = mode.to_string();
+            assert_eq!(free_pool_route(&cfg), FreePoolRoute::Direct);
+            let routed = auto_route_cfg(&cfg, "写一个登录页");
+            assert!(is_free_pool(&routed), "mode={mode:?} 应保持境外直连");
+            assert!(routed.base_url.is_empty(), "mode={mode:?} 不得改写地址");
+        }
+    }
+
+    /// `gateway` 模式下，用户把兜底写成「空地址 + free-pool 标记」也不能把请求送去境外；
+    /// 同一配置切回 direct 必须恢复旧行为（开关可回滚）。
+    #[test]
+    fn fallback_config_gateway_mode_never_points_to_overseas_pool() {
+        let mut cfg = BrainConfig::default();
+        cfg.enabled = true;
+        cfg.base_url = "https://api.deepseek.com/v1".to_string();
+        cfg.model = "deepseek-chat".to_string();
+        cfg.free_pool_mode = "gateway".to_string();
+        cfg.api_fallback = ApiFallback {
+            enabled: true,
+            base_url: String::new(),
+            model: FREE_POOL_MARKER.to_string(),
+            api_key: String::new(),
+            timeout_ms: 60_000,
+            api_kind: "openai".to_string(),
+        };
+        let fb = fallback_config(&cfg).expect("有主通道就必须给出兜底");
+        assert!(!is_free_pool(&fb), "gateway 模式兜底不得是境外直连");
+        assert!(fb.base_url.starts_with("http://127.0.0.1:"));
+        assert!(!fb.api_fallback.enabled);
+
+        // 切回 direct → 旧行为（空地址 + free-pool 标记）
+        cfg.free_pool_mode = String::new();
+        let fb = fallback_config(&cfg).expect("必须给出兜底");
+        assert!(is_free_pool(&fb));
+    }
+
     /// 不同写法的 base_url 都必须拼出同一个端点，且不出现双斜杠。
     #[test]
     fn endpoint_join_has_no_double_slash() {
@@ -1864,6 +1932,7 @@ int add(int a, int b){ return a + b; }
             free_pool_shuffle: false,
             embedding_model: String::new(),
             disable_reasoning: false,
+            free_pool_mode: String::new(),
         };
         let text = match chat(
             &cfg,

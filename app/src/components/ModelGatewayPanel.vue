@@ -128,6 +128,7 @@ const cfg = reactive<BrainConfig>({
   manualApiMode: false,
   apiKind: "openai",
   freePoolShuffle: false,
+  freePoolMode: "direct",
   embeddingModel: "",
   disableReasoning: false,
 });
@@ -415,6 +416,26 @@ async function saveShuffleOnly() {
   }
 }
 
+/** 免费算力来源：只落盘 freePoolMode，不触发模式切换 / 不覆盖其他字段。
+ *  direct（默认）= 无 Key 时 brain 直连境外匿名池（老行为）；
+ *  gateway = 无 Key 时改走本地 8787 网关，免费算力由网关调度（预算/熔断/记账生效）。 */
+async function saveFreePoolMode() {
+  saving.value = true;
+  try {
+    const mode = cfg.freePoolMode === "gateway" ? "gateway" : "direct";
+    const saved = await api.saveBrainConfig({ ...cfg, freePoolMode: mode });
+    Object.assign(cfg, saved);
+    msg.value =
+      mode === "gateway"
+        ? "✅ 免费算力改由本地网关调度：预算、熔断、记账全部生效，不再直连境外匿名池"
+        : "✅ 已恢复直连内置免费池（老行为）";
+  } catch (e) {
+    msg.value = `免费算力来源保存失败：${errMsg(e)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
 /** 语义召回嵌入模型：只落盘 embeddingModel，不触发模式切换 / 不覆盖其他字段 */
 async function saveEmbedding() {
   saving.value = true;
@@ -597,6 +618,7 @@ onMounted(async () => {
     Object.assign(cfg, loaded);
     autoSelect.value = loaded.activeProviderId === "auto";
     cfg.freePoolShuffle = loaded.freePoolShuffle ?? false;
+    cfg.freePoolMode = loaded.freePoolMode === "gateway" ? "gateway" : "direct";
     emit("update:mode", loaded.manualApiMode ? "api" : "free");
     const norm = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
     const seenPreset = new Set<string>();
@@ -662,6 +684,20 @@ defineExpose({ toggleMode, goWelfare });
             <button class="mg-link" :disabled="health.loading" @click="health.refresh()">
               {{ health.loading ? "刷新中…" : "刷新" }}
             </button>
+          </div>
+          <div class="mg-fp-mode">
+            <label for="mg-fp-mode">免费算力来源</label>
+            <select
+              id="mg-fp-mode"
+              v-model="cfg.freePoolMode"
+              :disabled="saving"
+              title="没有填写 Key 时，免费算力从哪里来"
+              @change="saveFreePoolMode()"
+            >
+              <option value="direct">直连内置免费池（默认，老行为）</option>
+              <option value="gateway">本地网关调度（预算/熔断/记账生效）</option>
+            </select>
+            <em v-if="cfg.freePoolMode === 'gateway'" class="ok">已禁用境外匿名直连</em>
           </div>
           <div class="mg-stat">
             <b>{{ freeRows.length }}</b>
@@ -964,6 +1000,19 @@ defineExpose({ toggleMode, goWelfare });
 .mg-shuffle input { display: none; }
 .mg-shuffle b { font-weight: 600; white-space: nowrap; }
 .mg-shuffle.on { color: #2563eb; border-color: #2563eb; background: rgba(37, 99, 235, 0.1); }
+/* 免费算力来源：一行下拉，跟统计条同字号，不抢视觉 */
+.mg-fp-mode {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: var(--fs-12); color: var(--text-muted);
+}
+.mg-fp-mode select {
+  font-size: var(--fs-12); color: var(--text-main);
+  background: transparent; border: 1px solid var(--border-color);
+  border-radius: 6px; padding: 2px 6px; cursor: pointer;
+}
+.mg-fp-mode select:disabled { opacity: 0.6; cursor: default; }
+.mg-fp-mode em { font-style: normal; }
+.mg-fp-mode em.ok { color: var(--success); }
 .mg-level { font-size: var(--fs-12); color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 1px 8px; }
 .mg-stat { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .mg-stat b { font-size: 22px; color: var(--accent); }

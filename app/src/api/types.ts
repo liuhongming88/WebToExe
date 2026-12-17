@@ -165,6 +165,10 @@ export interface BrainConfig {
   apiKind?: "openai" | "anthropic";
   /** 调试开关「随机池」：开启后免费网关 auto 调度把 28 个免费模型随机打散，避免集中 429 */
   freePoolShuffle?: boolean;
+  /** 免费算力来源（2026-12-17）：
+   *  direct（默认）= 无 Key 时后端直连 Pollinations/OVH 境外匿名池（老行为）；
+   *  gateway = 无 Key 时改落本地 8787 网关，免费算力由网关统一调度（预算/熔断/记账生效）。 */
+  freePoolMode?: "direct" | "gateway" | "";
   /** 语义召回用的向量嵌入模型名（走 apiFallback 的 baseUrl+apiKey，端点 /embeddings）；留空=未启用向量召回 */
   embeddingModel?: string;
   /** 关闭模型思考链（reasoning）：推理模型（商汤 sensenova-6.8 等）只回思考、正文迟迟不来时勾选。

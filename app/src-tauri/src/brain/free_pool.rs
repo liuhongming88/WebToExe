@@ -15,6 +15,26 @@
 
 use super::*;
 
+/// 免费算力来源（2026-12-17 起可配）：
+/// - `Direct`：brain 直连 Pollinations / OVH 匿名端点（境外、免 Key、不过预算）
+/// - `Gateway`：交给本地内嵌网关调度（预算/熔断/记账/日志全生效）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FreePoolRoute {
+    Direct,
+    Gateway,
+}
+
+/// 读 `free_pool_mode` 决定免费算力来源。
+/// 空值 / 未知值一律按 `Direct` —— 老 `brain.json` 没有这个字段时行为与升级前完全一致，
+/// 这也是"默认值不动"的落地方式：开关先存在，默认策略由用户自己切。
+pub fn free_pool_route(cfg: &BrainConfig) -> FreePoolRoute {
+    if cfg.free_pool_mode.trim().eq_ignore_ascii_case("gateway") {
+        FreePoolRoute::Gateway
+    } else {
+        FreePoolRoute::Direct
+    }
+}
+
 /// 首选：Pollinations 免 Key 网关（OpenAI 兼容路径）。
 pub(super) const FREE_POLL_URL: &str = "https://text.pollinations.ai/openai";
 pub(super) const FREE_POLL_MODEL: &str = "openai-fast";
