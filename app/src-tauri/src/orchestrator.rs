@@ -104,6 +104,88 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 28. 【自由组队铁律】用户要「让 A/B/C 几个专家一起看」「组个不是内置团的组合」时，用 summon_experts 一次召唤多个专家（experts 用英文 slug 数组，2-8 个；goal 一句话说明共同目标）。平台会把每个专家的视角 + 共同目标一次性注入，你扮演主理人综合各方视角、统一汇总。单个专家用 summon_expert，内置团用 summon_expert_team。
 29. 【@命名空间铁律】@PM/@Architect/@Coder/@QA/@Healer（含 @product/@fixer 兼容别名）属于工程角色编排，不是领域专家，禁止对它们调用 summon_expert；其余 @slug（如 @legal / @finance / @webnovel / @shortdrama）才是用户主动点名领域专家，用 summon_expert 对应 slug 响应并继续完成任务。未知领域 slug 用召唤后平台回灌的名册修正或直接自己完成。"##;
 
+// ---------------------------------------------------------------------------
+// 提示词外置（V9.3.3）：主脑协议 / 极简模式约束改为「文件优先、内置默认兜底」
+//
+// 为什么：协议与铁律此前写死在源码字符串里——改一条「铁律」要重编整个 crate、
+// 无法灰度、diff 不可读、也没有版本号。这里沿用 `personality.rs` 的同一套语义
+// （文件优先、配置兜底），把可调的部分交给用户数据目录里的纯文本：
+//
+//   `%APPDATA%/WebToExeLhm/prompts/brain_protocol_system.md`
+//   `%APPDATA%/WebToExeLhm/prompts/minimal_mode_constraint.md`
+//
+// 行为：
+//   1. 首次调用把**内置默认**写成文件（仅当文件不存在），用户随后可直接编辑；
+//   2. 之后每次调用读文件——改完下一轮主脑请求即生效，无需重启/重编；
+//   3. 文件缺失 / 读失败 / 内容过短（<128 字节，多半是误清空）一律回退内置默认，
+//      **绝不因为用户改坏文件而让主脑丢掉安全红线**。
+//
+// 与前端 `tests/security.spec.ts` 的关系：常量本体（默认值）仍保留在源码里，
+// 该测试按源码文本断言红线仍在，不受外置影响。
+// ---------------------------------------------------------------------------
+
+/// 提示词文件清单：(文件名, 内置默认)。新增可外置提示词只需在此登记一行。
+pub const PROMPT_FILES: &[(&str, &str)] = &[
+    ("brain_protocol_system.md", BRAIN_PROTOCOL_SYSTEM),
+    ("minimal_mode_constraint.md", MINIMAL_MODE_CONSTRAINT),
+];
+
+/// 覆盖文件的最小可信长度：短于此值视为「误清空/半截保存」，回退内置默认。
+const MIN_PROMPT_LEN: usize = 128;
+
+/// 用户可编辑的提示词目录：`%APPDATA%/WebToExeLhm/prompts/`。
+fn prompts_dir() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("prompts")
+}
+
+/// 纯选择逻辑（不触盘，可直接单测）：文件内容够长就用文件，否则用内置默认。
+fn choose_prompt(file: Option<&str>, default: &str) -> String {
+    match file {
+        Some(t) if t.trim().len() >= MIN_PROMPT_LEN => t.trim().to_string(),
+        _ => default.to_string(),
+    }
+}
+
+/// 读覆盖文件；不存在 / 读失败 → None（真正「为空」由 `choose_prompt` 判定）。
+fn load_prompt_override(file_name: &str) -> Option<String> {
+    std::fs::read_to_string(prompts_dir().join(file_name)).ok()
+}
+
+/// 首次落盘内置默认（只在文件不存在时写；写失败静默忽略——提示词是增强不是命门）。
+fn seed_prompt_files() {
+    use std::sync::Once;
+    static SEEDED: Once = Once::new();
+    SEEDED.call_once(|| {
+        let dir = prompts_dir();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        for (name, body) in PROMPT_FILES {
+            let path = dir.join(name);
+            if !path.exists() {
+                let _ = std::fs::write(&path, body);
+            }
+        }
+    });
+}
+
+/// 解析某个可外置提示词的最终文本：文件优先、内置默认兜底。
+pub fn resolve_prompt(file_name: &str, default: &str) -> String {
+    seed_prompt_files();
+    choose_prompt(load_prompt_override(file_name).as_deref(), default)
+}
+
+/// 主脑协议 System Prompt（文件优先、内置默认兜底）。每次调用重新读盘，
+/// 用户改 `prompts/brain_protocol_system.md` 后下一轮即生效。
+pub fn brain_protocol_system() -> String {
+    resolve_prompt("brain_protocol_system.md", BRAIN_PROTOCOL_SYSTEM)
+}
+
+/// 极简模式约束（同样支持文件覆盖）。
+pub fn minimal_mode_constraint() -> String {
+    resolve_prompt("minimal_mode_constraint.md", MINIMAL_MODE_CONSTRAINT)
+}
+
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
 /// **与 C++ 主脑协议完全隔离**（决策①：不让 C++ 主脑干杂活）。本协议只暴露
@@ -2868,6 +2950,38 @@ mod tests {
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("mcp_tool"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("由平台自己装"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("英文标识符"));
+    }
+
+    /// 提示词外置的纯选择逻辑：文件够长用文件、缺失/过短回退内置默认。
+    /// 关键断言是**过短内容绝不生效**——用户误清空协议文件时，安全红线必须还在。
+    #[test]
+    fn choose_prompt_prefers_file_but_never_drops_redline() {
+        let default = "内置默认协议：安全红线铁律禁止删除/格式化，无法执行";
+        // 文件缺失 → 默认
+        assert_eq!(choose_prompt(None, default), default);
+        // 文件为空 / 全空白 → 默认
+        assert_eq!(choose_prompt(Some("   \n\t "), default), default);
+        // 文件过短（误清空/半截保存）→ 默认
+        assert_eq!(choose_prompt(Some("安全红线"), default), default);
+        // 文件够长 → 用文件（并 trim）
+        let long = format!("{}\n{}", "用户自定义协议".repeat(20), "x".repeat(200));
+        let picked = choose_prompt(Some(&long), default);
+        assert!(picked.starts_with("用户自定义协议"));
+        assert!(!picked.ends_with('\n'));
+    }
+
+    /// 外置清单必须登记主脑协议与极简约束，且默认值本身不是空的（防登记错常量）。
+    #[test]
+    fn prompt_files_are_registered_with_real_defaults() {
+        let names: Vec<&str> = PROMPT_FILES.iter().map(|(n, _)| *n).collect();
+        assert!(names.contains(&"brain_protocol_system.md"));
+        assert!(names.contains(&"minimal_mode_constraint.md"));
+        for (name, body) in PROMPT_FILES {
+            assert!(body.len() >= MIN_PROMPT_LEN, "{name} 的内置默认过短");
+            assert!(name.ends_with(".md"), "{name} 必须是 .md");
+        }
+        // 内置默认本身就是完整协议：红线必须在
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("安全红线铁律"));
     }
 
     /// update_plan 动作：serde 解析 steps + 归一化（恰好一个 in_progress）。

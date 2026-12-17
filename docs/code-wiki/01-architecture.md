@@ -58,7 +58,7 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
            │  api.*()（app/src/api/invoke.ts）
 IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
            │  #[tauri::command]
-命令层    app/src-tauri/src/commands/*（64 个模块；lib.rs 注册 439 个 IPC handler）
+命令层    app/src-tauri/src/commands/*（64 个模块；lib.rs 注册 444 个 IPC handler）
            │
 领域层    brain（模型） / builder（构建） / gateway（网关）
           gateway::cruise（免费算力巡航）
@@ -184,7 +184,7 @@ WebToExe 工业级多智能体工作台/
 │     │  ├─ brain.rs            模型调用（chat / stream / tool_calls）
 │     │  ├─ orchestrator.rs     主脑协议循环（纯核心，可测）
 │     │  ├─ builder/            cpp17 / python / web_exe / apk / dep_fetch
-│     │  ├─ commands/           64 个子模块（lib.rs 注册 439 个 IPC handler）
+│     │  ├─ commands/           64 个子模块（lib.rs 注册 444 个 IPC handler）
 │     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度 + cruise 巡航引擎
 │     │  ├─ security/           项目根校验 + 审批门
 │     │  ├─ skills.rs           内置技能 + 外部技能安装

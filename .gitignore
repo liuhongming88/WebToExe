@@ -188,3 +188,6 @@ agents/wanwan-brain/
 
 # 死资产：kid-icon.png 3.0MB，全项目零引用（图标走 kid.ico / kid-32.png）
 /app/src-tauri/icons/kid-icon.png
+
+# 根目录杂物清理的回收站（app/scripts/clean-root-junk.ps1 生成，可 -Restore 还原，不入库）
+/.local-trash/

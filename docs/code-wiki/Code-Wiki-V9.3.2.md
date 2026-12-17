@@ -325,7 +325,7 @@ E:\WebToExe 工业级多智能体工作台\
 
 ## 9. 数据流与 IPC
 
-- **IPC 契约**：前端 `api/` 层 `invoke()` → Rust `lib.rs` 的 `generate_handler!` 注册的 444 个 command（其中 439 为 handler，口径随版本略有差异）。
+- **IPC 契约**：前端 `api/` 层 `invoke()` → Rust `lib.rs` 的 `generate_handler!` 注册的 444 个 command（`npm run qa:stats` 统计口径）。
 - **事件推送**：Rust `Emitter` → 前端订阅（构建进度、日志、远程任务回执、网关巡航事件等）。
 - **持久化位置**：`%APPDATA%/WebToExeLhm/`（brain.json、tray_queue.json、plugin.json、personality/、secrets/<id>.bin（DPAPI）、agent_schedule_*.json 等）。
 - **端口规划**（避免冲突的既定约定）：
@@ -400,4 +400,4 @@ cargo check                       # 快速编译检查
 
 - 分支：`fix/ui-tooltips-dialogs-batch`（分支名与近期 release 提交主题不符，见评审）。
 - 工作区有 **3 个未提交改动**：`AGENTS.md`、`app/scripts/build-release.ps1`、`app/src/data/qa-stats.json`（疑似另一会话在途改动，本 Wiki 未改动、未提交它们）。
-- 规模数字存在两个时间快照（code-wiki README 的「106 store/96 组件/23 api/IPC 439」 vs FEATURE_SUMMARY 的「129 store/98 组件/28 api/IPC 444」）；**当日实计为 129/98/28**，以 `npm run qa:stats` 重跑结果为准。
+- 规模数字曾出现两个时间快照（旧 code-wiki README 的「106 store/96 组件/23 api/IPC 439」 vs FEATURE_SUMMARY 的「129 store/98 组件/28 api/IPC 444」）；**当日实计为 129/98/28、IPC 444**，且 2026-12-17 已把 code-wiki 全章（README / 01 / 03 / 06）的 439 统一为 444，口径唯一来源 = `npm run qa:stats`。

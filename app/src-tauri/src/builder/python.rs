@@ -422,6 +422,9 @@ mod tests {
     /// 不调用 pip、不访问网络，内置 wheel 解开后必须能被真实 Python 导入。
     #[tokio::test]
     async fn offline_bundle_imports_without_pip_or_network() {
+        // 真起解释器 = 真工具链：拿全局锁串行，避免并行时被 abort 用例的进程强杀打断
+        // （历史表现：全量并行红、单跑绿）。加锁顺序 toolchain → node → pool，此处只拿第一把。
+        let _guard = crate::test_guard::toolchain();
         // 环境依赖型：本机没有可用的 Python 解释器时跳过（上游不可用 → 放行），
         // 否则 CI/无 Python 机器上会误报红。与其它「上游不可用跳过」用例同口径。
         if find_python().await.is_none() {

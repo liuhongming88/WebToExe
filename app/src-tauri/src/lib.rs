@@ -49,7 +49,12 @@ mod publish;
 mod reports;
 /// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论
 mod roundtable;
-/// L6 P0 路由：任务难度打分 → 模型档位（当前只入库，未接线）
+/// L6 P0 路由：任务难度打分 → 模型档位（Cheap/Mid/Strong）。
+///
+/// 已接线（2026-12-17 核对，此前注释误写「只入库，未接线」）：
+/// `brain.rs` 调 `complexity::score` + `tier_for` 得到档位，档位随请求带进本机网关
+/// 的请求体 `wte_tier`（`gateway/router.rs` 读取并剥离，据此调整候选模型尝试顺序）；
+/// 未授权付费时 `tier_for` 把 Strong 压回 Mid（付费红线）。
 mod route;
 mod security;
 mod skills;

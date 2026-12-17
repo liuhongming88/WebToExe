@@ -5,16 +5,21 @@
 > 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
 > 代码基线：`9.3.2`（V9.3.x：多智能体办公室 / 圆桌专家 / 自动任务 / exe 插件接入均已落地）
 >
-> 文档核对时间：2026-12-15。核对方式：直接阅读源码 + `app/src/data/qa-stats.json`（`npm run qa:stats` 生成）。
-> 权威口径（2026-12-15 12:43）：Rust 测试 **1399**（其中 `#[ignore]` 42）/ 前端 spec **285** 个、`it()` **3175** 处 / IPC 注册 **439** 个 handler（Rust 源文件 **176** 个）/ 工具 **64** 个 / 内置技能 **54**（v23）/ 游戏开发技能 **80** / 内置网关路由 **11** / MCP 预设 **5** / AI 员工 **15** / 专家 **16** / 专家团队 **3** / 代码行 **247,619**（前端 121,363 + Rust 126,256）。
+> 文档核对时间：2026-12-17。核对方式：直接阅读源码 + `app/src/data/qa-stats.json`（`npm run qa:stats` 生成）。
+> **数字口径唯一权威 = `app/src/data/qa-stats.json`**（2026-12-17 21:40 重跑）：Rust 测试 **1419**（其中 `#[ignore]` 42）/ 前端 **3194** 条、**286** 个 spec / IPC 注册 **444** / 工具 **64** / 内置技能 **54**（v23）+ gamedev **80** / 网关路由 **11** / MCP 预设 **5** / Agent **15** / 专家 **16** / 专家团队 **3** / Rust 源文件 **176** / 前端 store **129** · 组件 **98** · api 模块 **28** / 代码行 **249,618**。
+> 本页及分章文档不再复制硬编码数字以外的统计；如需最新值，跑 `npm run qa:stats` 后只改本段。
+> 自 2026-12-17 起 `frontendTests` 与 `npm run test` 实跑数已对齐（同为 3194）；若再次分叉，以实跑为准并回查 `gen-qa-stats.mjs` 的 `vitest list` 口径。
 
 ## 文档索引
 
 | 章节 | 内容 | 适用场景 |
 |---|---|---|
+| [Code-Wiki-V9.3.2（单文件总览）](Code-Wiki-V9.3.2.md) | 一页看全：架构 / 模块职责 / 关键类与函数 / 依赖 / 运行方式 / IPC 与端口 | 第一次接触仓库、交接、评审 |
+| [ROADMAP（能力台账）](../ROADMAP.md) | verified / wired / partial / design / parked 五态台账 + 已知风险 | 判断「这项到底做没做」 |
+| [优化方案与进化方向](优化方案与进化方向-V9.3.2.md) | 问题分级（P0/P1/P2）+ 中长期方向 | 排期、技术决策 |
 | [01 整体架构](01-architecture.md) | 分层、进程模型、三种工作模式、启动流程、目录结构、依赖图 | 第一次接触仓库 |
 | [02 前端设计](02-frontend.md) | 启动链路、Pinia stores 分组、组件布局、IPC 封装、关键流程 | 改 UI / 改状态机 |
-| [03 后端设计](03-backend.md) | 439 个 IPC handler、模块职责、构建流水线、错误与事件、数据目录 | 改 Rust / 加命令 |
+| [03 后端设计](03-backend.md) | 444 个 IPC handler、模块职责、构建流水线、错误与事件、数据目录 | 改 Rust / 加命令 |
 | [04 多智能体与工具循环](04-agent-tool-loop.md) | 总控、意图识别、toolRegistry、toolLoop、自愈与验收门禁 | 改 Agent / 修工具调用 |
 | [05 插件、技能、网关与更新](05-plugins-gateway-update.md) | 内嵌网关、多源调度、插件运行时、技能库、福利雷达、发版签名 | 做生态 / 发版 |
 | [06 运行、构建与排障](06-build-run-troubleshooting.md) | 依赖、命令、环境变量、数据目录、FAQ | 本地跑起来 / 出包 |
@@ -36,7 +41,7 @@
   ├─ 专业模式：内嵌网页 AI（RPA 桥接）→ 抓码 → 落盘 → 本地编译 → 失败回灌修复
   └─ 儿童模式：极简 UI → 同一条构建流水线
         ↓
-  Rust 后端（Tauri IPC 439 个 command）
+  Rust 后端（Tauri IPC 444 个 command）
   ├─ 构建器：cpp17 / python / web_exe / html_apk（app/src-tauri/src/builder/）
   ├─ 多智能体：orchestrator / brain / kernel::Driver / experts / roundtable / office
   ├─ 内嵌网关：gateway（127.0.0.1:8787，OpenAI 兼容 + WS + 手机遥控 + 免费池巡航）
@@ -59,7 +64,7 @@
 | 专业模式执行体 | `app/src/stores/agent.ts` → `routeAndSend()` |
 | 意图识别 | `app/src/stores/requirement.ts` / `stores/requirement/*` → `analyzeIntent()` |
 | 构建状态机 | `app/src/stores/build.ts` |
-| Rust 命令注册 | `app/src-tauri/src/lib.rs` → `generate_handler!`（439 项） |
+| Rust 命令注册 | `app/src-tauri/src/lib.rs` → `generate_handler!`（444 项） |
 | 构建分派 | `app/src-tauri/src/commands/build.rs` → `start_build()` |
 | 构建器 | `app/src-tauri/src/builder/`（cpp17 / python / web_exe / apk） |
 | 模型调用层 | `app/src-tauri/src/brain.rs` + `anthropic.rs` |

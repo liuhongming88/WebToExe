@@ -1,0 +1,83 @@
+# ROADMAP · 能力台账（Status Ledger）
+
+> 目的：终结「已实现 / 半截 / 只设计 / 明确不做」四处散落、读者靠猜的局面。
+>
+> 规则：
+> - **只收「有能力口径歧义」的条目**，纯功能清单看 `FEATURE_SUMMARY.md`，架构看 `code-wiki/Code-Wiki-V9.3.2.md`。
+> - 每条必须有**证据定位**（文件:行 / 文档条目）；没有证据的不许写成 wired。
+> - 状态只用五个值，不许自造：
+>
+> | 状态 | 含义 |
+> |---|---|
+> | `verified` | 已接线且真机/自动化验证过 |
+> | `wired` | 已接线，但验证只到单测/编译级 |
+> | `partial` | 主链存在，边界或兜底缺失 |
+> | `design` | 只有设计/TODO/注释，没有生效代码 |
+> | `parked` | 有意不做（含用户红线），不是欠账 |
+>
+> 最后核对：2026-12-17。
+
+---
+
+## A. 曾经「只入库未接线」——现已接线（注释过期，已修）
+
+| # | 能力 | 状态 | 证据 |
+|---|---|---|---|
+| A1 | L6 经济路由：任务难度打分 → 三档模型（Cheap/Mid/Strong） | **wired** | `route/complexity.rs` 打分与 `tier_for`；`brain.rs:2400` 把档位写进请求体 `wte_tier`；`gateway/router.rs:41` 网关读取并剥离该字段、按档位调整候选顺序；`tier_for` 在未授权付费时把 Strong 压回 Mid（付费红线） |
+
+> 历史误记：`lib.rs` 模块注释曾写「当前只入库，未接线」，与代码不符，已改为如实描述。教训同 `AGENTS.md` §3：**改接线必须同步改注释**，否则下一个读者会把已上线能力当成欠账。
+
+---
+
+## B. 仍是设计态（design）
+
+| # | 能力 | 现状 | 缺口 | 证据 |
+|---|---|---|---|---|
+| B1 | 编译参数 TOML 档位 | 三档优先级 `toolchain 插件 > TOML > 硬编码` 已定，中间层未实现 | 需要一份编译参数 TOML schema + 合并规则 + 回退 | `orchestrator.rs:1810`、`:1824` 注释「本轮 TODO」 |
+| B2 | 难度分数 HUD 透出 | 分数算了但只进账本与日志 | 需要新增前端协议字段（本轮刻意不改协议） | `brain.rs:3957` `let _ = route_score; // 诊断字段后续接 HUD 时再透出` |
+
+---
+
+## C. 部分闭环（partial）
+
+| # | 能力 | 已有什么 | 缺什么 | 证据 |
+|---|---|---|---|---|
+| C1 | 提示词热更新 | 人格已「文件优先、配置兜底」（`personality.rs`） | 主脑协议 / 极简模式约束仍是源码常量，改一条要重编 | 见 `code-wiki/优化方案与进化方向-V9.3.2.md` §1.2；本项已在本次优化中处理，见 D 表 |
+| C2 | 自进化端到端 | 沙箱 + 补丁 + 回滚 + 启动自动进化 + CLI 实证跑通 | 只能改「已提交基线」（git clone HEAD）；依赖模型额度；发行版需先绑定源码目录 | `FEATURE_SUMMARY.md` §十六-10 |
+| C3 | 联邦问题报告 | P1 本地采集（指纹去重）+ P3 下行保留 | P2 上行需配置仓库与 token，默认关闭 | `FEATURE_SUMMARY.md` §十六-2 |
+| C4 | 手机配对 / 一键 APK | WS 全链路测试通过；APK 产线与签名已实现 | 真机扫码在部分网络下失败（已加一键放行）；APK 未真机安装验证 | `FEATURE_SUMMARY.md` §十六-3/4 |
+| C5 | 技能大脑 repo3 命中 | 只 surface 候选 + 精确插件名提示 | 绝不自动安装（红线：安装必须过黄卡确认）；长中文需求不一定命中元数据 | `FEATURE_SUMMARY.md` §十六-21 |
+
+---
+
+## D. 本次优化已落地（2026-12-17）
+
+| # | 项 | 做法 |
+|---|---|---|
+| D1 | 文档口径单一化 | `docs/CODE_WIKI.md` 改为指路页，正文收敛到 `code-wiki/Code-Wiki-V9.3.2.md`；数字唯一权威 = `app/src/data/qa-stats.json` |
+| D2 | 能力台账 | 本文件（ROADMAP）建立，取代 FEATURE_SUMMARY 表格里的状态混写 |
+| D3 | 根目录杂物清理 | `app/scripts/clean-root-junk.ps1`：默认 dry-run，`-Apply` 才把日志/`tmp_*` 移入 `.local-trash/<日期>/`（大件工具链与旧安装包不动，交用户决定） |
+| D4 | 过期注释修正 | `lib.rs` 的 `route` 模块注释改为如实描述（已接线） |
+| D5 | 主脑协议提示词外置 | `orchestrator.rs` 的 `BRAIN_PROTOCOL_SYSTEM` / `MINIMAL_MODE_CONSTRAINT` 改为「文件优先 + 内置默认兜底」，改文件即可生效（无需重编） |
+
+---
+
+## E. 有意不做（parked，不是欠账）
+
+| # | 能力 | 为什么不做 |
+|---|---|---|
+| E1 | 外部 IM 渠道（WhatsApp/Telegram/Discord/Slack…） | 用户红线「不要外接」；20+ IM 协议自研与维护成本不成比例。已有远程入口抽象：`remote://task` + WebChat + 手机遥控 + webhook |
+| E2 | Rust / Go / Java 构建器 | 明确 `UNSUPPORTED_LANGUAGE` 拒绝，不偷偷改写成 C++（宁可如实拒绝，不假装支持） |
+| E3 | 交互插话语义改 `steer` | 当前是「排队 + 人工确认」（确定性交付锁优先）。改 steer 需重构交付锁/需求账本/任务图，收益未证明 |
+| E4 | 接入 anthropics/skills 等外部技能代码 | 用户红线「不要外接」。只吸收功能，不 vendoring（见 `AGENTS.md` §7） |
+
+---
+
+## F. 已知风险（非功能缺口，但会咬人）
+
+| # | 风险 | 观测 |
+|---|---|---|
+| F1 | 免费池作为默认主链路 | `brain.rs` 默认 Pollinations/OVH，4s 超时 + 快速降级；单日曾超配额 75 倍触发 429（`FEATURE_SUMMARY.md` §十六-15） |
+| F2 | 免费模型别名路由不稳 | `auto`/`fast` 别名可能落到推理模型，一次请求吞 31.7 万 token → 建议钉死具体模型 ID |
+| F3 | 真机强耦合测试 | `cargo test` 需 `-j 1`；真实工具链用例需 `test_guard` 串行锁（`AGENTS.md` §2）。2026-12-17 实测补两条：① `commands::terminal::pty_executes_in_project_root…` 在**无交互桌面**会话下 ConPTY 创建必失败（`HRESULT -2147024890`），已改为「环境不支持则 SKIP」。② `builder::python::offline_bundle_imports_without_pip_or_network` 全量跑红、单跑绿（并行被进程强杀），已补 `test_guard::toolchain()` 串行锁 |
+| F4 | 巨型单文件 | `brain.rs` ~8720 行、`skills.rs` ~4460、`orchestrator.rs` ~4260（见优化方案 §1.1） |

@@ -3744,7 +3744,7 @@ async fn build_brain_system_prompt(
     }
     let project_instructions = load_agents_instructions(root);
     let mut system = aggregate_system_prompt(
-        crate::orchestrator::BRAIN_PROTOCOL_SYSTEM,
+        &crate::orchestrator::brain_protocol_system(),
         &project_instructions,
         &local,
         &external,
@@ -4294,7 +4294,7 @@ where
         if let crate::orchestrator::BrainAction::SetMinimalMode { enabled } = &action {
             let enabled = *enabled;
             if enabled && !minimal {
-                system.push_str(crate::orchestrator::MINIMAL_MODE_CONSTRAINT);
+                system.push_str(&crate::orchestrator::minimal_mode_constraint());
                 minimal = true;
                 let line = "[主脑动作] set_minimal_mode -> 已开启极简模式（删客套、少废话、省 token）".to_string();
                 log.push(line.clone());
