@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { kidShouldBuild } from "../src/stores/kidmode";
+import { kidShouldBuild, kidTopicWord, KID_LEARNING_TOPICS, withLearningTopic } from "../src/stores/kidmode";
 import { isRetiredSite, RETIRED_SITE_IDS } from "../src/stores/webchat";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
@@ -105,5 +105,34 @@ describe("网页 AI · 千问下线", () => {
   it("引导页不再出现千问卡片", () => {
     const onboarding = read("../src/components/common/OnboardingOverlay.vue");
     expect(onboarding).not.toContain('{ id: "tongyi"');
+  });
+});
+
+describe("儿童模式 · 学什么（知识承载）", () => {
+  it("没选学科 → 指令原样返回，不硬塞知识", () => {
+    expect(withLearningTopic("做个打地鼠", "随便玩")).toBe("做个打地鼠");
+    expect(withLearningTopic("做个打地鼠", "")).toBe("做个打地鼠");
+    expect(withLearningTopic("做个打地鼠", "不存在的学科")).toBe("做个打地鼠");
+  });
+
+  it("选了学科 → 指令末尾追加知识点位 + 要求写进规则", () => {
+    const out = withLearningTopic("做个跳跳乐", "数学");
+    expect(out.startsWith("做个跳跳乐")).toBe(true);
+    expect(out).toContain("凑十法");
+    expect(out).toContain("写进游戏规则");
+    expect(out).toContain("结算页");
+  });
+
+  it("学科列表只有「随便玩」不承载知识，其余都能取到知识点位", () => {
+    const empty = KID_LEARNING_TOPICS.filter((t) => !t.word).map((t) => t.label);
+    expect(empty).toEqual(["随便玩"]);
+    for (const t of KID_LEARNING_TOPICS) expect(kidTopicWord(t.label)).toBe(t.word);
+  });
+
+  it("儿童界面挂了学科选择，并把知识点位拼进派发指令", () => {
+    expect(KID).toContain("KID_LEARNING_TOPICS");
+    expect(KID).toContain("withLearningTopic(");
+    expect(KID).toContain("learningTopic");
+    expect(tpl).toContain("想学点什么");
   });
 });

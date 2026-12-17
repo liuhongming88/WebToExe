@@ -807,6 +807,26 @@ pub fn ensure_default_skills() {
         let _ = std::fs::write(&ppt_path, ppt_body);
     }
 
+    // 儿童游戏技能（kid_game_ui）同样单独版本化：只比对本文件正文，改动时备份后覆盖。
+    // 为什么不抬 BUILTIN_SKILL_VERSION：那个版本号是「整批内置技能」的标记，抬它会重写
+    // 其余 50+ 份正文、冲掉用户对它们的微调（AGENTS.md 红线）；本次只改了儿童游戏一份。
+    let kid_path = dir.join("kid_game_ui.md");
+    let kid_body = format!("{}{}", builtin_marker(), KID_GAME_UI_MD);
+    let kid_stale = std::fs::read_to_string(&kid_path)
+        .map(|existing| existing != kid_body)
+        .unwrap_or(true);
+    if kid_stale {
+        if kid_path.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ =
+                std::fs::copy(&kid_path, dir.join(format!("kid_game_ui.md.user-bak-{ts}.md")));
+        }
+        let _ = std::fs::write(&kid_path, kid_body);
+    }
+
     // Seedance 导演工艺同样单独版本化：只比对本文件正文，改动时静默覆盖，
     // 不牵动 BUILTIN_SKILL_VERSION 全量重写。
     let sd_path = dir.join("seedance_director.md");

@@ -101,7 +101,7 @@
 
 ## 7. 技能大脑与三套技能包
 
-- `skills.rs` + `skills/builtin_docs.rs`：内置 **54** 技能、`BUILTIN_SKILL_VERSION = 23`。
+- `skills.rs` + `skills/builtin_docs.rs`：内置 **54** 技能、`BUILTIN_SKILL_VERSION = 23`（`kid_game_ui` 走单文件版本化，改正文不抬全局版本）。
 - `skill_brain.rs`：`SUB_REPOS = ["gamedev", "eng", "shortdrama"]`；`skill_brain_catalog(repos)` 列出子仓技能元数据（`SubSkillMeta`）。
 - `gamedev_skills.rs`：游戏开发 80 技能包（岗位说明书 + 工作流按需读取，不整体加载）。
 - `eng_skills.rs` / `dev_expert_skills.rs`：工程与开发专家技能。

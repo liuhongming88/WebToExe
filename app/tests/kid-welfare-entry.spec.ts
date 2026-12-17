@@ -47,7 +47,8 @@ describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
     const src = read(KID);
     expect(src).toContain("儿童模式：API 通道直出游戏");
     // API 全通道失败后必须转三模式最终兜底（儿童=网页 AI），而不是直接报「没做出来」
-    expect(src).toContain("const webOk = await agent.finalFallback(text");
+    // 只断言「调了 finalFallback + 兜底文案」这一契约，不绑定实参变量名（指令可能被知识主题等包装）
+    expect(src).toMatch(/agent\.finalFallback\([^,]+, "儿童模式：网页 AI 最终兜底"/);
     expect(src).toMatch(/这次没做出来/);
   });
 });

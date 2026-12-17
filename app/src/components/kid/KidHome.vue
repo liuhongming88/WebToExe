@@ -18,6 +18,7 @@ import botExcited from "../../assets/assistant/excited.png";
 import botSad from "../../assets/assistant/sad.png";
 import {
   contrastText,
+  KID_LEARNING_TOPICS,
   KID_PALETTE,
   KID_STEPS,
   kidCompoundNotice,
@@ -27,6 +28,7 @@ import {
   softBg,
   useKidmodeStore,
   withAlpha,
+  withLearningTopic,
 } from "../../stores/kidmode";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
@@ -460,6 +462,15 @@ async function trial() {
   }
 }
 
+/** 🎓 学什么（可选）：选中后把知识点位拼进指令，技能正文「知识承载」会让游戏规则承载它；
+ *  空 = 纯好玩（不硬塞知识）。学科清单与拼接逻辑在 kidmode.ts（纯函数可单测）。 */
+const learningTopic = ref("");
+/** 点选学科：再点一次取消，回到「随便玩」 */
+function pickTopic(label: string) {
+  learningTopic.value = label === "随便玩" || learningTopic.value === label ? "" : label;
+  playMagicSfx();
+}
+
 /** 游戏模板卡片：点击自动填进输入框，再点🚀就能变出来 */
 const TEMPLATES = [
   {
@@ -751,6 +762,8 @@ async function dispatch() {
     }
   }
   const text = draft.value.trim();
+  // 🎓 选了「学什么」：把知识点位追加进指令，让游戏规则承载它（技能 kid_game_ui「知识承载」）
+  const brief = withLearningTopic(text, learningTopic.value);
   lastTry.value = text;
   failed.value = false;
   sending.value = true;
@@ -764,7 +777,7 @@ async function dispatch() {
       return;
     }
     // 👦 儿童模式主通道走 API：主通道轮询环（自有 API 优先）→ 全部不通才落内置免费池。
-    const ok = await agent.fallbackToApi(text, "儿童模式：API 通道直出游戏", {
+    const ok = await agent.fallbackToApi(brief, "儿童模式：API 通道直出游戏", {
       force: true,
       language: "html",
     });
@@ -776,7 +789,7 @@ async function dispatch() {
     // API 全通道失败 → 转总控最终兜底 → 网页 AI 出码 → RPA 抓取 → 本地编译，全程进度条可见。
     // 网页也没登录/不可用时才如实告知失败，绝不静默吞掉。
     toast.push("API 通道没做出来，正在请网页 AI 帮忙变出来…", 4200);
-    const webOk = await agent.finalFallback(text, "儿童模式：网页 AI 最终兜底", {
+    const webOk = await agent.finalFallback(brief, "儿童模式：网页 AI 最终兜底", {
       force: true,
       language: "html",
     });
@@ -1118,6 +1131,22 @@ const kidBotFace = computed(() => {
         />
       </div>
 
+      <!-- 🎓 学什么（可选）：选中后游戏规则会承载这个知识；不选就是纯好玩 -->
+      <div class="learn-row" role="group" aria-label="想让游戏教点什么">
+        <span class="learn-label">想学点什么？</span>
+        <button
+          v-for="t in KID_LEARNING_TOPICS"
+          :key="t.label"
+          class="learn-chip"
+          :class="{ picked: t.label === '随便玩' ? !learningTopic : learningTopic === t.label }"
+          :aria-pressed="t.label === '随便玩' ? !learningTopic : learningTopic === t.label"
+          :disabled="busy || repairing"
+          @click="pickTopic(t.label)"
+        >
+          {{ t.icon }} {{ t.label }}
+        </button>
+      </div>
+
       <!-- 主按钮与辅助工具同层排列：主要动作最大，工具保持可点面积 -->
       <div class="action-shelf">
       <div class="big-actions">
@@ -1431,6 +1460,20 @@ const kidBotFace = computed(() => {
 .big-input:focus { outline: none; border-color: var(--kid-primary); box-shadow: 0 4px 22px var(--kid-primary-light); }
 .big-input:disabled { opacity: 0.6; }
 .big-input::placeholder { color: #b9a8c9; }
+
+/* —— 🎓 学什么：一排可选学科，选中后游戏规则承载该知识（不选 = 纯好玩）—— */
+.learn-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 2px; }
+.learn-label { font-size: 13px; font-weight: 700; color: var(--kid-primary-deep); opacity: 0.8; }
+.learn-chip {
+  padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  font-size: 13px; font-weight: 700; color: var(--kid-primary-deep);
+  background: #ffffff; border: 2px solid var(--kid-primary-light);
+  transition: transform 0.12s ease, background 0.2s ease, color 0.2s ease;
+}
+.learn-chip:hover:not(:disabled) { transform: translateY(-1px); }
+.learn-chip:active:not(:disabled) { transform: scale(0.95); }
+.learn-chip.picked { background: var(--kid-primary); color: var(--kid-on-primary); border-color: var(--kid-primary); }
+.learn-chip:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* —— 按钮层级：🚀 主按钮独占一行、最大最亮；其余是白色果冻小按钮（主题色描边，换色整页同步）—— */
 .big-actions { display: flex; margin-top: 18px; }

@@ -43,8 +43,9 @@ describe("三档模式切换 · 专业模式入口恢复", () => {
 describe("儿童模式 · API 失败 → 网页 AI 最终兜底", () => {
   it("dispatch 在 API 兜底失败后转三模式最终兜底（儿童=网页 AI 出码 → RPA 抓取 → 编译），两路皆败才如实告知", () => {
     const src = read(KID);
-    const apiAt = src.indexOf('agent.fallbackToApi(text, "儿童模式：API 通道直出游戏"');
-    const webAt = src.indexOf("const webOk = await agent.finalFallback(text");
+    // 只按「兜底文案 + 出现顺序」锁契约，不绑实参变量名（指令可能被知识主题等包装）
+    const apiAt = src.indexOf('"儿童模式：API 通道直出游戏"');
+    const webAt = src.indexOf('"儿童模式：网页 AI 最终兜底"');
     expect(apiAt).toBeGreaterThan(-1);
     expect(webAt).toBeGreaterThan(apiAt);
     // 网页兜底成功同样清空输入框；失败才置 failed

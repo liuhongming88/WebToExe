@@ -171,6 +171,36 @@ export function kidShouldBuild(text: string): boolean {
 export const KID_STEPS = ["想点子", "画界面", "做游戏", "检查"] as const;
 
 /**
+ * 🎓 学什么：可选学科 + 对应的知识点位。
+ * 「随便玩」= 不硬塞知识（技能正文要求：没说学什么就做纯好玩）。
+ * 只做「拼进指令」这一层，怎么把概念写进玩法由 kid_game_ui 技能的「知识承载」决定。
+ */
+export const KID_LEARNING_TOPICS = [
+  { icon: "🎲", label: "随便玩", word: "" },
+  { icon: "🔢", label: "数学", word: "100 以内加减法与凑十法" },
+  { icon: "📖", label: "语文", word: "识字与词语搭配" },
+  { icon: "🔤", label: "英语", word: "常用单词与拼写" },
+  { icon: "🔬", label: "科学", word: "常见自然现象的因果" },
+  { icon: "🧠", label: "编程", word: "顺序、循环与条件判断" },
+] as const;
+
+/** 学科标签 → 知识点位（未知标签返回空串） */
+export function kidTopicWord(label: string): string {
+  return KID_LEARNING_TOPICS.find((t) => t.label === label)?.word ?? "";
+}
+
+/**
+ * 把「要教的知识」拼进指令（纯函数，可单测）：
+ * 没选学科（或标签未知）→ 原样返回，绝不硬塞知识。
+ */
+export function withLearningTopic(text: string, label: string): string {
+  const t = String(text ?? "").trim();
+  const word = kidTopicWord(label);
+  if (!word) return t;
+  return `${t}\n\n【要教的知识】${word}。把概念写进游戏规则（不是弹窗答题），玩完在结算页用一句话说明用到了什么。`;
+}
+
+/**
  * 制作进度：0 起步 / 1 在出界面 / 2 在做（编译）/ 3 在检查 / 4 做好了。
  * 输入是主循环与构建状态灯的真实取值，映射错了宁可停在原地，也不往前跳。
  */

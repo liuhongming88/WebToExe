@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-16 23:22",
+  "generatedAt": "2026-12-17 11:13",
   "rustTests": 1417,
   "rustIgnored": 42,
-  "frontendTests": 3190,
+  "frontendTests": 3194,
   "specFiles": 286,
   "ipcCommands": 444,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 249373,
-  "frontendLines": 121713,
-  "rustLines": 127660,
+  "codeLines": 249481,
+  "frontendLines": 121786,
+  "rustLines": 127695,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1218,
-  "commitsLast7d": 108,
-  "commitsToday": 3,
+  "gitCommits": 1219,
+  "commitsLast7d": 102,
+  "commitsToday": 0,
   "recentCommits": [
+    {
+      "hash": "6240714e",
+      "date": "2026-12-16",
+      "subject": "feat(schedule): 开机自启改为托盘静默启动，不再登录后弹窗"
+    },
     {
       "hash": "e69a2b95",
       "date": "2026-12-16",
@@ -66,21 +71,12 @@
       "hash": "c6d2987a",
       "date": "2026-12-15",
       "subject": "chore(release): 全仓版本统一 9.3.1"
-    },
-    {
-      "hash": "4b278213",
-      "date": "2026-12-15",
-      "subject": "docs(summary): 修正 FEATURE_SUMMARY 正文陈旧统计数字"
     }
   ],
   "dailyCommits": [
     {
-      "date": "12-03",
-      "n": 0
-    },
-    {
       "date": "12-04",
-      "n": 13
+      "n": 10
     },
     {
       "date": "12-05",
@@ -128,14 +124,18 @@
     },
     {
       "date": "12-16",
-      "n": 3
+      "n": 4
+    },
+    {
+      "date": "12-17",
+      "n": 0
     }
   ],
   "tags": [
     {
       "tag": "v9.3.1",
       "date": "2026-12-16",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 220 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 221 次提交",
       "untagged": true
     },
     {
