@@ -5,7 +5,7 @@
 
 ## 0. 硬红线（不可违反）
 - **只做本地提交，不 push 远端**，除非用户明确说 push。
-- 版本号 **`9.3.1` / `V9.3`**；协议帧 `{v,type,ts,id,payload}` 不改。
+- 版本号 **`9.3.2` / `V9.3`**；协议帧 `{v,type,ts,id,payload}` 不改。
 - 打包只走 `app/scripts/build-release.ps1`（强制签名私钥、清旧 `.sig`、构建后验签）。不要手搓 `tauri build` 出包。
 - 弹窗**一律置顶层**（用户红线：遮挡就是 bug）。
 - 根目录 `scripts/` 被 `.gitignore` 忽略（第 80 行 `/scripts/`）。发版相关脚本放 **`app/scripts/`**（受控），别往根 `scripts/` 写。

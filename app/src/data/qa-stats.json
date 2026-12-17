@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17 11:13",
+  "generatedAt": "2026-12-17 19:17",
   "rustTests": 1417,
   "rustIgnored": 42,
   "frontendTests": 3194,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1219,
-  "commitsLast7d": 102,
-  "commitsToday": 0,
+  "gitCommits": 1220,
+  "commitsLast7d": 103,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "6bf57fe8",
+      "date": "2026-12-17",
+      "subject": "feat(kid): 儿童模式加「学什么」，知识点位写进游戏规则"
+    },
     {
       "hash": "6240714e",
       "date": "2026-12-16",
@@ -66,11 +71,6 @@
       "hash": "df64e0ab",
       "date": "2026-12-15",
       "subject": "docs: 同步统计口径与 V9.3.1 包信息（qa-stats 12:43 / Git 1210）"
-    },
-    {
-      "hash": "c6d2987a",
-      "date": "2026-12-15",
-      "subject": "chore(release): 全仓版本统一 9.3.1"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-17",
-      "n": 0
+      "n": 1
     }
   ],
   "tags": [
     {
-      "tag": "v9.3.1",
-      "date": "2026-12-16",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 221 次提交",
+      "tag": "v9.3.2",
+      "date": "2026-12-17",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 222 次提交",
       "untagged": true
     },
     {

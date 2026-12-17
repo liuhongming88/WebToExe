@@ -230,7 +230,7 @@ async function skipLogin() {
     <div class="card">
       <div class="emoji">👋</div>
       <h2>欢迎使用 {{ agentName.label }}！</h2>
-      <div class="release-badge">V9.3.1 · 内嵌终端 · 逐块 Diff · 离线构建 · 插件安全 · 秒回层 · 自动任务</div>
+      <div class="release-badge">V9.3.2 · 内嵌终端 · 逐块 Diff · 离线构建 · 插件安全 · 秒回层 · 自动任务</div>
       <!-- 智能体命名输入框（可选，留空默认） -->
       <div class="name-row">
         <label class="name-label">给智能体大脑起个名字（可选）</label>

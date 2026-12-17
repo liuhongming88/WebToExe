@@ -9,19 +9,19 @@ import {
 } from "../scripts/sync-latest.mjs";
 
 const base = {
-  version: "9.3.1",
-  notes: "V9.3.1 补丁版",
+  version: "9.3.2",
+  notes: "V9.3.2 补丁版",
   pubDate: "2026-12-06T00:00:00Z",
   signature: "SIG-ABC",
-  url: defaultUrl("9.3.1"),
+  url: defaultUrl("9.3.2"),
 };
 
 describe("sync-latest 发版元数据", () => {
   it("manifestFor 生成标准结构", () => {
     const m = manifestFor(base);
-    expect(m.version).toBe("9.3.1");
+    expect(m.version).toBe("9.3.2");
     expect(m.platforms["windows-x86_64"].signature).toBe("SIG-ABC");
-    expect(m.platforms["windows-x86_64"].url).toContain("v9.3.1");
+    expect(m.platforms["windows-x86_64"].url).toContain("v9.3.2");
   });
 
   it("四处 latest.json 路径都在预期位置", () => {
@@ -38,7 +38,7 @@ describe("sync-latest 发版元数据", () => {
 
   it("版本 / notes / 签名 / 地址任一漂移都能报出来", () => {
     const m = manifestFor(base);
-    expect(diffManifest({ ...m, version: "9.1.1" }, m)).toContain("version 9.1.1 → 9.3.1");
+    expect(diffManifest({ ...m, version: "9.1.1" }, m)).toContain("version 9.1.1 → 9.3.2");
     expect(diffManifest({ ...m, notes: "旧文案" }, m)).toContain("notes 与基准不一致");
     const badSig = {
       ...m,
@@ -60,12 +60,12 @@ describe("sync-latest 发版元数据", () => {
 
   it("缺失 windows-x86_64 视为漂移", () => {
     const m = manifestFor(base);
-    expect(diffManifest({ version: "9.3.1", notes: base.notes, pub_date: base.pubDate }, m)).toContain(
+    expect(diffManifest({ version: "9.3.2", notes: base.notes, pub_date: base.pubDate }, m)).toContain(
       "缺少 windows-x86_64",
     );
   });
 
   it("defaultUrl 与版本绑定", () => {
-    expect(defaultUrl("9.3.1")).toContain("/v9.3.1/WebToExeLhm_9.3.1_x64-setup.exe");
+    expect(defaultUrl("9.3.2")).toContain("/v9.3.2/WebToExeLhm_9.3.2_x64-setup.exe");
   });
 });

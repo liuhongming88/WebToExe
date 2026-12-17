@@ -9,7 +9,7 @@ import {
 } from "../src/utils/diagnostics";
 
 const base = {
-  app: { version: "9.3.1", platform: "windows" },
+  app: { version: "9.3.2", platform: "windows" },
   generatedAt: 1700000000000,
 };
 
@@ -26,7 +26,7 @@ describe("诊断包：分节与字段", () => {
       buildStage: "done",
     });
     expect(text).toContain("=== WebToExeLhm 诊断包 ===");
-    expect(text).toContain("版本: 9.3.1");
+    expect(text).toContain("版本: 9.3.2");
     expect(text).toContain("平台: windows");
     expect(text).toContain("项目: E:/proj");
     expect(text).toContain("Provider: custom · 模型 sensenova-6.8 · https://x");
