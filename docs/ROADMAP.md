@@ -60,6 +60,7 @@
 | D4 | 过期注释修正 | `lib.rs` 的 `route` 模块注释改为如实描述（已接线） |
 | D5 | 主脑协议提示词外置 | `orchestrator.rs` 的 `BRAIN_PROTOCOL_SYSTEM` / `MINIMAL_MODE_CONSTRAINT` 改为「文件优先 + 内置默认兜底」，改文件即可生效（无需重编） |
 | D6 | God File 拆分第一步（brain） | `brain.rs` 6655 → 6035 行的两块清晰边界已切出：`brain/free_pool.rs`（免费池通道常量 + 非流式/流式补全 + 单次请求 + 配置派生，约 300 行）与 `brain/routing.rs`（自动择优、健康度评分、402 冻结、轮询环，约 354 行）。子模块 `use super::*` 复用父模块的 `CHAT_GATE`/`diag`/`consume_sse_line`，`pub(super)` + `use routing::*` 保调用点零改动；`cargo test --all-targets -j 1` 全绿（lib 1377 passed / 0 failed / 42 ignored） |
+| D7 | 免费池通道级冷却（2026-12-18） | 实测驱动：两侧都不通时每个请求都先各花 0.6~2s 撞墙再降级。`brain/free_pool.rs` 加进程内冷却表（不落盘，重启即视为可能恢复）：命中 `BRAIN_RATE_LIMITED`/`BRAIN_PAYMENT_REQUIRED`/`BRAIN_HTTP_ERROR`/`BRAIN_UPSTREAM_DOWN` 后该通道冷却 10 分钟，直接跳过不发请求；连接超时/解析失败**不冷却**（把瞬时故障误判成封禁会让通道白关 10 分钟）。错误码同时细分：402 付费墙单独成码、5xx 单独成 `BRAIN_UPSTREAM_DOWN` |
 
 ---
 
@@ -78,7 +79,7 @@
 
 | # | 风险 | 观测 |
 |---|---|---|
-| F1 | 免费池作为默认主链路 | `brain.rs` 默认 Pollinations/OVH，4s 超时 + 快速降级；单日曾超配额 75 倍触发 429（`FEATURE_SUMMARY.md` §十六-15）。**2026-12-17 已加逃生阀**：`BrainConfig.free_pool_mode = direct｜gateway`（默认 `direct`＝老行为），选 `gateway` 时无 Key 场景不再直连境外匿名池，改落本地 8787 网关（预算/熔断/记账生效）。UI 在模型网关面板「免费模型池」卡片顶部。**默认值最终定哪个，等真机跑一天看日志再拍板** |
+| F1 | 免费池作为默认主链路 | `brain.rs` 默认 Pollinations/OVH，4s 超时 + 快速降级；单日曾超配额 75 倍触发 429（`FEATURE_SUMMARY.md` §十六-15）。**2026-12-17 已加逃生阀**：`BrainConfig.free_pool_mode = direct｜gateway`（默认 `direct`＝老行为），选 `gateway` 时无 Key 场景不再直连境外匿名池，改落本地 8787 网关（预算/熔断/记账生效）。UI 在模型网关面板「免费模型池」卡片顶部。**2026-12-18 实测（本机 IP，三次探测）**：pollinations `/models` 只剩 `openai-fast` 一款且 `reasoning=true`，匿名 chat 在 400/402/503 之间抖动（402＝付费墙）；OVH 匿名档全模型 429。结论：**免费直连已经撑不起主链路，默认值应改 `gateway`**，待真机跑一天日志后拍板 |
 | F2 | 免费模型别名路由不稳 | `auto`/`fast` 别名曾落到推理模型，一次请求吞 31.7 万 token。**2026-12-18 已修**：`catalog::is_reasoning_model()` 显式名单（含名字看不出来的 `openai-fast`＝GPT-OSS 20B Reasoning、`gpt-oss-*`）+ 关键词兜底；`upstream::deprioritize_reasoning()` 在档位排序之后把推理模型整体挪到候选链尾（唯一例外：`strong` 档且非 `fast` 通道）；`/v1/models` 每条带 `reasoning` 标记，外部 Agent 可自行避开。**注意**：brain 直连免费池仍固定用 `FREE_POLL_MODEL="openai-fast"`（境外直连不经过网关调度），若日后 429 复发，优先怀疑这里 |
 | F3 | 真机强耦合测试 | `cargo test` 需 `-j 1`；真实工具链用例需 `test_guard` 串行锁（`AGENTS.md` §2）。2026-12-17 实测补两条：① `commands::terminal::pty_executes_in_project_root…` 在**无交互桌面**会话下 ConPTY 创建必失败（`HRESULT -2147024890`），已改为「环境不支持则 SKIP」。② `builder::python::offline_bundle_imports_without_pip_or_network` 全量跑红、单跑绿（并行被进程强杀），已补 `test_guard::toolchain()` 串行锁 |
 | F4 | 巨型单文件 | `brain.rs` ~6035 行（已从 6655 拆出 `free_pool`/`routing`，见 D6）、`skills.rs` ~4460、`orchestrator.rs` ~4260（见优化方案 §1.1）。剩余待拆顺序：请求体构造 + SSE 解析 → 代码生成/审查 → 账本记账 → `plugin_runtime` / `lib.rs` 装配层 |

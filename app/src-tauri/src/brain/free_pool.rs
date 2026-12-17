@@ -47,6 +47,52 @@ const FREE_POOL_TIMEOUT_MS: u64 = 4000;
 /// 4s 快速失败会把备用通道变成永远失败，故放宽到 10s（仅降级路径使用）。
 pub(super) const FREE_POOL_DEV_TIMEOUT_MS: u64 = 10_000;
 
+/// 通道级冷却时长（2026-12-18，实测驱动）：
+/// 实测当天 pollinations 对匿名请求在 400/402/503 之间抖动（402 = 匿名额度用尽的付费墙），
+/// OVH 对本机 IP 全模型 429。两侧同时不通时，每个请求都先各花 0.6~2s 撞一次墙，
+/// 再降级到本地正则——用户看到的是「AI 卡了两秒然后给了个模板答案」。
+/// 命中确定性拒服务后冷却 10 分钟，把「每请求白撞」变成「每 10 分钟撞一次」。
+const FREE_PROVIDER_COOL_MS: u64 = 10 * 60 * 1000;
+
+/// 通道 → 冷却到期时刻。进程内内存态，不落盘：重启即视为上游可能已恢复。
+static FREE_PROVIDER_COOL: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<&'static str, Instant>>,
+> = std::sync::OnceLock::new();
+
+fn cool_map() -> &'static std::sync::Mutex<std::collections::HashMap<&'static str, Instant>> {
+    FREE_PROVIDER_COOL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(super) fn set_provider_cool(provider: &'static str, until: Instant) {
+    cool_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(provider, until);
+}
+
+/// 该通道是否仍在冷却期（到期自动失效，无需后台清理）。
+pub fn free_provider_cooling(provider: &'static str) -> bool {
+    let m = cool_map().lock().unwrap_or_else(|e| e.into_inner());
+    matches!(m.get(provider), Some(t) if *t > Instant::now())
+}
+
+/// 把通道打入冷却（确定性拒服务时调用）。
+pub(super) fn cool_free_provider(provider: &'static str) {
+    set_provider_cool(
+        provider,
+        Instant::now() + Duration::from_millis(FREE_PROVIDER_COOL_MS),
+    );
+}
+
+/// 这个错误码是否代表「上游确定性拒服务」（值得冷却，而不是网络抖动）。
+/// 只认 429 限流 / 402 付费墙 / 4xx / 5xx；连接超时、解析失败不冷却——那些是瞬时的。
+pub(super) fn should_cool(code: &str) -> bool {
+    matches!(
+        code,
+        "BRAIN_RATE_LIMITED" | "BRAIN_PAYMENT_REQUIRED" | "BRAIN_HTTP_ERROR" | "BRAIN_UPSTREAM_DOWN"
+    )
+}
+
 /// 落到内置免费池的配置：空地址 + free-pool 标记。
 pub(super) fn free_pool_cfg(cfg: &BrainConfig) -> BrainConfig {
     let mut out = cfg.clone();
@@ -102,6 +148,12 @@ pub async fn chat_free_pool_with_timeout(
         (FREE_POLL_URL, FREE_POLL_MODEL, "pollinations", "A"),
         (FREE_OVH_URL, FREE_OVH_MODEL, "ovh", "B"),
     ] {
+        if free_provider_cooling(provider) {
+            diag(&format!(
+                "[brain] free-pool 通道{tag}（{provider}）在冷却期，跳过不发请求"
+            ));
+            continue;
+        }
         let gate = match crate::quota_core::reserve_for(
             &crate::quota_core::provider_scope(provider),
             prompt_tokens,
@@ -130,6 +182,9 @@ pub async fn chat_free_pool_with_timeout(
             }
             Err(e) => {
                 crate::quota_core::release(gate);
+                if should_cool(e.code) {
+                    cool_free_provider(provider);
+                }
                 diag(&format!(
                     "[brain] free-pool 通道{tag}（{provider}）失败：{}",
                     e.message
@@ -170,6 +225,12 @@ pub(super) async fn chat_free_pool_stream(
         (FREE_POLL_URL, FREE_POLL_MODEL, "pollinations", "A"),
         (FREE_OVH_URL, FREE_OVH_MODEL, "ovh", "B"),
     ] {
+        if free_provider_cooling(provider) {
+            diag(&format!(
+                "[brain] free-pool 通道{tag}（{provider}）在冷却期，跳过流式请求"
+            ));
+            continue;
+        }
         let gate = match crate::quota_core::reserve_for(
             &crate::quota_core::provider_scope(provider),
             prompt_tokens,
@@ -201,6 +262,9 @@ pub(super) async fn chat_free_pool_stream(
             }
             Err(e) => {
                 crate::quota_core::release(gate);
+                if should_cool(e.code) {
+                    cool_free_provider(provider);
+                }
                 diag(&format!(
                     "[brain] free-pool 通道{tag}（{provider}）流式失败：{}",
                     e.message
@@ -243,10 +307,19 @@ async fn free_pool_stream_once(
         .map_err(|e| {
             AppError::new("BRAIN_UNAVAILABLE", "免费池流式请求失败").with_detail(e.to_string())
         })?;
-    if !resp.status().is_success() {
+    let status = resp.status();
+    if !status.is_success() {
+        // 与 `free_pool_once` 保持同一套码值：429 限流 / 402 付费墙 / 5xx 上游宕机 /
+        // 其余 4xx 拒服务。冷却判定 `should_cool` 依赖这几个码，别改回统一码。
+        let code = match status.as_u16() {
+            429 => "BRAIN_RATE_LIMITED",
+            402 => "BRAIN_PAYMENT_REQUIRED",
+            s if s >= 500 => "BRAIN_UPSTREAM_DOWN",
+            _ => "BRAIN_HTTP_ERROR",
+        };
         return Err(AppError::new(
-            "BRAIN_HTTP_ERROR",
-            format!("免费池流式 HTTP {}", resp.status().as_u16()),
+            code,
+            format!("免费池流式 HTTP {}", status.as_u16()),
         ));
     }
 
@@ -328,11 +401,22 @@ async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value, timeou
     if status == 429 {
         return Err(AppError::new("BRAIN_RATE_LIMITED", "免费池限流 (429)"));
     }
-    if !status.is_success() {
+    if status == 402 {
+        // 402 = 付费墙 / 匿名免费额度用尽（2026-12-18 实测 pollinations 已出现）。
+        // 这不是「网络抖一下」，重试只会在付费墙前反复撞，交给冷却表处理。
         return Err(AppError::new(
-            "BRAIN_UNAVAILABLE",
-            format!("免费池 HTTP {}", status.as_u16()),
+            "BRAIN_PAYMENT_REQUIRED",
+            "免费池要求付费 (402)：匿名免费额度已用尽",
         ));
+    }
+    if !status.is_success() {
+        // 4xx/5xx 都是确定性拒服务，保留码值细分：5xx 单独一类便于日志区分上游宕机。
+        let code = if status.as_u16() >= 500 {
+            "BRAIN_UPSTREAM_DOWN"
+        } else {
+            "BRAIN_HTTP_ERROR"
+        };
+        return Err(AppError::new(code, format!("免费池 HTTP {}", status.as_u16())));
     }
 
     let json: serde_json::Value = resp.json().await.map_err(|e| {

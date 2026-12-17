@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-18 04:29",
-  "rustTests": 1425,
+  "generatedAt": "2026-12-18 04:45",
+  "rustTests": 1426,
   "rustIgnored": 42,
   "frontendTests": 3194,
   "specFiles": 286,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250048,
+  "codeLines": 250170,
   "frontendLines": 121839,
-  "rustLines": 128209,
+  "rustLines": 128331,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1227,
-  "commitsLast7d": 80,
-  "commitsToday": 1,
+  "gitCommits": 1228,
+  "commitsLast7d": 81,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "31ed5a77",
+      "date": "2026-12-18",
+      "subject": "fix(gateway): 推理模型从 auto/fast 候选链首位移走（治 31.7 万 token 事故）"
+    },
     {
       "hash": "575ff909",
       "date": "2026-12-18",
@@ -66,11 +71,6 @@
       "hash": "6240714e",
       "date": "2026-12-16",
       "subject": "feat(schedule): 开机自启改为托盘静默启动，不再登录后弹窗"
-    },
-    {
-      "hash": "e69a2b95",
-      "date": "2026-12-16",
-      "subject": "fix(schedule): 修复定时任务可靠性缺口与无人值守安全边界"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-18",
-      "n": 1
+      "n": 2
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 229 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 230 次提交",
       "untagged": true
     },
     {

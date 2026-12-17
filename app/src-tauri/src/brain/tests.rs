@@ -2317,3 +2317,41 @@ body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px soli
         assert_eq!(routed.model, "gpt-y");
         assert_eq!(routed.api_key, "sk-2");
     }
+
+    /// 免费池通道级冷却（2026-12-18 实测驱动）：
+    /// 实测 pollinations 匿名请求在 402/503 之间抖、OVH 对本机 IP 全模型 429，
+    /// 两侧都不通时每个请求都白撞一趟。冷却窗口必须能自动到期（无后台任务），
+    /// 且只对「确定性拒服务」生效——超时/连接失败不能把通道关 10 分钟。
+    #[test]
+    fn free_provider_cooling_window_and_trigger_scope() {
+        use free_pool::{free_provider_cooling, set_provider_cool, should_cool};
+
+        // 1) 冷却窗口：刚打入 → 命中
+        assert!(!free_provider_cooling("test-cool-a"));
+        set_provider_cool("test-cool-a", Instant::now() + Duration::from_secs(600));
+        assert!(free_provider_cooling("test-cool-a"));
+
+        // 2) 到期自动失效：不需要任何后台清理任务
+        set_provider_cool("test-cool-a", Instant::now() - Duration::from_secs(1));
+        assert!(
+            !free_provider_cooling("test-cool-a"),
+            "冷却必须按时刻自动到期"
+        );
+
+        // 3) 只有确定性拒服务才冷却
+        for code in [
+            "BRAIN_RATE_LIMITED",
+            "BRAIN_PAYMENT_REQUIRED",
+            "BRAIN_HTTP_ERROR",
+            "BRAIN_UPSTREAM_DOWN",
+        ] {
+            assert!(should_cool(code), "{code} 属于确定性拒服务，应冷却");
+        }
+        for code in [
+            "BRAIN_UNAVAILABLE",
+            "BRAIN_FREE_POOL_DOWN",
+            "BRAIN_FREE_POOL_TIMEOUT",
+        ] {
+            assert!(!should_cool(code), "{code} 是瞬时故障，不该冷却");
+        }
+    }
