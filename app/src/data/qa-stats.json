@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-12-17 19:17",
+  "generatedAt": "2026-12-17 19:48",
   "rustTests": 1417,
   "rustIgnored": 42,
-  "frontendTests": 3194,
-  "specFiles": 286,
+  "frontendTests": 2935,
+  "specFiles": 287,
   "ipcCommands": 444,
   "toolCount": 64,
   "gatewayRoutes": 11,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1220,
-  "commitsLast7d": 103,
-  "commitsToday": 1,
+  "gitCommits": 1221,
+  "commitsLast7d": 104,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "e39759b5",
+      "date": "2026-12-17",
+      "subject": "chore(release): 版本全仓刷新 9.3.2 并生成交付版报告"
+    },
     {
       "hash": "6bf57fe8",
       "date": "2026-12-17",
@@ -66,11 +71,6 @@
       "hash": "e70633a5",
       "date": "2026-12-15",
       "subject": "fix(exe-plugin): 补齐 exe 插件导入黑名单 + 运行前黄卡确认（安全红线）"
-    },
-    {
-      "hash": "df64e0ab",
-      "date": "2026-12-15",
-      "subject": "docs: 同步统计口径与 V9.3.1 包信息（qa-stats 12:43 / Git 1210）"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-17",
-      "n": 1
+      "n": 2
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-17",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 222 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 223 次提交",
       "untagged": true
     },
     {
@@ -185,7 +185,7 @@
   "apiModules": 28,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（176 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（286 个 spec）",
+    "frontend": "vitest list --json（287 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

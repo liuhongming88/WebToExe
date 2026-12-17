@@ -39,6 +39,11 @@ if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
 if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '' }
 
 # 3) 构建
+# 串行编译：release 开 LTO + codegen-units=1，多个 bin（wte_ws_serve / wte_sign /
+# verify_gateway_fix 等）并行编译时 rustc 内存峰值会爆（真机 12-17：
+# "rustc-LLVM ERROR: out of memory" → exit 0xc000001d）。与 12-11 记录的
+# `cargo test --all-targets` 必须加 `-j 1` 同源。
+$env:CARGO_BUILD_JOBS = '1'
 Push-Location -LiteralPath $app
 try {
   & .\node_modules\.bin\tauri.cmd build
