@@ -112,6 +112,44 @@ pub fn tier_preferred(candidates: Vec<ModelEntry>, tier: Option<ModelTier>) -> V
     }
     out
 }
+/// 推理模型降权（V9.3.2 · 免费额度保护）：
+/// 把 `catalog::is_reasoning_model` 命中的候选整体挪到链尾——保留兜底能力，
+/// 但绝不让它抢在链首先撞。动机见 `catalog::is_reasoning_model` 注释
+/// （一次请求 31.7 万 token、单日超配额 75 倍的真事故）。
+///
+/// 唯一允许推理模型排前面的场景：**档位是 Strong 且不是 fast 通道**。
+/// 理由：难任务确实需要长链推理；而 fast 通道首字超时只有 12s、最多试 4 个候选，
+/// 推理模型几乎必然超时，留着先撞等于白烧 12s 再降级；cheap/mid 用推理模型
+/// 则是花大钱办小事。
+///
+/// 纯重排，不增删候选：候选数不变，全池都是推理模型时顺序原样返回（宁可慢也不失败）。
+pub fn deprioritize_reasoning(
+    candidates: Vec<ModelEntry>,
+    tier: Option<ModelTier>,
+    fast: bool,
+) -> Vec<ModelEntry> {
+    if matches!(tier, Some(ModelTier::Strong)) && !fast {
+        return candidates;
+    }
+    let (mut plain, reasoning): (Vec<ModelEntry>, Vec<ModelEntry>) = candidates
+        .into_iter()
+        .partition(|m| !catalog::is_reasoning_model(&m.id));
+    if !reasoning.is_empty() && !plain.is_empty() {
+        eprintln!(
+            "[gateway] 推理模型后移（档位 {} / fast={}）：{}",
+            tier.map(|t| t.as_str().to_string())
+                .unwrap_or_else(|| "未指定".into()),
+            fast,
+            reasoning
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    plain.into_iter().chain(reasoning).collect()
+}
+
 /// auto 首字超时（普通 / fast）
 const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 const FAST_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(12);
@@ -836,6 +874,9 @@ pub async fn stream_auto_with_deadline(
         order_auto_candidates(&mut candidates, &ranks);
         // 3.5) L6 经济路由：难度档位偏好排在「红线 + 健康度」之后，只改尝试顺序不改候选集。
         candidates = tier_preferred(candidates, tier);
+        // 3.6) 推理模型后移：档位偏好排完再挪，保证最终顺序里推理模型落在链尾。
+        //      顺序不能颠倒——先挪再按档位排，等于把刚挪走的推理模型又排回来。
+        candidates = deprioritize_reasoning(candidates, tier, fast);
     }
 
     let base_attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
@@ -1448,6 +1489,48 @@ mod tests {
         let before: Vec<&str> = pool.iter().map(|m| m.id.as_str()).collect();
         let after: Vec<&str> = same.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn deprioritize_reasoning_pushes_to_tail_except_strong_non_fast() {
+        // 用真实池而不是手搓候选：名单一旦和内置 seed 脱节，这里立刻红
+        let pool: Vec<ModelEntry> = catalog::auto_candidates()
+            .into_iter()
+            .filter(|m| m.channel_id.is_none())
+            .collect();
+        assert!(
+            pool.iter().any(|m| catalog::is_reasoning_model(&m.id)),
+            "内置池应有推理模型，否则本测试失去意义"
+        );
+        assert!(
+            pool.iter().any(|m| !catalog::is_reasoning_model(&m.id)),
+            "内置池应有非推理模型"
+        );
+
+        for (tier, fast) in [
+            (None, false),
+            (Some(ModelTier::Cheap), false),
+            (Some(ModelTier::Mid), false),
+            (Some(ModelTier::Cheap), true),
+            (Some(ModelTier::Strong), true),
+        ] {
+            let out = deprioritize_reasoning(pool.clone(), tier, fast);
+            assert_eq!(out.len(), pool.len(), "重排不许丢候选");
+            let first_reasoning = out.iter().position(|m| catalog::is_reasoning_model(&m.id));
+            let last_plain = out.iter().rposition(|m| !catalog::is_reasoning_model(&m.id));
+            if let (Some(fr), Some(lp)) = (first_reasoning, last_plain) {
+                assert!(
+                    lp < fr,
+                    "档位 {tier:?} fast={fast} 时推理模型必须整体落在普通模型之后"
+                );
+            }
+        }
+
+        // Strong + 非 fast：难任务允许推理模型排前面，顺序必须原样
+        let strong = deprioritize_reasoning(pool.clone(), Some(ModelTier::Strong), false);
+        let before: Vec<&str> = pool.iter().map(|m| m.id.as_str()).collect();
+        let after: Vec<&str> = strong.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(before, after, "Strong 档 + 非 fast 不许改动顺序");
     }
 
     #[test]

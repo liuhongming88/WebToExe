@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-17 23:58",
-  "rustTests": 1422,
+  "generatedAt": "2026-12-18 04:29",
+  "rustTests": 1425,
   "rustIgnored": 42,
   "frontendTests": 3194,
   "specFiles": 286,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 249856,
+  "codeLines": 250048,
   "frontendLines": 121839,
-  "rustLines": 128017,
+  "rustLines": 128209,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1226,
-  "commitsLast7d": 109,
-  "commitsToday": 7,
+  "gitCommits": 1227,
+  "commitsLast7d": 80,
+  "commitsToday": 1,
   "recentCommits": [
+    {
+      "hash": "575ff909",
+      "date": "2026-12-18",
+      "subject": "chore(release): 回填 9.3.2 产物信息并加固打包脚本"
+    },
     {
       "hash": "7990ec61",
       "date": "2026-12-17",
@@ -66,21 +71,12 @@
       "hash": "e69a2b95",
       "date": "2026-12-16",
       "subject": "fix(schedule): 修复定时任务可靠性缺口与无人值守安全边界"
-    },
-    {
-      "hash": "d1954c62",
-      "date": "2026-12-16",
-      "subject": "chore(qa): 同步 V9.3.1 测试统计口径"
     }
   ],
   "dailyCommits": [
     {
-      "date": "12-04",
-      "n": 0
-    },
-    {
       "date": "12-05",
-      "n": 17
+      "n": 16
     },
     {
       "date": "12-06",
@@ -129,13 +125,17 @@
     {
       "date": "12-17",
       "n": 7
+    },
+    {
+      "date": "12-18",
+      "n": 1
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
-      "date": "2026-12-17",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 228 次提交",
+      "date": "2026-12-18",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 229 次提交",
       "untagged": true
     },
     {

@@ -251,6 +251,40 @@ mod tier_field_tests {
     }
 }
 
+#[cfg(test)]
+mod models_catalog_tests {
+    use super::models;
+    use axum::{body::to_bytes, response::IntoResponse};
+
+    /// /v1/models 必须暴露 reasoning 标记：外部 Agent 不知道 "openai-fast"
+    /// 实际是 GPT-OSS 20B Reasoning，选一次就烧掉几万 token 免费配额。
+    #[tokio::test]
+    async fn models_exposes_reasoning_flag() {
+        let resp = models().await.into_response();
+        let bytes = to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("读取 /v1/models 响应体");
+        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("响应必须是 JSON");
+        let data = v["data"].as_array().expect("data 必须是数组");
+        let find = |id: &str| -> serde_json::Value {
+            data.iter()
+                .find(|m| m["id"] == id)
+                .cloned()
+                .unwrap_or_else(|| panic!("内置池应有 {id}"))
+        };
+        // 名字带 fast、实际是推理模型：必须标 true
+        assert_eq!(find("openai-fast")["reasoning"], serde_json::json!(true));
+        // 普通对话模型标 false
+        assert_eq!(find("Qwen3.5-9B")["reasoning"], serde_json::json!(false));
+        // auto / fast 两个虚拟条目不带该字段（它们是调度别名，不是具体模型）
+        let auto = find("auto");
+        assert!(
+            auto.get("reasoning").is_none(),
+            "auto 是调度别名，不该带 reasoning 标记"
+        );
+    }
+}
+
 /// GET /v1/multimodal/pair —— 生成一次性配对 token + 二维码内容（完整 URL）。
 /// 可选 `?host=`：跨网（Tailscale 100.x / 公网域名）时用该地址拼链接，手机 4G 也能扫码直连。
 async fn multimodal_pair(
@@ -491,10 +525,15 @@ async fn models() -> impl IntoResponse {
     ];
     for m in catalog::pool().iter() {
         let modalities = if m.vision { json!(["text", "image"]) } else { json!(["text"]) };
+        // reasoning：外部 Agent（Cursor / Cline / 自写脚本）据此刻意避开推理模型——
+        // 它们不知道 "openai-fast" 实际是 GPT-OSS 20B Reasoning，选中一次就烧掉
+        // 几万 token 配额（真事故：单请求 31.7 万 token）。auto/fast 已在内部对推理模型降权。
+        let reasoning = catalog::is_reasoning_model(&m.id);
         data.push(json!({
             "id": m.id, "object": "model", "created": 0, "owned_by": "free-pool",
             "name": m.name, "description": m.description,
             "inputModalities": modalities,
+            "reasoning": reasoning,
         }));
     }
     Json(json!({ "object": "list", "data": data }))

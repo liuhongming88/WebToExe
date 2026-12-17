@@ -191,7 +191,7 @@ E:\WebToExe 工业级多智能体工作台\
 - **gateway/**：内嵌 axum HTTP 服务器，`127.0.0.1:8787`（占用自增至 8791），OpenAI 兼容（`/health /v1/models /v1/chat/completions /v1/usage /v1/provider-health /v1/ws`）。
   - `gateway_token()`：启动自签发动态 token（同进程内存，不落盘），防白嫖。
   - `cruise.rs`：免费算力巡航引擎（全网雷达 / 自动领取 / 402/429 冷却 / 健康切换）。
-  - `upstream.rs` / `circuit.rs` / `quota.rs` / `ratelimit.rs`：多源调度、熔断、配额、限流。
+  - `upstream.rs` / `circuit.rs` / `quota.rs` / `ratelimit.rs`：多源调度、熔断、配额、限流。候选链顺序为 `interleave_candidates`（跨源混合防单源全灭）→ `selectable_candidates`（付费红线）→ 健康度排序 → `tier_preferred`（难度档位）→ `deprioritize_reasoning`（推理模型后移）。
   - `ws.rs`：WebSocket 多端协同（手机遥控，指令白名单）。
   - `router.rs`：`build_router` + `GatewayState`。
 
@@ -279,6 +279,8 @@ E:\WebToExe 工业级多智能体工作台\
 | `build_router()` / `GatewayState` | `gateway/router.rs` | 路由装配与网关状态 |
 | `spawn_cruise()` | `gateway/cruise.rs` | 免费算力巡航引擎 |
 | `DEFAULT_PORT=8787 / MAX_PORT=8791` | `gateway/mod.rs:51` | 端口与自增上限 |
+| `is_reasoning_model` / `capability_tier` | `gateway/catalog.rs` | 推理模型判定（含 `openai-fast`＝GPT-OSS Reasoning 这类名字骗人的）/ 能力档位 |
+| `tier_preferred` / `deprioritize_reasoning` | `gateway/upstream.rs` | 档位偏好重排 / 推理模型后移（配额保护，strong+非fast 除外） |
 
 ### 7.3 主脑与模型
 

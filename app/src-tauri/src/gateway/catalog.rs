@@ -257,6 +257,48 @@ fn heuristic_tier(id: &str) -> u8 {
     1
 }
 
+/// 是否为「推理模型」（生成正文前先吐大段思考链的模型）。
+///
+/// 为什么要单独判：思考链 token 一样计入用量、一样占免费额度，首字延迟天然高。
+/// `FEATURE_SUMMARY` §十六-15 实测一次请求吞 31.7 万 token、单日超配额 75 倍触发 429，
+/// 就是 auto/fast 候选链第一位撞上推理模型造成的。判定分两层（与 `capability_tier`
+/// 同样写死名单，不靠猜）：
+///
+/// 1. 显式名单：内置池里已知的推理模型，含**名字里看不出来的**——
+///    `openai-fast` 名字带 fast，实际是 GPT-OSS 20B Reasoning；`gpt-oss-*` 全系默认带思考链。
+/// 2. 关键词兜底：覆盖用户自配渠道（upstreams.json）与雷达发现池里新出现的推理模型。
+///
+/// 取舍：宁可把非推理模型误判进来（代价只是候选顺序后移，仍能兜底跑通），
+/// 也不要把推理模型漏过去（代价是一次请求烧掉几万 token 的免费额度）。
+pub fn is_reasoning_model(id: &str) -> bool {
+    // 1) 内置池显式名单（名字里看不出推理属性的那批）
+    if matches!(
+        id,
+        "openai-fast"
+            | "gpt-oss-20b"
+            | "gpt-oss-120b"
+            | "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+    ) {
+        return true;
+    }
+    // 2) 关键词兜底（自配渠道 / 发现池 / 自动同步池）
+    let low = id.to_ascii_lowercase();
+    const KEYS: [&str; 7] = [
+        "reason",     // -reasoning / reasoning-*
+        "gpt-oss",    // OpenAI 开源推理系列
+        "deepseek-r", // deepseek-r1 及蒸馏
+        "-r1",
+        "qwq",
+        "thinking",
+        "-think",
+    ];
+    if KEYS.iter().any(|k| low.contains(k)) {
+        return true;
+    }
+    // OpenAI o 系列（o1/o3/o4-mini…）：前缀匹配，避免误伤 "openai-fast" 之外的普通模型
+    low.starts_with("o1") || low.starts_with("o3") || low.starts_with("o4")
+}
+
 /// 内置 21 款免费模型 seed（owned 构造，priority 由 source 推导）。
 fn builtin_seed() -> Vec<ModelEntry> {
     macro_rules! e {
@@ -456,6 +498,34 @@ mod tests {
                 !seed.iter().any(|m| m.id == dead),
                 "失效模型 {dead} 不应再出现在内置池"
             );
+        }
+    }
+
+    #[test]
+    fn is_reasoning_model_catches_nameless_and_keyword_cases() {
+        // 名字里带 fast、实际是 reasoning：内置池最大的坑（31.7 万 token 事故源头）
+        assert!(is_reasoning_model("openai-fast"));
+        // gpt-oss 全系默认带思考链
+        assert!(is_reasoning_model("gpt-oss-20b"));
+        assert!(is_reasoning_model("gpt-oss-120b"));
+        // 名字里明写 reasoning
+        assert!(is_reasoning_model(
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        ));
+        // 关键词兜底：用户自配渠道 / 雷达发现池
+        assert!(is_reasoning_model("vendor/deepseek-r1-distill:free"));
+        assert!(is_reasoning_model("o3-mini"));
+        assert!(is_reasoning_model("some-qwq-32b"));
+        // 普通对话模型不能误判（误判只会让顺序后移，但仍要守住基本盘）
+        for id in [
+            "Qwen3.5-9B",
+            "Qwen3.6-27B",
+            "Meta-Llama-3_3-70B-Instruct",
+            "stealth/glyph-cluster",
+            "openrouter/free",
+            "recursive/flint-v1.1:free",
+        ] {
+            assert!(!is_reasoning_model(id), "{id} 不应被判为推理模型");
         }
     }
 
