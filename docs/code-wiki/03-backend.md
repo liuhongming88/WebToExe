@@ -2,12 +2,12 @@
 
 ## 1. 模块地图
 
-`app/src-tauri/src/lib.rs` 声明了全部模块（当前源文件 **176 个 `.rs`**，命令子模块 **64 个**）：
+`app/src-tauri/src/lib.rs` 声明了全部模块（当前源文件 **178 个 `.rs`**，命令子模块 **64 个**）：
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
 | `builder` | `builder/*` | C++17 / Python / Web 套壳 / APK / 依赖部署 / yield 输出 |
-| `brain` | `brain.rs` | 模型配置、chat / stream、tool_calls、路由、审查、测试生成 |
+| `brain` | `brain.rs` + `brain/{free_pool,routing,intent,tools}.rs` | 模型配置、chat / stream、tool_calls、代码生成与审查、测试生成；免费池在 `brain/free_pool.rs`，通道路由与熔断在 `brain/routing.rs` |
 | `orchestrator` | `orchestrator.rs` | 多智能体总控协议（TaskStep / 分派 / 交棒 / 验收）；生产主循环为 brain 异步循环 + `kernel::Driver` |
 | `kernel` | `kernel/*` | Driver、TaskBudget、TaskLedger、Reflector、limits 等循环内核组件 |
 | `commands` | `commands/*`（64 个子模块） | **444 个** Tauri IPC handler（含巡航、exe 插件、自动任务、圆桌、Office/PDF/海报等） |
@@ -56,7 +56,7 @@ pub struct AppState {
 
 ### 3.1 注册
 
-全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **444 个** handler（Rust 源文件 176 个）；前端统一经 `app/src/api/` 封装调用。按领域分组：
+全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **444 个** handler（Rust 源文件 178 个）；前端统一经 `app/src/api/` 封装调用。按领域分组：
 
 | 分组 | 代表命令 |
 |---|---|
@@ -192,9 +192,11 @@ WebExe 关键设计：
 
 `workspace.rs`：工作区路径解析与安全边界。
 
-## 7. 模型层 `brain.rs`
+## 7. 模型层 `brain.rs`（+ `brain/` 子模块）
 
-关键常量（`brain.rs:16-34`）：
+> 2026-12-17 起 `brain.rs` 拆出两个子模块：`brain/free_pool.rs`（免费池通道、补全、配置派生）与 `brain/routing.rs`（自动择优、健康度评分、402 冻结、轮询环）。下表的行号是拆分前快照，函数名仍可全文检索定位。
+
+关键常量（`brain.rs:16-34`；免费池通道常量已移入 `brain/free_pool.rs`）：
 
 ```rust
 DEFAULT_BASE_URL = "http://127.0.0.1:8787/v1"

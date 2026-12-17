@@ -194,7 +194,7 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 |---|---|
 | `cargo test --lib` | 1399 个 Rust 测试（其中 `#[ignore]` 42；`--all-targets` 请加 `-j 1`） |
 | `vitest run` | 286 个 spec 文件、3194 条用例（2026-12-17 实跑） |
-| 统计生成 | `npm run qa:stats` → `app/src/data/qa-stats.json`（IPC 444 / 工具 64 / 技能 54 v23 / 代码 249,618 行） |
+| 统计生成 | `npm run qa:stats` → `app/src/data/qa-stats.json`（IPC 444 / 工具 64 / 技能 54 v23 / 代码 249,670 行） |
 
 > 测试 exe 启动即报 `0xc0000139` 的修复：tauri 导入 comctl32 v6 的 `TaskDialogIndirect`，
 > 但单元测试 harness 默认没有 v6 清单。`build.rs` 已把 `resource.lib` 的搜索路径加入，

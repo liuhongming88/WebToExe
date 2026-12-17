@@ -59,6 +59,7 @@
 | D3 | 根目录杂物清理 | `app/scripts/clean-root-junk.ps1`：默认 dry-run，`-Apply` 才把日志/`tmp_*` 移入 `.local-trash/<日期>/`（大件工具链与旧安装包不动，交用户决定） |
 | D4 | 过期注释修正 | `lib.rs` 的 `route` 模块注释改为如实描述（已接线） |
 | D5 | 主脑协议提示词外置 | `orchestrator.rs` 的 `BRAIN_PROTOCOL_SYSTEM` / `MINIMAL_MODE_CONSTRAINT` 改为「文件优先 + 内置默认兜底」，改文件即可生效（无需重编） |
+| D6 | God File 拆分第一步（brain） | `brain.rs` 6655 → 6035 行的两块清晰边界已切出：`brain/free_pool.rs`（免费池通道常量 + 非流式/流式补全 + 单次请求 + 配置派生，约 300 行）与 `brain/routing.rs`（自动择优、健康度评分、402 冻结、轮询环，约 354 行）。子模块 `use super::*` 复用父模块的 `CHAT_GATE`/`diag`/`consume_sse_line`，`pub(super)` + `use routing::*` 保调用点零改动；`cargo test --all-targets -j 1` 全绿（lib 1377 passed / 0 failed / 42 ignored） |
 
 ---
 
@@ -80,4 +81,4 @@
 | F1 | 免费池作为默认主链路 | `brain.rs` 默认 Pollinations/OVH，4s 超时 + 快速降级；单日曾超配额 75 倍触发 429（`FEATURE_SUMMARY.md` §十六-15） |
 | F2 | 免费模型别名路由不稳 | `auto`/`fast` 别名可能落到推理模型，一次请求吞 31.7 万 token → 建议钉死具体模型 ID |
 | F3 | 真机强耦合测试 | `cargo test` 需 `-j 1`；真实工具链用例需 `test_guard` 串行锁（`AGENTS.md` §2）。2026-12-17 实测补两条：① `commands::terminal::pty_executes_in_project_root…` 在**无交互桌面**会话下 ConPTY 创建必失败（`HRESULT -2147024890`），已改为「环境不支持则 SKIP」。② `builder::python::offline_bundle_imports_without_pip_or_network` 全量跑红、单跑绿（并行被进程强杀），已补 `test_guard::toolchain()` 串行锁 |
-| F4 | 巨型单文件 | `brain.rs` ~8720 行、`skills.rs` ~4460、`orchestrator.rs` ~4260（见优化方案 §1.1） |
+| F4 | 巨型单文件 | `brain.rs` ~6035 行（已从 6655 拆出 `free_pool`/`routing`，见 D6）、`skills.rs` ~4460、`orchestrator.rs` ~4260（见优化方案 §1.1）。剩余待拆顺序：请求体构造 + SSE 解析 → 代码生成/审查 → 账本记账 → `plugin_runtime` / `lib.rs` 装配层 |

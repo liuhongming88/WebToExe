@@ -83,7 +83,7 @@
 └───────────────┬───────────────────────────────────────────────┘
                 │ Tauri IPC（generate_handler! 注册 444 个 command）
 ┌───────────────▼───────────────────────────────────────────────┐
-│  Rust 后端（app/src-tauri/src，176 个 .rs，约 12.7 万行）        │
+│  Rust 后端（app/src-tauri/src，178 个 .rs，约 12.8 万行）        │
 │  ├─ commands/（64 文件）—— IPC 命令层（构建/网关/插件/环境/文件…）│
 │  ├─ builder/（11 文件）—— cpp17 / python / web_exe / apk 流水线 │
 │  ├─ gateway/（17 文件）—— 内嵌 axum 网关 + 免费池巡航 + WS 多端   │
@@ -148,11 +148,11 @@ E:\WebToExe 工业级多智能体工作台\
 | composables/ | 1 | 组合式函数 |
 | data/ | 1 | 静态数据（qa-stats.json、skillRoute.json 等） |
 
-### 4.3 后端 `app/src-tauri/src`（176 个 .rs，规模 Top 12）
+### 4.3 后端 `app/src-tauri/src`（178 个 .rs，规模 Top 12）
 
 | 文件 | 约行数 | 职责 |
 |---|---|---|
-| brain.rs | ~8720 | 副大脑（报错清洗）+ 免费池 + 主脑协议 `brain_protocol_build` + 意图/工具 |
+| brain.rs | ~6035 | 副大脑（报错清洗）+ 主脑协议 `brain_protocol_build` + 代码生成/审查/辩论；免费池与通道路由已拆到 `brain/free_pool.rs`、`brain/routing.rs` |
 | skills.rs | ~4460 | 内置技能库 + 路由（正文常量拆至 skills/builtin_docs.rs） |
 | orchestrator.rs | ~4260 | 主脑调度协议（`BRAIN_PROTOCOL_SYSTEM`、动作解析、护栏原语） |
 | plugin_runtime.rs | ~3670 | 插件进程池（LRU）/ JSON-RPC / 看门狗 |
@@ -165,7 +165,7 @@ E:\WebToExe 工业级多智能体工作台\
 | anthropic.rs | ~870 | Anthropic 兼容协议客户端 |
 | hindsight.rs | ~810 | 四层记忆内核（事实/经历/观测/心智模型） |
 
-子目录：`commands/`（64）、`gateway/`（17）、`builder/`（11）、`kernel/`（7）、`evolve/`（7）、`bin/`（7）、`brain/`（5）、`security/`（4）、`capability/`（4）、`toolchain/`（3）、`lsp/`（2）、`route/`（2）、`skills/`（1）、`quota_core/`（1）。
+子目录：`commands/`（64）、`gateway/`（17）、`builder/`（11）、`kernel/`（7）、`evolve/`（7）、`bin/`（7）、`brain/`（7）、`security/`（4）、`capability/`（4）、`toolchain/`（3）、`lsp/`（2）、`route/`（2）、`skills/`（1）、`quota_core/`（1）。
 
 ---
 
@@ -174,13 +174,15 @@ E:\WebToExe 工业级多智能体工作台\
 ### 5.1 核心调度与智能体
 
 - **orchestrator.rs**：主脑协议。定义 17 种 JSON 动作（`write_file / apply_patch / edit_files / finish / list_dir / read_file / search_code / run_test / ask_user / install_mcp / mcp_run / mcp_tool / update_plan / summon_expert / summon_expert_team / set_minimal_mode / summon_experts`），内置 29 条「铁律」System Prompt（`BRAIN_PROTOCOL_SYSTEM`），以及 `DEFAULT_MAX_TURNS=8`、动作解析与 stderr 清洗。
-- **brain/ + brain.rs**：
+- **brain/ + brain.rs**（`brain.rs` 已被拆成 1 个主文件 + 4 个功能子模块，2026-12-17 起）：
   - `brain_protocol_build`：生产主循环（由 `kernel::Driver` 统一判停/记账/反思）。
   - 副大脑：编译报错清洗（60s 超时 + 2 重试 + 免费池/正则兜底），失败不影响主流程。
-  - 免费池：`FREE_POOL_MARKER`、`MAX_TOKENS_GENERATION=16384`、全局单并发 `CHAT_GATE`、`BRAIN_FAIL_STREAK` 快速降级。
+  - `brain/free_pool.rs`：内置免费池。`FREE_POOL_MARKER`、`FREE_POLL_URL`/`FREE_OVH_URL` 两级降级、`chat_free_pool*`（非流式/流式）、`free_pool_once`/`free_pool_stream_once`、`free_pool_cfg`、`is_free_pool`；每级都先过 `quota_core::reserve_for` 预留，拿不到就不发请求。
+  - `brain/routing.rs`：通道路由与熔断。`auto_channel_ring`（轮询环，自有 Key 优先、本地免费网关压尾）、`auto_route_cfg`、`record_api_provider`/`provider_score`（健康度评分）、`block_provider`/`is_provider_blocked`（402 冻结，TTL 600s，落 `provider_block.json` 重启仍生效）、`is_multimodal_request`/`model_supports_vision`。
   - `brain/intent.rs`、`brain/tools.rs`：意图与工具白名单。
+  - 全局仍留在主文件：单并发闸门 `CHAT_GATE`、`BRAIN_FAIL_STREAK` 快速降级、`MAX_TOKENS_GENERATION=16384`。
 - **kernel/**：`Driver`（生产循环判停）、`TaskBudget`（任务预算）、`Reflector`（反思）、`Ledger`（账本）、`Domain`/`Config`/`run_state`（L6 经济性与运行态）。
-- **route/**：任务难度打分 → 模型档位路由（**注释明确：当前只入库，未接线**）。
+- **route/**：任务难度打分 → 模型档位路由（已接线：`brain.rs` 把档位写进请求体 `wte_tier`，`gateway/router.rs` 读取并剥离后据此调整候选顺序）。
 - **capability/**：能力注册/裁决、任务计划与执行器。
 - **experts.rs / roundtable.rs**：领域专家召唤、圆桌会议（编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 讨论）。
 
@@ -282,11 +284,13 @@ E:\WebToExe 工业级多智能体工作台\
 
 | 符号 | 位置 | 职责 |
 |---|---|---|
-| `BRAIN_PROTOCOL_SYSTEM` | `orchestrator.rs:56` | 主脑协议 System Prompt（17 动作 + 29 铁律） |
+| `BRAIN_PROTOCOL_SYSTEM` | `orchestrator.rs:56` | 主脑协议 System Prompt（17 动作 + 29 铁律）；运行时优先读 `%APPDATA%/WebToExeLhm/prompts/brain_protocol_system.md`，文件缺失或 <128 字节才回退源码内置默认 |
 | `DEFAULT_MAX_TURNS=8` | `orchestrator.rs:40` | 默认最大轮次熔断 |
 | `brain_protocol_build` | `brain.rs` | 生产主循环 |
 | `ApiFallback` | `brain.rs:73` | API 兜底生成配置 |
 | `FREE_POOL_MARKER` / `MAX_TOKENS_GENERATION` | `brain.rs` | 免费池标记 / 输出保底 |
+| `chat_free_pool_with_timeout` / `is_free_pool` | `brain/free_pool.rs` | 免费池补全（额度预留后发请求）/ 免费池判定 |
+| `auto_route_cfg` / `auto_channel_ring` / `block_provider` | `brain/routing.rs` | 自动择优选路 / 轮询环 / 402 冻结（TTL 600s） |
 
 ### 7.4 构建
 

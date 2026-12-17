@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17 21:35",
+  "generatedAt": "2026-12-17 21:57",
   "rustTests": 1419,
   "rustIgnored": 42,
   "frontendTests": 3194,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 249618,
+  "codeLines": 249670,
   "frontendLines": 121786,
-  "rustLines": 127832,
+  "rustLines": 127884,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1223,
-  "commitsLast7d": 106,
-  "commitsToday": 4,
+  "gitCommits": 1224,
+  "commitsLast7d": 107,
+  "commitsToday": 5,
   "recentCommits": [
+    {
+      "hash": "e098df43",
+      "date": "2026-12-17",
+      "subject": "docs(wiki)+refactor(prompt): 落地 P0 优化（文档口径/能力台账/清理脚本）+ 主脑提示词外置"
+    },
     {
       "hash": "79129234",
       "date": "2026-12-17",
@@ -66,17 +71,12 @@
       "hash": "9f128d12",
       "date": "2026-12-15",
       "subject": "docs(wiki): 同步 V9.3.1 架构文档、版本号与统计口径"
-    },
-    {
-      "hash": "04b78f06",
-      "date": "2026-12-15",
-      "subject": "fix(core): 修复发布/构建/网关/调度链路的内存峰值、超时与端口冲突"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-04",
-      "n": 3
+      "n": 2
     },
     {
       "date": "12-05",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-17",
-      "n": 4
+      "n": 5
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-17",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 225 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 226 次提交",
       "untagged": true
     },
     {
@@ -179,12 +179,12 @@
       "subject": "feat(v6.6-dev): 视觉闭环、键鼠模拟与安全网关阶段性提交"
     }
   ],
-  "rustFiles": 176,
+  "rustFiles": 178,
   "stores": 129,
   "components": 98,
   "apiModules": 28,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（176 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（178 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（286 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",

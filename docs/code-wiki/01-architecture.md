@@ -206,7 +206,7 @@ WebToExe 工业级多智能体工作台/
 
 | 取舍 | 现状 | 影响 |
 |---|---|---|
-| 一条命令一个文件 vs 合并 | 命令按领域拆成 64 个模块，`project.rs`、`plugins.rs`、`brain.rs` 等单文件仍偏大 | 可维护性下降，后续应按子域再拆 |
+| 一条命令一个文件 vs 合并 | 命令按领域拆成 64 个模块，`project.rs`、`plugins.rs`、`brain.rs` 等单文件仍偏大（`brain.rs` 已先行拆出 `brain/free_pool.rs`、`brain/routing.rs`） | 可维护性下降，后续应按子域继续拆 |
 | 前端意图 vs 后端意图 | 主入口统一在 `requirement.analyzeIntent`，后端 `brain::route_intent` 仅辅助 | 避免多套规则打架，但前后端仍有两套提示词需同步 |
 | 网页 RPA vs API | 专业模式白嫖网页，开发者模式走网关 | 网页侧不稳定因素多（限流/验证码/截断），需要多重兜底 |
 | 演示态 vs 真实链路 | 多端协同已有主脑桥，但桥内实现仍是兜底编译 | 功能“接通”但未真正执行用户 prompt，见 07 审计 |
@@ -255,3 +255,4 @@ lib.rs（装配层：模块声明 / AppState / 命令注册 / 启动编排）
 | 前端事件层 | Rust `emit` | `build://{id}`、`plugin://trace`、`kernel://error`、`clipboard-watch` |
 
 > 依赖风险：`brain.rs` 同时承担「模型调用 / 提示词 / 路由 / 预算记账」，是当前耦合中心；拆分时应先抽 `prompt` 与 `ledger` 两个稳定接口，再动循环体。
+> 进展（2026-12-17）：已拆出 `brain/free_pool.rs`（免费池）与 `brain/routing.rs`（通道路由与熔断），剩余待拆：请求体构造 + SSE 解析、代码生成/审查、账本记账。
