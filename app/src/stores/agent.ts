@@ -188,6 +188,15 @@ import {
   webPromptLang,
 } from "../utils/agentPromptBuild";
 export { webPromptLang, noCodePrompt } from "../utils/agentPromptBuild";
+import {
+  classifyFailure,
+  formatStrategyLine,
+  noteStrategy,
+  planRetry,
+  readStrategyStats,
+  saveStrategyStats,
+  type FailureKind,
+} from "../utils/failureTriage";
 
 
 export const useAgentStore = defineStore("agent", {
@@ -326,6 +335,10 @@ export const useAgentStore = defineStore("agent", {
     transientRetries: 0,
     /** 瞬态重试定时器（用户手动暂停时取消） */
     transientTimer: null as number | null,
+    /** 上一次失败归因（成功时据此记一笔策略战绩；空串 = 本轮没失败过） */
+    lastFailureKind: "" as FailureKind | "",
+    /** 策略战绩（按归因累计试/胜，落 localStorage，仅用于诊断与展示） */
+    strategyStats: readStrategyStats(),
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
     debateEnabled: false,
     /** 本次路由得到的站点顺位（首选 + 备选）：站点限流时按它顺延，缺省则用全部站点 */
@@ -6075,20 +6088,32 @@ export const useAgentStore = defineStore("agent", {
 
     stop(phase: AgentPhase, status: string) {
       this.stopTimers();
-      // 瞬态失败自愈：超时/断流/派发失败/格式误判绝不直接中止并退回手动，
-      // 保留自动托管并自动重试（最多 2 次），把控制权强制拉回流水线。
+      // 失败归因：先判定是哪类失败（超时 / 模型 / 参数 / 环境），再决定「原样重试还是换做法」，
+      // 并累计策略战绩。环境缺失这类重试必败的直接停手，不再白等两轮；
+      // 其余仍保留最多 2 次自动重试，但第二次的做法建议与第一次不同（不再把同一个坑踩两遍）。
+      const kind = phase === "failed" ? classifyFailure(status) : "unknown";
+      const plan = planRetry(kind, this.transientRetries + 1, 2);
       if (
         phase === "failed" &&
         this.originalRequirement &&
         this.transientRetries < 2 &&
-        isTransientFailure(status)
+        isTransientFailure(status) &&
+        plan.action !== "stop"
       ) {
         this.transientRetries += 1;
+        this.lastFailureKind = kind;
+        this.strategyStats = noteStrategy(this.strategyStats, kind, false);
+        saveStrategyStats(this.strategyStats);
         const n = this.transientRetries;
+        const record = formatStrategyLine(this.strategyStats, kind);
         this.phase = "waiting";
         this.countdown = 0;
-        this.status = `⚠ ${status}；正在自动重试（${n}/2）…`;
-        useLogStore().push("AGENT", `[WARN] ${status}，正在自动重试（${n}/2）…`, "warn");
+        this.status = `⚠ ${status}；归因=${kind}，${plan.advice}（${n}/2）${record ? ` · ${record}` : ""}`;
+        useLogStore().push(
+          "AGENT",
+          `[WARN] ${status}；归因=${kind}，${plan.advice}，自动重试（${n}/2）${record ? ` · 战绩 ${record}` : ""}`,
+          "warn",
+        );
         useOrchestratorStore().note("repairing");
         this.transientTimer = window.setTimeout(() => {
           this.transientTimer = null;
@@ -6097,6 +6122,12 @@ export const useAgentStore = defineStore("agent", {
           void this.routeAndSend(this.originalRequirement);
         }, 2500);
         return;
+      }
+      // 重试后成功：给上一轮归因记一胜（战绩要能回答「这类失败重试到底值不值」）
+      if (phase === "success" && this.lastFailureKind) {
+        this.strategyStats = noteStrategy(this.strategyStats, this.lastFailureKind, true);
+        saveStrategyStats(this.strategyStats);
+        this.lastFailureKind = "";
       }
       this.mode = "manual";
       // 只有「任务成功」或「用户主动取消」才算本轮托管真正结束；
