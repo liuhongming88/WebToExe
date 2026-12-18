@@ -44,6 +44,29 @@ if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIV
 # "rustc-LLVM ERROR: out of memory" → exit 0xc000001d）。与 12-11 记录的
 # `cargo test --all-targets` 必须加 `-j 1` 同源。
 $env:CARGO_BUILD_JOBS = '1'
+
+# 提交内存自检：lto + codegen-units=1 时单个 rustc 峰值可达 8~12 GB，余量不足必崩
+# （真机 12-17：提交上限 39.8 GB、已用 35.2 GB，`web_to_exe_lib` 反复 OOM）。
+# 不足则临时降 codegen-units（不改仓库配置）并显式告警——build-info 会记录实际值。
+$commitLimit = 0
+$committed = 0
+try {
+  $samples = (Get-Counter '\Memory\Commit Limit', '\Memory\Committed Bytes' -ErrorAction Stop).CounterSamples
+  $commitLimit = ($samples | Where-Object { $_.Path -like '*commit limit*' } | Select-Object -First 1).CookedValue
+  $committed = ($samples | Where-Object { $_.Path -like '*committed bytes*' } | Select-Object -First 1).CookedValue
+} catch {
+  Write-Host '[build-release] 无法读取提交内存，跳过自检' -ForegroundColor DarkYellow
+}
+if ($commitLimit -gt 0) {
+  $availGb = [math]::Round(($commitLimit - $committed) / 1GB, 1)
+  if ($availGb -lt 10) {
+    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '4'
+    Write-Host "[build-release] 警告：提交内存仅剩 $availGb GB（阈值 10 GB），本次自动降 codegen-units=4；产物优化粒度与历史包不同，build-info 已记录" -ForegroundColor Yellow
+  } else {
+    Write-Host "[build-release] 提交内存余量 $availGb GB，按仓库配置构建" -ForegroundColor Green
+  }
+}
+
 Push-Location -LiteralPath $app
 try {
   & .\node_modules\.bin\tauri.cmd build

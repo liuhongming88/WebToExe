@@ -38,6 +38,7 @@ mod kid_games;
 mod memory;
 mod personality;
 mod agent_schedule;
+mod build_info;
 mod office_kit;
 mod pdf_kit;
 mod poster_kit;
@@ -881,6 +882,7 @@ pub fn run() {
             agent_schedule::schedule_trigger,
             agent_schedule::schedule_note,
             agent_schedule::schedule_history,
+            build_info::build_info_get,
             agent_schedule::schedule_set_enabled,
             agent_schedule::schedule_pending_take,
             agent_schedule::schedule_frontend_ready,

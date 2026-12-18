@@ -59,6 +59,56 @@ fn main() {
     // resource.lib 由 tauri-build 在 OUT_DIR 生成；lib.rs 里用 cfg(test) 的 #[link] 强制
     // 链进单元测试 harness（rustc-link-arg-tests 对 --lib 单测不生效，实测会被忽略）。
     println!("cargo:rustc-link-search=native={}", env::var("OUT_DIR").unwrap());
+
+    // ---- 构建指纹（V9.3.2）----
+    // 让每个二进制自证「哪个提交、什么编译参数」，避免多会话并行/降配出包时无法核对。
+    // 真实事故（12-17）：本机提交内存不足，被迫用 codegen-units=4 出包，产物无从自证。
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git").args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    };
+    let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let dirty = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .output()
+        .ok()
+        .map(|o| {
+            if o.status.success() && o.stdout.iter().all(|b| b.is_ascii_whitespace()) {
+                "clean"
+            } else {
+                "dirty"
+            }
+        })
+        .unwrap_or("unknown");
+    let profile = env::var("PROFILE").unwrap_or_else(|_| "unknown".into());
+    let cgu = env::var("CARGO_PROFILE_RELEASE_CODEGEN_UNITS").unwrap_or_else(|_| "manifest".into());
+    let jobs = env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "auto".into());
+    let rustc_v = std::process::Command::new(env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
+        .arg("-V")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".into());
+    let built_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=WTE_BUILD_SHA={sha}");
+    println!("cargo:rustc-env=WTE_BUILD_DIRTY={dirty}");
+    println!("cargo:rustc-env=WTE_BUILD_PROFILE={profile}");
+    println!("cargo:rustc-env=WTE_BUILD_CGU={cgu}");
+    println!("cargo:rustc-env=WTE_BUILD_JOBS={jobs}");
+    println!("cargo:rustc-env=WTE_BUILD_RUSTC={rustc_v}");
+    println!("cargo:rustc-env=WTE_BUILD_AT={built_at}");
 }
 
 /// 递归收集目录下全部文件（不跟随符号链接，避免打包越界）。

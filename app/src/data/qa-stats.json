@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-18 10:09",
-  "rustTests": 1429,
+  "generatedAt": "2026-12-18 11:59",
+  "rustTests": 1431,
   "rustIgnored": 43,
   "frontendTests": 3194,
   "specFiles": 286,
-  "ipcCommands": 444,
+  "ipcCommands": 445,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250398,
-  "frontendLines": 121840,
-  "rustLines": 128558,
+  "codeLines": 250553,
+  "frontendLines": 121909,
+  "rustLines": 128644,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1231,
-  "commitsLast7d": 84,
-  "commitsToday": 5,
+  "gitCommits": 1232,
+  "commitsLast7d": 85,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "6a7cb7eb",
+      "date": "2026-12-18",
+      "subject": "feat(prompt): 提示词外置补版本戳与铁律白名单校验"
+    },
     {
       "hash": "320fea26",
       "date": "2026-12-18",
@@ -66,17 +71,12 @@
       "hash": "79129234",
       "date": "2026-12-17",
       "subject": "chore(build): 打包强制串行编译 + 统计口径刷新 + 记录 rustc OOM 教训"
-    },
-    {
-      "hash": "d24efca3",
-      "date": "2026-12-17",
-      "subject": "docs(wiki): 新增 V9.3.2 完整 Code Wiki 与优化方案/进化方向"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-05",
-      "n": 14
+      "n": 12
     },
     {
       "date": "12-06",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-18",
-      "n": 5
+      "n": 6
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 233 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 234 次提交",
       "untagged": true
     },
     {
@@ -179,12 +179,12 @@
       "subject": "feat(v6.6-dev): 视觉闭环、键鼠模拟与安全网关阶段性提交"
     }
   ],
-  "rustFiles": 178,
+  "rustFiles": 179,
   "stores": 129,
   "components": 98,
-  "apiModules": 28,
+  "apiModules": 29,
   "source": {
-    "rust": "app/src-tauri/src/**/*.rs（178 个文件，#[test]/#[tokio::test] 计数）",
+    "rust": "app/src-tauri/src/**/*.rs（179 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（286 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",

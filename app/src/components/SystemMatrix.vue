@@ -32,6 +32,40 @@ function onCheckUpdate() {
   emit("check-update");
 }
 
+/* ---------------- 构建指纹（自证包内容：提交 / 编译参数 / 签名 keyid） ---------------- */
+type BuildInfoLite = Awaited<ReturnType<typeof api.buildInfoGet>>;
+const buildInfo = ref<BuildInfoLite | null>(null);
+watch(
+  () => props.visible,
+  (v) => {
+    if (v && !buildInfo.value) {
+      api
+        .buildInfoGet()
+        .then((b) => (buildInfo.value = b))
+        .catch(() => {});
+    }
+  },
+  { immediate: true },
+);
+const buildShort = computed(() => {
+  const b = buildInfo.value;
+  if (!b) return "";
+  const params = b.codegenUnits === "manifest" ? "默认配置" : `cgu=${b.codegenUnits}`;
+  return `${b.sha}${b.dirty === "dirty" ? "*" : ""} · ${params}`;
+});
+const buildTip = computed(() => {
+  const b = buildInfo.value;
+  if (!b) return "读取构建指纹…";
+  const at = b.builtAt ? new Date(b.builtAt * 1000).toLocaleString("zh-CN") : "未知";
+  return `提交 ${b.sha}（${b.dirty}）\n构建 ${at}\nprofile=${b.profile} · jobs=${b.jobs} · codegen-units=${b.codegenUnits}\n${b.rustc}\n签名 keyid ${b.keyId}\n（点击复制）`;
+});
+function copyBuild() {
+  const b = buildInfo.value;
+  if (!b) return;
+  const text = `WebToExeLhm ${b.version} · ${b.sha}${b.dirty === "dirty" ? "*" : ""} · ${b.profile} · cgu=${b.codegenUnits} · jobs=${b.jobs} · ${b.rustc} · keyid=${b.keyId}`;
+  navigator.clipboard?.writeText(text).catch(() => {});
+}
+
 /* ---------------- 工具 ---------------- */
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
 const wan = (n: number) => (n / 10000).toFixed(1);
@@ -279,6 +313,8 @@ const fortresses = [
           <div class="mx-head-right">
             <span class="mx-live"><i></i>LIVE {{ clock }}</span>
             <span class="mx-badge">V{{ (version ?? "—").replace(/\.0$/, "") }}</span>
+            <!-- 构建指纹：点一下复制，用于核对「这个包是哪个提交、什么参数编的」 -->
+            <span v-if="buildShort" class="mx-badge" style="cursor: pointer" :title="buildTip" @click="copyBuild">{{ buildShort }}</span>
             <button class="mx-close" @click="close" title="关闭大屏">✕</button>
           </div>
         </header>
