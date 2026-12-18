@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-18 13:14",
+  "generatedAt": "2026-12-18 22:23",
   "rustTests": 1431,
   "rustIgnored": 43,
   "rustRan": 1388,
-  "frontendTests": 3240,
+  "frontendTests": 3244,
   "specFiles": 292,
   "ipcCommands": 445,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 251031,
-  "frontendLines": 122387,
+  "codeLines": 251035,
+  "frontendLines": 122391,
   "rustLines": 128644,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1242,
-  "commitsLast7d": 95,
-  "commitsToday": 16,
+  "gitCommits": 1243,
+  "commitsLast7d": 96,
+  "commitsToday": 17,
   "recentCommits": [
+    {
+      "hash": "3ebcba8d",
+      "date": "2026-12-18",
+      "subject": "feat(agent): 子代理资源级权限+递归护栏"
+    },
     {
       "hash": "063f3ad7",
       "date": "2026-12-18",
@@ -67,17 +72,12 @@
       "hash": "8308d2e3",
       "date": "2026-12-18",
       "subject": "fix(schedule): 重放补发可见化 + 防重复副作用守卫"
-    },
-    {
-      "hash": "ed8b926a",
-      "date": "2026-12-18",
-      "subject": "feat(build): 构建指纹可追溯 + 打包内存自适应"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-05",
-      "n": 7
+      "n": 0
     },
     {
       "date": "12-06",
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-18",
-      "n": 16
+      "n": 17
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 244 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 245 次提交",
       "untagged": true
     },
     {
@@ -196,5 +196,5 @@
     "agents": "public/agent_registry.json（agents / layers）+ src-tauri/src/experts.rs（Expert slug / Team 实数）",
     "git": "git rev-list / log（提交数、近 14 天节奏、tags 时间线）"
   },
-  "repo": "E:\\"
+  "repo": "e:\\"
 }

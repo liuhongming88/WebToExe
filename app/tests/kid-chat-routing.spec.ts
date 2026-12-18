@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { kidShouldBuild, kidTopicWord, KID_LEARNING_TOPICS, withLearningTopic, kidSelfCheckPrompt, KID_SELF_CHECK_ITEMS, KID_REFLECT_QUESTIONS, trimReflections, appendReflection, readReflections } from "../src/stores/kidmode";
+import { kidShouldBuild, kidTopicWord, KID_LEARNING_TOPICS, withLearningTopic, kidSelfCheckPrompt, KID_SELF_CHECK_ITEMS, KID_REFLECT_QUESTIONS, trimReflections, appendReflection, readReflections, kidCompoundNotice } from "../src/stores/kidmode";
 import { isRetiredSite, RETIRED_SITE_IDS } from "../src/stores/webchat";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
@@ -64,6 +64,33 @@ describe("儿童模式 · 分流接线", () => {
     expect(body).not.toContain("fallbackToApi");
     expect(body).not.toContain("finalFallback");
     expect(body).not.toContain("generateViaApi");
+  });
+});
+
+describe("儿童模式 · 复合任务闸门（安全边界）", () => {
+  it("一句话里多件事 → 告知家长，不执行", () => {
+    expect(kidCompoundNotice("做一个打地鼠游戏，再做一个贪吃蛇游戏")).not.toBe("");
+  });
+
+  it("dispatch 入口挂了复合任务闸门，命中即告知不建项目", () => {
+    const start = KID.indexOf("async function dispatch");
+    const body = KID.slice(start, KID.indexOf("async function play("));
+    const iNotice = body.indexOf("kidCompoundNotice(draft.value)");
+    const iEnsure = body.indexOf("project.ensureAuto(draft.value.trim())");
+    expect(iNotice).toBeGreaterThan(0);
+    expect(iEnsure).toBeGreaterThan(0);
+    expect(iNotice).toBeLessThan(iEnsure);
+    expect(body).toContain("noticeText.value = notice");
+  });
+
+  it("纯制作小游戏（单目标、无目录）→ 放行，不触发告知", () => {
+    // 描述「分析颜色」是游戏内容，不是复合分析任务
+    expect(kidCompoundNotice("做一个会分析颜色的小游戏")).toBe("");
+  });
+
+  it("纯闲聊 → 放行（不误伤陪伴）", () => {
+    expect(kidCompoundNotice("你好呀")).toBe("");
+    expect(kidCompoundNotice("为什么天是蓝色的")).toBe("");
   });
 });
 

@@ -127,6 +127,10 @@ export const KID_COMPOUND_NOTICE =
 export function kidCompoundNotice(text: string): string {
   const t = text.trim();
   if (!t) return "";
+  // 纯闲聊 / 常识问答（为什么天是蓝的、你好呀…）→ 放行，绝不误伤陪伴。
+  // 这类文本 buildIntake 可能仍带 analyze 目标（被下方 some(kind!=="build") 误判复合），
+  // 先走 kidShouldBuild 分流判据：只有「明确要做东西」才可能触发复合闸门。
+  if (!kidShouldBuild(t)) return "";
   const r = buildIntake(t);
   if (r.mode === "chat") return "";
   const compound = r.mode === "multi" || !!r.targetDir || r.goals.some((g) => g.kind !== "build");
