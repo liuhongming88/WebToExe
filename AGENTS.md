@@ -36,6 +36,7 @@
 ## 3. 改了 A 就主动 grep 引用 A 的 B（文档漂移）
 - 凡改动了统计口径（测试数 / 工具数 / IPC 数 / 版本号），主动核对 `docs/dashboard.html`、`docs/FEATURE_SUMMARY.md`、`app/src/data/qa-stats.json`。**dashboard.html 曾陈旧三周没人发现**，就是这么漂的。
 - 删了某个工具/技能/命令，grep 全仓确认没有悬空引用（注册表、路由表、技能正文、文档）。
+- **文档统计数字不手抄**：`docs/FEATURE_SUMMARY.md` / `docs/dashboard.html` 只写 `<!-- QA:key -->旧值<!-- /QA -->`（`#num` 千分位、`#k` 千位缩写），`npm run qa:stats` 就地回填；门禁 `app/tests/qa-doc-placeholders.spec.ts` 校验 key 真实存在且值与 `qa-stats.json` 一致。
 
 ## 4. 闭环交付的最后一公里主动接手
 - 合并提交后**主动提议跑 `build-release.ps1` 出验签包**，不要等用户手动打包。agent 有签名链路完整上下文，出可测的包是交付的一部分。

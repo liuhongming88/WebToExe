@@ -1,15 +1,16 @@
 {
-  "generatedAt": "2026-12-18 11:59",
+  "generatedAt": "2026-12-18 12:35",
   "rustTests": 1431,
   "rustIgnored": 43,
-  "frontendTests": 3194,
-  "specFiles": 286,
+  "rustRan": 1388,
+  "frontendTests": 3214,
+  "specFiles": 290,
   "ipcCommands": 445,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250553,
-  "frontendLines": 121909,
+  "codeLines": 250628,
+  "frontendLines": 121984,
   "rustLines": 128644,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -18,10 +19,35 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1232,
-  "commitsLast7d": 85,
-  "commitsToday": 6,
+  "gitCommits": 1237,
+  "commitsLast7d": 90,
+  "commitsToday": 11,
   "recentCommits": [
+    {
+      "hash": "7cca2cd1",
+      "date": "2026-12-18",
+      "subject": "test(ignored): 43 个 #[ignore] 分类打标签 + 分类跑测脚本"
+    },
+    {
+      "hash": "40e5c4b0",
+      "date": "2026-12-18",
+      "subject": "feat(guard): 多会话并发提交守卫（claim / check / 钩子）"
+    },
+    {
+      "hash": "6d6336ea",
+      "date": "2026-12-18",
+      "subject": "test(hygiene): 契约测试只锁行为 + 棘轮门禁"
+    },
+    {
+      "hash": "8308d2e3",
+      "date": "2026-12-18",
+      "subject": "fix(schedule): 重放补发可见化 + 防重复副作用守卫"
+    },
+    {
+      "hash": "ed8b926a",
+      "date": "2026-12-18",
+      "subject": "feat(build): 构建指纹可追溯 + 打包内存自适应"
+    },
     {
       "hash": "6a7cb7eb",
       "date": "2026-12-18",
@@ -46,37 +72,12 @@
       "hash": "31ed5a77",
       "date": "2026-12-18",
       "subject": "fix(gateway): 推理模型从 auto/fast 候选链首位移走（治 31.7 万 token 事故）"
-    },
-    {
-      "hash": "575ff909",
-      "date": "2026-12-18",
-      "subject": "chore(release): 回填 9.3.2 产物信息并加固打包脚本"
-    },
-    {
-      "hash": "7990ec61",
-      "date": "2026-12-17",
-      "subject": "feat(brain): 免费算力来源开关 free_pool_mode（默认直连老行为，可切本地网关）"
-    },
-    {
-      "hash": "4aca5a7c",
-      "date": "2026-12-17",
-      "subject": "refactor(brain): 拆出 brain/free_pool.rs 与 brain/routing.rs（God File 拆分第一步）"
-    },
-    {
-      "hash": "e098df43",
-      "date": "2026-12-17",
-      "subject": "docs(wiki)+refactor(prompt): 落地 P0 优化（文档口径/能力台账/清理脚本）+ 主脑提示词外置"
-    },
-    {
-      "hash": "79129234",
-      "date": "2026-12-17",
-      "subject": "chore(build): 打包强制串行编译 + 统计口径刷新 + 记录 rustc OOM 教训"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-05",
-      "n": 12
+      "n": 9
     },
     {
       "date": "12-06",
@@ -128,14 +129,14 @@
     },
     {
       "date": "12-18",
-      "n": 6
+      "n": 11
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 234 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 239 次提交",
       "untagged": true
     },
     {
@@ -185,7 +186,7 @@
   "apiModules": 29,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（179 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（286 个 spec）",
+    "frontend": "vitest list --json（290 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",

@@ -215,6 +215,8 @@ const stats = {
   generatedAt,
   rustTests,
   rustIgnored,
+  /** 默认跑到的用例数（cargo 口径：总数 − ignored） */
+  rustRan: rustTests - rustIgnored,
   frontendTests,
   specFiles,
   ipcCommands,
@@ -263,6 +265,52 @@ const outDir = join(appDir, "src", "data");
 mkdirSync(outDir, { recursive: true });
 const outFile = join(outDir, "qa-stats.json");
 writeFileSync(outFile, `${JSON.stringify(stats, null, 2)}\n`, "utf8");
+
+// ---------------------------------------------------------------------------
+// 文档数字回填：<!-- QA:key -->旧值<!-- /QA --> → 最新值
+//
+// 背景：dashboard.html 与 FEATURE_SUMMARY.md 里的测试数 / 工具数长期靠手抄，
+// 曾陈旧三周没人发现（AGENTS.md §3）。这里让统计脚本成为唯一渲染方：
+// 文档只写占位符，数字由本脚本就地覆盖——占位符里的旧值仍可阅读，脚本没跑也不会空白。
+// 支持格式：key（原样）/ key#num（千分位）/ key#k（千位保留一位，如 121.6k）。
+// ---------------------------------------------------------------------------
+const DOCS = [join(repoDir, "docs", "FEATURE_SUMMARY.md"), join(repoDir, "docs", "dashboard.html")];
+const PLACEHOLDER = /<!-- QA:([A-Za-z0-9_]+)(?:#(num|k))? -->[\s\S]*?<!-- \/QA -->/g;
+
+/** 格式化单个占位符（纯逻辑，未知 key 返回 null 交给调用方告警） */
+function formatStat(key, format) {
+  const v = stats[key];
+  if (typeof v === "string") return v;
+  if (typeof v !== "number") return null;
+  if (format === "num") return v.toLocaleString("en-US");
+  if (format === "k") return `${(v / 1000).toFixed(1)}k`;
+  return String(v);
+}
+
+let rendered = 0;
+const unknownKeys = new Set();
+for (const file of DOCS) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    continue;
+  }
+  const next = text.replace(PLACEHOLDER, (whole, key, format) => {
+    const val = formatStat(key, format);
+    if (val === null) {
+      unknownKeys.add(key);
+      return whole;
+    }
+    rendered += 1;
+    const suffix = format ? `#${format}` : "";
+    return `<!-- QA:${key}${suffix} -->${val}<!-- /QA -->`;
+  });
+  if (next !== text) writeFileSync(file, next, "utf8");
+}
+if (unknownKeys.size) console.warn(`[qa-stats] 未知占位符 key（已保留原值）：${[...unknownKeys].join(", ")}`);
+
 console.log(
   `[qa-stats] Rust ${rustTests}(+${rustIgnored} ignored) / 前端 ${frontendTests}(${specFiles} spec) / IPC ${ipcCommands} / 工具 ${toolCount} / 路由 ${gatewayRoutes} / MCP ${mcpPresets} / 技能 ${builtinSkills}+${gamedevSkills} / 智能体 ${agents}+专家 ${experts} / Git ${gitCommits} / 代码 ${stats.codeLines} 行 → ${outFile}`,
 );
+console.log(`[qa-stats] 文档占位符回填 ${rendered} 处（${DOCS.length} 个文件）`);
