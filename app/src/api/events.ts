@@ -296,6 +296,11 @@ export interface AgentScheduleFire {
   missed?: boolean;
   /** 补跑时的离线时长（秒；正常到点为 0） */
   gapSecs?: number;
+  /**
+   * 是否为「待执行队列补发」的重放（前端本地标记，后端不下发）：
+   * 上次可能已执行但没来得及回执，at-least-once 会再送一次。
+   */
+  replay?: boolean;
 }
 export function onAgentScheduleFire(cb: (p: AgentScheduleFire) => void): Promise<() => void> {
   return listen<AgentScheduleFire>("agent-schedule:fire", (e) => cb(e.payload));

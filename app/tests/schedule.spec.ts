@@ -60,7 +60,7 @@ vi.mock("../src/stores/toolRegistry", () => ({
   executeTool: executeToolMock,
 }));
 
-import { useScheduleStore, parseToolArgs, missedNoteOf } from "../src/stores/schedule";
+import { useScheduleStore, parseToolArgs, missedNoteOf, markReplay, replayGuardOf } from "../src/stores/schedule";
 
 describe("schedule store（用户级主动执行）", () => {
   beforeEach(() => {
@@ -211,6 +211,63 @@ describe("schedule store（用户级主动执行）", () => {
     await s.handleFire(fire);
     await s.handleFire(fire);
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // ---------- 重放补发（at-least-once）----------
+
+  it("待执行队列拉回的条目一律标为重放（markReplay 不改原数组）", () => {
+    const src = [{ runId: "r1", id: "t1", name: "n", prompt: "p", target: "" }];
+    const marked = markReplay(src);
+    expect(marked[0].replay).toBe(true);
+    expect(src[0].replay).toBeUndefined();
+  });
+
+  it("重放 prompt 任务 → 指令前置防重复守卫，不重复做副作用", async () => {
+    const s = useScheduleStore();
+    await s.handleFire({
+      runId: "rp-1",
+      id: "tr",
+      name: "日报",
+      prompt: "生成并发送日报",
+      target: "",
+      replay: true,
+    });
+    const sent = dispatchMock.mock.calls[0][0] as string;
+    expect(sent).toContain("【重放保护】");
+    expect(sent.endsWith("生成并发送日报")).toBe(true);
+    expect(noteMock).toHaveBeenCalledWith("tr", true, expect.any(String), "rp-1", "dispatched");
+  });
+
+  it("重放守卫只对 prompt 生效；tool 任务只读天然幂等，不加前缀", () => {
+    expect(replayGuardOf(true, "prompt")).toContain("【重放保护】");
+    expect(replayGuardOf(true, "tool")).toBe("");
+    expect(replayGuardOf(true, undefined)).toContain("【重放保护】");
+    expect(replayGuardOf(false, "prompt")).toBe("");
+    expect(replayGuardOf(undefined, "prompt")).toBe("");
+  });
+
+  it("重放 tool 任务仍然只放行只读工具（高危拒绝不被重放绕过）", async () => {
+    riskOfToolMock.mockReturnValue("high");
+    const s = useScheduleStore();
+    await s.handleFire({
+      runId: "rp-2",
+      id: "tr2",
+      name: "重放写盘",
+      prompt: "",
+      target: "",
+      runType: "tool",
+      toolName: "git_commit",
+      toolInput: "{}",
+      replay: true,
+    });
+    expect(executeToolMock).not.toHaveBeenCalled();
+    expect(noteMock).toHaveBeenCalledWith(
+      "tr2",
+      false,
+      expect.stringContaining("禁止调用高危工具"),
+      "rp-2",
+      "error",
+    );
   });
 
   // ---------- tool 任务：无人值守安全边界 ----------

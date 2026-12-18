@@ -73,6 +73,25 @@ export function missedNoteOf(missed: boolean | undefined, gapSecs: number | unde
   return `（距上次调度心跳约 ${minutes} 分钟，补跑一次）`;
 }
 
+/**
+ * 待执行队列拉回的条目统一标成「重放补发」（纯函数，可单测）。
+ *
+ * 队列语义是 at-least-once：上次可能**已经执行完**、只是回执没落盘（崩溃/被强杀），
+ * 不标记的话前端会把同一条指令当成全新触发再跑一遍，副作用（写文件/提交/发消息）翻倍。
+ */
+export function markReplay<T extends { replay?: boolean }>(list: T[]): T[] {
+  return list.map((p) => ({ ...p, replay: true }));
+}
+
+/**
+ * 重放守卫前缀（纯函数，可单测）：只有 prompt 任务需要，tool 任务只放行只读工具（天然幂等）。
+ */
+export function replayGuardOf(replay: boolean | undefined, runType: string | undefined): string {
+  if (!replay) return "";
+  if ((runType ?? "prompt") === "tool") return "";
+  return "【重放保护】这是上次未回执执行的补发，可能已经执行过。请先核对目标是否已完成；已完成的不要重复执行写文件/提交/发送等副作用，只回报当前状态。\n";
+}
+
 export const useScheduleStore = defineStore("schedule", {
   state: () => ({
     /** 显式授权门状态（false = 调度器/webhook 都不触发） */
@@ -173,9 +192,10 @@ export const useScheduleStore = defineStore("schedule", {
         /* 老后端没有该命令：待执行队列兜底仍然生效 */
       }
       // ② 兜底拉取未确认的待执行队列（emit 丢失 / WebView 重载时靠它补上）
+      // 队列里的一切都是「可能已执行过」的重放，必须打标记，否则副作用会翻倍。
       try {
         const pending = await api.schedulePendingTake();
-        for (const p of Array.isArray(pending) ? pending : []) {
+        for (const p of markReplay(Array.isArray(pending) ? pending : [])) {
           void this.handleFire(p);
         }
       } catch {
@@ -248,15 +268,19 @@ export const useScheduleStore = defineStore("schedule", {
       const label = isTool ? `工具·${p.toolName || "?"}` : p.prompt;
       // 补跑（离线期间错过）：如实标注，不伪装成准点触发
       const missedNote = missedNoteOf(p.missed, p.gapSecs);
+      // 重放（待执行队列补发）：同样如实标注，并给 prompt 任务加防重复副作用守卫
+      const replayNote = p.replay ? "（重放补发：上次可能已执行，已加防重复守卫）" : "";
       log.push(
         "SCHEDULE",
-        `[定时任务 · ${p.name}] ${label}${missedNote}`,
-        p.missed ? "warn" : "info",
+        `[定时任务 · ${p.name}] ${label}${missedNote}${replayNote}`,
+        p.missed || p.replay ? "warn" : "info",
       );
       toast.push(
-        p.missed
-          ? `「${p.name}」离线期间已错过，正在补跑`
-          : `主动任务「${p.name}」已触发执行`,
+        p.replay
+          ? `「${p.name}」上次未回执，正在重放补发（已加防重复守卫）`
+          : p.missed
+            ? `「${p.name}」离线期间已错过，正在补跑`
+            : `主动任务「${p.name}」已触发执行`,
         4000,
       );
 
@@ -291,7 +315,8 @@ export const useScheduleStore = defineStore("schedule", {
 
       // prompt 任务：target 是「@专家 / 技能名」点名，按平台既有语义前置到指令开头
       // （旧实现直接丢弃 target，用户以为点名了专家，实际仍走默认总控）
-      const text = p.target ? `${p.target} ${p.prompt}` : p.prompt;
+      // 重放补发再加一道守卫前缀：让模型先核对完成度，避免把写文件/提交/发送等副作用做第二遍。
+      const text = replayGuardOf(p.replay, p.runType) + (p.target ? `${p.target} ${p.prompt}` : p.prompt);
       const { useOrchestratorStore } = await import("./orchestrator");
       const orch = useOrchestratorStore();
       const dispatched = await orch.dispatch(text);
