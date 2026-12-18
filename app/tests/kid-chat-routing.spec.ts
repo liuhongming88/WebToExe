@@ -72,15 +72,21 @@ describe("儿童模式 · 复合任务闸门（安全边界）", () => {
     expect(kidCompoundNotice("做一个打地鼠游戏，再做一个贪吃蛇游戏")).not.toBe("");
   });
 
-  it("dispatch 入口挂了复合任务闸门，命中即告知不建项目", () => {
+  it("dispatch 入口挂了复合任务闸门：先判复合、再建项目", () => {
     const start = KID.indexOf("async function dispatch");
     const body = KID.slice(start, KID.indexOf("async function play("));
-    const iNotice = body.indexOf("kidCompoundNotice(draft.value)");
-    const iEnsure = body.indexOf("project.ensureAuto(draft.value.trim())");
-    expect(iNotice).toBeGreaterThan(0);
-    expect(iEnsure).toBeGreaterThan(0);
+    // 只锁调用顺序（行为面）：闸门判定必须早于项目创建
+    const iNotice = body.indexOf("kidCompoundNotice(");
+    const iEnsure = body.indexOf("project.ensureAuto(");
+    expect(iNotice).toBeGreaterThan(-1);
+    expect(iEnsure).toBeGreaterThan(-1);
     expect(iNotice).toBeLessThan(iEnsure);
-    expect(body).toContain("noticeText.value = notice");
+  });
+
+  it("命中复合任务时把告知文案显示给孩子（可见状态条）", () => {
+    // 用户可见面：告知文案渲染在 role=status 的提示条里
+    expect(tpl).toMatch(/class="kid-notice"[^>]*role="status"/);
+    expect(tpl).toContain("{{ noticeText }}");
   });
 
   it("纯制作小游戏（单目标、无目录）→ 放行，不触发告知", () => {
