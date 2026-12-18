@@ -12,7 +12,7 @@ const SRC = readFileSync(
 
 describe("CodePreview · 中栏代码同步与保存", () => {
   it("AI 整份写入时切回预览模型，不被旧文件标签守卫拦掉", () => {
-    expect(SRC).toContain("if (!preview.activePath && activeModelPath) switchToPreview();");
+    expect(SRC).toMatch(/!preview\.activePath && activeModelPath[\s\S]{0,60}switchToPreview\(\)/);
   });
 
   it("AI 预览态保存回退到保存并编译，按钮不会看起来失灵", () => {

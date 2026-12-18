@@ -26,9 +26,9 @@ describe("扩展中心 Tab 合并（发现+热榜 / 福利+巡航+算力）", ()
     expect(src).toContain('rank: "discover"');
     expect(src).toContain('cruise: "models"');
     expect(src).toContain('token: "models"');
-    // focusTab / switchTab 都必须走归一化，外部旧入口不哑火
+    // focusTab / switchTab 都必须走归一化，外部旧入口不哑火（两处调用，不锁局部变量名）
     expect(src).toContain("activeTab.value = normalizeTab(id)");
-    expect(src).toContain("const target = normalizeTab(id)");
+    expect((src.match(/normalizeTab\(id\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
   });
 
   it("热榜内嵌发现技能页；福利、端点、模型源和巡航全部内嵌算力调度页", () => {
@@ -87,7 +87,7 @@ describe("福利与巡航去游戏化（真实活动信息 + 可观测调度）"
 describe("免费池自检按钮（仅开发构建）", () => {
   it("前端按钮由 import.meta.env.DEV 控制，正式包不渲染", () => {
     const hub = read(HUB);
-    expect(hub).toContain("const DEV_ONLY = import.meta.env.DEV");
+    expect(hub).toContain("import.meta.env.DEV");
     expect(hub).toContain('v-if="DEV_ONLY"');
     expect(hub).toContain("免费池测试");
     expect(hub).toContain("api.freePoolSelftest()");

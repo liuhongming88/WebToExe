@@ -93,7 +93,8 @@ describe("儿童模式 🎁 Token 福利入口归属", () => {
     expect(src).toContain("defineExpose({ focusTab })");
     expect(src).toMatch(/type ExtTab = [^;]*"token"/);
     expect(src).toContain('token: "models"');
-    expect(src).toContain("if (id === \"token\") void nextTick(scrollToWelfare)");
+    // 旧 token 深链仍是特例分支（锁判定键，不锁 if 写法）
+    expect(src).toContain('id === "token"');
     expect(src).not.toContain('{ id: "token"');
   });
 });

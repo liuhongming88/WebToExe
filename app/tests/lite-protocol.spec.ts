@@ -71,7 +71,8 @@ describe("专业 / 儿童模式极简协议", () => {
   it("首轮只发「编译约束块」+ 需求，不携带设计基调与平台规则", () => {
     const start = agent.indexOf("function liteProtocol(");
     const seg = agent.slice(start, agent.indexOf("const head =", start));
-    expect(seg).toContain("if (isPlainWebMode())");
+    // 锁「调用了直连判定 + 走编译约束块」，不锁 if 的具体写法
+    expect(seg).toContain("isPlainWebMode()");
     expect(seg).toContain("compileConstraintBlock(language)");
     expect(seg).toContain("【用户需求】");
     expect(seg).not.toContain("designTokens");

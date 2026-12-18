@@ -30,7 +30,7 @@ describe("手机远控：产物列表分页", () => {
 
   it("单页数据不显示分页条（total <= limit 直接返回）", () => {
     const seg = js.slice(js.indexOf("function renderArtifactPage"));
-    expect(seg).toContain("if (total <= limit) return box");
+    expect(seg).toMatch(/total\s*<=\s*limit[\s\S]{0,40}return/);
   });
 
   it("首页禁用「上一页」、末页禁用「下一页」", () => {

@@ -167,6 +167,7 @@ describe("远程协同保留员工/专家身份（断点4 修复）", () => {
   it("main.ts remote://task 使用 prepareRemoteDispatch 保留远程专家身份（不再退化普通派发）", () => {
     const src = read(MAIN);
     expect(src).toContain('useEmployeeStore(pinia).prepareRemoteDispatch(empId, prompt)');
-    expect(src).toContain("const empId = String(p?.employee || \"\").trim();");
+    // 远程任务从 payload.employee 取员工标识（协议字段名是稳定面）
+    expect(src).toContain("p?.employee");
   });
 });

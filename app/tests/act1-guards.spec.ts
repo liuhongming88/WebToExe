@@ -111,7 +111,10 @@ describe("B6 产物截断不再直接判失败", () => {
     const idx = agent.indexOf("if (this.resumeTail)");
     expect(idx).toBeGreaterThan(0);
     const seg = agent.slice(idx, idx + 1200);
-    expect(seg).toContain("const merged = `${anchor}\\n${incoming}`");
+    // 续写片段必须「锚点在前、新增在后」拼回，只锁顺序不锁局部变量名
+    expect(seg).toContain("${anchor}");
+    expect(seg).toContain("${incoming}");
+    expect(seg.indexOf("${anchor}")).toBeLessThan(seg.indexOf("${incoming}"));
     expect(seg).toContain("fullPage");
   });
 

@@ -199,7 +199,8 @@ describe("web_ai_bridge 宿主主题同步", () => {
   it("渐变/图片遮罩容器不覆盖背景色（避免半透明渐变叠成灰雾）", () => {
     const src = themeModuleSource();
     expect(src).toContain('bgImg !== "none"');
-    expect(src).toContain("if (bgImg && bgImg !== \"none\") continue");
+    // 有背景图/渐变时必须跳过覆盖（保持原样），只锁判定→跳过，不锁格式化后的整行
+    expect(src).toMatch(/bgImg[\s\S]{0,60}continue/);
   });
 
   it("探测不出方向（底色全透明）→ 宁可不点，也不冒险点反", () => {

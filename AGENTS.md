@@ -43,6 +43,7 @@
 - 提交信息用 `feat(scope)/fix(scope)/docs(scope): 中文描述`，正文分点写「改了什么 / 为什么 / 怎么验证」。
 - 新增纯函数（可单测）优先，接线层薄。参考 `utils/streamLoopGuard.ts`（纯函数 + spec）与 `stores/devmode.ts`（接线）的分工。
 - 判断「有用/无用」时用**完整性 / 死引用 / 调用点闭合**三把尺子；确认无用的整块删，别留空壳。
+- **契约测试只锁行为**：断言只落在行为面——用户可见文案、导出符号/函数名、协议字段名、调用顺序；**禁止** `toContain("const xxx = ...")` 这类绑定实现内部局部变量名 / 控制流文本的写法（改名即红＝假失败，最后逼人把断言改松）。门禁 `app/tests/contract-test-hygiene.spec.ts` 按文件基线棘轮（只减不增），改干净一个就从 `BASELINE` 删一个；`not.toContain` 负断言不受限（改名后恒真，不会假失败）。
 
 ## 6. 本仓库的已知结构
 - 前端 `app/src`（106 store / 96 组件 / 23 api 模块）；Rust `app/src-tauri/src`（163 `.rs`）。

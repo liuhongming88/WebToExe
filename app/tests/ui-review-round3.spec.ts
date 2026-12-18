@@ -26,7 +26,8 @@ describe("右栏底色 · 并入深空底", () => {
 
   it("Monaco 用自定义主题：底色读令牌，不再直接用 vs-dark 的灰底", () => {
     const src = read(PREVIEW);
-    expect(src).toContain('const MONACO_DARK = "wte-dark"');
+    // 主题名是 Monaco 注册表的对外键，锁字符串即可，不锁承载它的局部变量名
+    expect(src).toContain('"wte-dark"');
     expect(src).not.toMatch(/monacoTheme\s*=\s*\(\)\s*=>\s*\(theme\.isDark\s*\?\s*"vs-dark"/);
     expect(src).toMatch(/MONACO_DARK,\s*\{[\s\S]{0,120}base:\s*"vs-dark"[\s\S]{0,160}"editor\.background":\s*editorBgFromTokens\("--surface-0"/);
     expect(src).toMatch(/MONACO_LIGHT,\s*\{[\s\S]{0,120}base:\s*"vs"[\s\S]{0,160}"editor\.background":\s*editorBgFromTokens\("--surface-1"/);
