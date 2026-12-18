@@ -130,18 +130,57 @@ pub const PROMPT_FILES: &[(&str, &str)] = &[
     ("minimal_mode_constraint.md", MINIMAL_MODE_CONSTRAINT),
 ];
 
+/// 提示词资产版本：改 `BRAIN_PROTOCOL_SYSTEM` / `MINIMAL_MODE_CONSTRAINT` 正文时同步加一。
+/// 只用于诊断输出与文档对账，**不参与选择逻辑**——版本号不能变成第二真源。
+pub const PROMPT_VERSION: &str = "9.3.2.1";
+
+/// 每个可外置提示词**不可被删掉**的短语。用户编辑文件时删掉任意一条 → 整份文件不生效，
+/// 回退内置默认（宁可让用户改不动，也不能让主脑在缺红线的协议下跑）。
+///
+/// 选短语的原则：短、语义唯一、删了就说明铁律真的丢了；不选容易误伤的通用词。
+pub const PROMPT_REQUIRED_RULES: &[(&str, &[&str])] = &[
+    ("brain_protocol_system.md", &["安全红线铁律", "update_plan"]),
+    ("minimal_mode_constraint.md", &["极简模式已开启"]),
+];
+
 /// 覆盖文件的最小可信长度：短于此值视为「误清空/半截保存」，回退内置默认。
 const MIN_PROMPT_LEN: usize = 128;
+
+/// 纯函数：返回 `text` 中缺失的必需短语（空 = 该文件可信）。
+pub fn missing_prompt_rules(file_name: &str, text: &str) -> Vec<String> {
+    PROMPT_REQUIRED_RULES
+        .iter()
+        .find(|(n, _)| *n == file_name)
+        .map(|(_, rules)| {
+            rules
+                .iter()
+                .filter(|r| !text.contains(**r))
+                .map(|r| r.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// 用户可编辑的提示词目录：`%APPDATA%/WebToExeLhm/prompts/`。
 fn prompts_dir() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("prompts")
 }
 
-/// 纯选择逻辑（不触盘，可直接单测）：文件内容够长就用文件，否则用内置默认。
-fn choose_prompt(file: Option<&str>, default: &str) -> String {
+/// 纯选择逻辑（不触盘，可直接单测）：文件内容够长且铁律齐全就用文件，否则用内置默认。
+fn choose_prompt(file_name: &str, file: Option<&str>, default: &str) -> String {
     match file {
-        Some(t) if t.trim().len() >= MIN_PROMPT_LEN => t.trim().to_string(),
+        Some(t) if t.trim().len() >= MIN_PROMPT_LEN => {
+            let text = t.trim();
+            let missing = missing_prompt_rules(file_name, text);
+            if missing.is_empty() {
+                text.to_string()
+            } else {
+                crate::brain::diag(&format!(
+                    "[prompt] {file_name} 缺少必需短语 {missing:?}，整份回退内置默认（v{PROMPT_VERSION}）"
+                ));
+                default.to_string()
+            }
+        }
         _ => default.to_string(),
     }
 }
@@ -172,7 +211,7 @@ fn seed_prompt_files() {
 /// 解析某个可外置提示词的最终文本：文件优先、内置默认兜底。
 pub fn resolve_prompt(file_name: &str, default: &str) -> String {
     seed_prompt_files();
-    choose_prompt(load_prompt_override(file_name).as_deref(), default)
+    choose_prompt(file_name, load_prompt_override(file_name).as_deref(), default)
 }
 
 /// 主脑协议 System Prompt（文件优先、内置默认兜底）。每次调用重新读盘，
@@ -2952,22 +2991,57 @@ mod tests {
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("英文标识符"));
     }
 
-    /// 提示词外置的纯选择逻辑：文件够长用文件、缺失/过短回退内置默认。
-    /// 关键断言是**过短内容绝不生效**——用户误清空协议文件时，安全红线必须还在。
+    /// 提示词外置的纯选择逻辑：文件够长且铁律齐全才用文件，否则回退内置默认。
+    /// 关键断言是**过短或缺铁律的内容绝不生效**——用户误清空 / 误删红线时，红线必须还在。
     #[test]
     fn choose_prompt_prefers_file_but_never_drops_redline() {
         let default = "内置默认协议：安全红线铁律禁止删除/格式化，无法执行";
+        let name = "brain_protocol_system.md";
         // 文件缺失 → 默认
-        assert_eq!(choose_prompt(None, default), default);
+        assert_eq!(choose_prompt(name, None, default), default);
         // 文件为空 / 全空白 → 默认
-        assert_eq!(choose_prompt(Some("   \n\t "), default), default);
+        assert_eq!(choose_prompt(name, Some("   \n\t "), default), default);
         // 文件过短（误清空/半截保存）→ 默认
-        assert_eq!(choose_prompt(Some("安全红线"), default), default);
-        // 文件够长 → 用文件（并 trim）
-        let long = format!("{}\n{}", "用户自定义协议".repeat(20), "x".repeat(200));
-        let picked = choose_prompt(Some(&long), default);
+        assert_eq!(choose_prompt(name, Some("安全红线"), default), default);
+        // 够长但删了必需短语「update_plan」→ 默认（这一条以前没人拦）
+        let missing_rule = format!(
+            "{}\n{}",
+            "用户自定义协议".repeat(20),
+            "安全红线铁律禁止删除/格式化".repeat(3)
+        );
+        assert!(missing_rule.trim().len() >= MIN_PROMPT_LEN);
+        assert_eq!(choose_prompt(name, Some(&missing_rule), default), default);
+        // 够长且铁律齐全 → 用文件（并 trim）
+        let long = format!(
+            "{}\n{}\n{}",
+            "用户自定义协议".repeat(20),
+            "安全红线铁律禁止删除/格式化".repeat(3),
+            "每步用 update_plan 记账".repeat(2)
+        );
+        let picked = choose_prompt(name, Some(&long), default);
         assert!(picked.starts_with("用户自定义协议"));
         assert!(!picked.ends_with('\n'));
+    }
+
+    /// 规则表必须与内置默认自洽：默认正文若不含自己登记的必需短语，用户把文件种子下来后
+    /// 立刻就会被判不可信、永远回退——那种「护栏反噬」必须由测试挡住。
+    #[test]
+    fn builtin_defaults_satisfy_their_own_required_rules() {
+        for (name, body) in PROMPT_FILES {
+            let missing = missing_prompt_rules(name, body);
+            assert!(
+                missing.is_empty(),
+                "{name} 的内置默认缺少规则表登记的短语 {missing:?}"
+            );
+        }
+        // 每个可外置文件都该有规则（漏登记 = 这个文件没人守）
+        for (name, _) in PROMPT_FILES {
+            assert!(
+                PROMPT_REQUIRED_RULES.iter().any(|(n, _)| n == name),
+                "{name} 未在 PROMPT_REQUIRED_RULES 登记"
+            );
+        }
+        assert!(!PROMPT_VERSION.is_empty(), "提示词版本号不能为空");
     }
 
     /// 外置清单必须登记主脑协议与极简约束，且默认值本身不是空的（防登记错常量）。

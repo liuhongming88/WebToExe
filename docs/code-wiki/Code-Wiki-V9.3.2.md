@@ -286,7 +286,9 @@ E:\WebToExe 工业级多智能体工作台\
 
 | 符号 | 位置 | 职责 |
 |---|---|---|
-| `BRAIN_PROTOCOL_SYSTEM` | `orchestrator.rs:56` | 主脑协议 System Prompt（17 动作 + 29 铁律）；运行时优先读 `%APPDATA%/WebToExeLhm/prompts/brain_protocol_system.md`，文件缺失或 <128 字节才回退源码内置默认 |
+| `BRAIN_PROTOCOL_SYSTEM` | `orchestrator.rs:56` | 主脑协议 System Prompt（17 动作 + 29 铁律）；运行时优先读 `%APPDATA%/WebToExeLhm/prompts/brain_protocol_system.md`，文件缺失、<128 字节、或缺 `PROMPT_REQUIRED_RULES` 登记的必需短语，整份回退源码内置默认 |
+| `PROMPT_FILES` / `PROMPT_VERSION` / `PROMPT_REQUIRED_RULES` | `orchestrator.rs` | 可外置提示词清单（文件名 + 内置默认）、资产版本戳（改正文同步加一，仅供对账）、每个文件不可删的必需短语 |
+| `missing_prompt_rules` / `choose_prompt` | `orchestrator.rs` | 纯函数：前者查缺失铁律，后者决定「用文件还是回退默认」——删了红线短语的文件不能生效 |
 | `DEFAULT_MAX_TURNS=8` | `orchestrator.rs:40` | 默认最大轮次熔断 |
 | `brain_protocol_build` | `brain.rs` | 生产主循环 |
 | `ApiFallback` | `brain.rs:73` | API 兜底生成配置 |

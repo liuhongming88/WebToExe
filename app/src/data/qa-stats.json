@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-18 10:01",
-  "rustTests": 1428,
+  "generatedAt": "2026-12-18 10:09",
+  "rustTests": 1429,
   "rustIgnored": 43,
   "frontendTests": 3194,
   "specFiles": 286,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250324,
+  "codeLines": 250398,
   "frontendLines": 121840,
-  "rustLines": 128484,
+  "rustLines": 128558,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1230,
-  "commitsLast7d": 83,
-  "commitsToday": 4,
+  "gitCommits": 1231,
+  "commitsLast7d": 84,
+  "commitsToday": 5,
   "recentCommits": [
+    {
+      "hash": "320fea26",
+      "date": "2026-12-18",
+      "subject": "feat(brain): 免费算力来源默认改为本地网关（free_pool_mode 翻转）"
+    },
     {
       "hash": "88da9df0",
       "date": "2026-12-18",
@@ -66,17 +71,12 @@
       "hash": "d24efca3",
       "date": "2026-12-17",
       "subject": "docs(wiki): 新增 V9.3.2 完整 Code Wiki 与优化方案/进化方向"
-    },
-    {
-      "hash": "e39759b5",
-      "date": "2026-12-17",
-      "subject": "chore(release): 版本全仓刷新 9.3.2 并生成交付版报告"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-05",
-      "n": 15
+      "n": 14
     },
     {
       "date": "12-06",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-18",
-      "n": 4
+      "n": 5
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 232 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 233 次提交",
       "untagged": true
     },
     {
