@@ -154,12 +154,12 @@
 
 ## 十五、质量底账
 
-> 以下为 **<!-- QA:generatedAt -->2026-12-18 12:35<!-- /QA -->** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成并回填本页数字；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码）。
+> 以下为 **<!-- QA:generatedAt -->2026-12-18 12:40<!-- /QA -->** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成并回填本页数字；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码）。
 
 - Rust：`cargo test --all-targets -j 1` **<!-- QA:rustTests#num -->1,431<!-- /QA --> 条 / 0 failed**（<!-- QA:rustRan#num -->1,388<!-- /QA --> passed + <!-- QA:rustIgnored -->43<!-- /QA --> 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘、用户级主动执行调度器（cron 5 字段 / weekly / tool 直调 / 历史落盘纯函数 / 离线补跑判定 / HKCU 启动项读写往返 / 重放补发防重复副作用）、拖入 exe/快捷方式接入（COM IShellLink 解析 .lnk 真实路径）。
-- 前端：vitest **<!-- QA:frontendTests#num -->3,214<!-- /QA --> passed / <!-- QA:specFiles -->290<!-- /QA --> specs**；`vue-tsc --noEmit` 零错误。新增覆盖含 L1 秒回/路由拦截层（常用聊天秒回不连大模型，降首字延迟/省 API/防幻觉；实测驱动补齐同类型语句/短语变体触发面——寒暄语气词尾/全角标点/复合任务动词/系统口语/咨询变体）、只读探针白名单（probe_command 拒绝垫片/管道，仅 .exe）、报告数字出处审计（无出处数字列页脚，且不把 port/exitCode 误判为出处）、工具输出截断保留尾部 + 关键诊断提取、read_file 按行分段（startLine/endLine）、契约测试卫生门禁（只锁行为，基线棘轮）。
+- 前端：vitest **<!-- QA:frontendTests#num -->3,221<!-- /QA --> passed / <!-- QA:specFiles -->290<!-- /QA --> specs**；`vue-tsc --noEmit` 零错误。新增覆盖含 L1 秒回/路由拦截层（常用聊天秒回不连大模型，降首字延迟/省 API/防幻觉；实测驱动补齐同类型语句/短语变体触发面——寒暄语气词尾/全角标点/复合任务动词/系统口语/咨询变体）、只读探针白名单（probe_command 拒绝垫片/管道，仅 .exe）、报告数字出处审计（无出处数字列页脚，且不把 port/exitCode 误判为出处）、工具输出截断保留尾部 + 关键诊断提取、read_file 按行分段（startLine/endLine）、契约测试卫生门禁（只锁行为，基线棘轮）。
 - IPC：注册 **<!-- QA:ipcCommands -->445<!-- /QA -->** 条；工具注册表 **<!-- QA:toolCount -->64<!-- /QA -->** 个（Git 只读三件套 + stage/unstage/commit、web_search、batch_tool、probe_command、video_tool_run、exe_plugin_list 等）。
-- 规模：前端 **<!-- QA:frontendLines#k -->122.0k<!-- /QA --> 行**（<!-- QA:stores -->129<!-- /QA --> store / <!-- QA:components -->98<!-- /QA --> 组件 / <!-- QA:apiModules -->29<!-- /QA --> api 模块）＋ Rust **<!-- QA:rustLines#k -->128.6k<!-- /QA --> 行**（<!-- QA:rustFiles -->179<!-- /QA --> 个 `.rs`）；内置技能 <!-- QA:builtinSkills -->54<!-- /QA -->（+ gamedev <!-- QA:gamedevSkills -->80<!-- /QA -->）、Agent <!-- QA:agents -->15<!-- /QA --> / 专家 <!-- QA:experts -->16<!-- /QA --> / 团队 <!-- QA:expertTeams -->3<!-- /QA -->。
+- 规模：前端 **<!-- QA:frontendLines#k -->122.2k<!-- /QA --> 行**（<!-- QA:stores -->129<!-- /QA --> store / <!-- QA:components -->98<!-- /QA --> 组件 / <!-- QA:apiModules -->29<!-- /QA --> api 模块）＋ Rust **<!-- QA:rustLines#k -->128.6k<!-- /QA --> 行**（<!-- QA:rustFiles -->179<!-- /QA --> 个 `.rs`）；内置技能 <!-- QA:builtinSkills -->54<!-- /QA -->（+ gamedev <!-- QA:gamedevSkills -->80<!-- /QA -->）、Agent <!-- QA:agents -->15<!-- /QA --> / 专家 <!-- QA:experts -->16<!-- /QA --> / 团队 <!-- QA:expertTeams -->3<!-- /QA -->。
 - 测试包：9.3.2 NSIS 安装包 **29.45 MiB**（30,879,750 B，opt=2+LTO；本机提交内存不足时以 `codegen-units=4` 构建），SHA256 `43ABB5FD8CD82D5D4FCBC7905665897773EC89DC37F31AC37C509D28D2B4CD6C`；安装包 updater 签名已验（等价 `release_artifacts_verify_if_present` ②步硬判定 PASS），主程序自签按 fail-open 设计（Tauri bundling 重写 exe 属平台结构）。本地出包只走 `app/scripts/build-release.ps1`。
 
 ## 十六、已知缺口 / 半截功能（如实记录）

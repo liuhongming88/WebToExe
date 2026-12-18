@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-18 12:35",
+  "generatedAt": "2026-12-18 12:40",
   "rustTests": 1431,
   "rustIgnored": 43,
   "rustRan": 1388,
-  "frontendTests": 3214,
+  "frontendTests": 3221,
   "specFiles": 290,
   "ipcCommands": 445,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250628,
-  "frontendLines": 121984,
+  "codeLines": 250798,
+  "frontendLines": 122154,
   "rustLines": 128644,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1237,
-  "commitsLast7d": 90,
-  "commitsToday": 11,
+  "gitCommits": 1239,
+  "commitsLast7d": 92,
+  "commitsToday": 13,
   "recentCommits": [
+    {
+      "hash": "1dfdae43",
+      "date": "2026-12-18",
+      "subject": "feat(kid): 两分钟自检 + 玩完反思"
+    },
+    {
+      "hash": "05c6fc67",
+      "date": "2026-12-18",
+      "subject": "fix(docs): 统计数字改占位符自动回填，消灭手抄漂移"
+    },
     {
       "hash": "7cca2cd1",
       "date": "2026-12-18",
@@ -62,16 +72,6 @@
       "hash": "88da9df0",
       "date": "2026-12-18",
       "subject": "fix(brain): 免费池失败原因如实化 + 联网体检用例"
-    },
-    {
-      "hash": "788c62ec",
-      "date": "2026-12-18",
-      "subject": "fix(brain): 免费池通道级冷却，堵住「每请求白撞境外付费墙」"
-    },
-    {
-      "hash": "31ed5a77",
-      "date": "2026-12-18",
-      "subject": "fix(gateway): 推理模型从 auto/fast 候选链首位移走（治 31.7 万 token 事故）"
     }
   ],
   "dailyCommits": [
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-18",
-      "n": 11
+      "n": 13
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 239 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 241 次提交",
       "untagged": true
     },
     {
