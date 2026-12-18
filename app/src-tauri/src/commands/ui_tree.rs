@@ -102,6 +102,10 @@ pub struct ActResult {
     pub waited_ms: u64,
     /// V9.4 动作后等待：是否观察到钉住窗口的界面变化。
     pub ui_changed: bool,
+    /// P1-6 三级兜底：实际生效的执行路径。
+    /// `uia` = 无障碍模式一次成功；`retry` = 重新定位后 UIA 成功；
+    /// `pointer` = 坐标点击兜底；`keyboard` = 置前台 + 键盘输入兜底。
+    pub via: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -132,6 +136,9 @@ struct RefTarget {
     automation_id: String,
     name_ord: usize,
     hwnd: u64,
+    /// P1-6 三级兜底用：快照时刻的屏幕矩形 [x,y,w,h]（物理像素）。
+    /// UIA 模式不可用（自绘控件）时按它退坐标点击，矩形为零则不兜底。
+    rect: [i32; 4],
     at: u64,
 }
 
@@ -191,6 +198,7 @@ pub(crate) fn register_snapshot(snapshot_id: &str, hwnd: u64, nodes: &[UiNode]) 
                 automation_id: n.automation_id.clone(),
                 name_ord: ord,
                 hwnd,
+                rect: n.rect,
                 at: now,
             },
         );
@@ -294,6 +302,32 @@ pub(crate) fn format_ambiguous(cands: &[(u64, String)]) -> String {
         .map(|(id, t)| format!("windowId={id}（0x{id:x}）「{t}」"))
         .collect::<Vec<_>>()
         .join("；")
+}
+
+/// P1-6 三级兜底①：UIA 模式调用失败是否值得「重新定位再试一次」。
+/// 只有「定位/模式已失效」类错误可重试；安全拒绝、参数错误、不支持的动作重试也不会成功。
+pub(crate) fn is_retryable_uia_error(code: &str) -> bool {
+    matches!(code, "STALE_REF" | "UIA_ACT_FAILED" | "UIA_FIND_FAILED")
+}
+
+/// P1-6 三级兜底②：坐标点击的落点（元素矩形中心），纯函数。
+/// 矩形为零/负（骨架快照、不可见元素）返回 None —— 没有可信落点就绝不瞎点。
+pub(crate) fn click_point(rect: [i32; 4]) -> Option<(i32, i32)> {
+    let [x, y, w, h] = rect;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some((x + w / 2, y + h / 2))
+}
+
+/// P1-6 三级兜底③：三级都失败时的明确报错文案（纯函数，可单测）。
+/// 必须把「为什么退不下来」讲清楚，让模型知道换 desktop_look 看图或坐标工具，而不是反复重试。
+pub(crate) fn fallback_exhausted_msg(role: &str, name: &str, cause: &str) -> String {
+    format!(
+        "元素「{name}」（{role}）UIA 模式不可用（{cause}），且无可用坐标/键盘兜底：\
+         该控件可能是自绘、被遮挡或已关闭。请改用 desktop_look 看图确认位置，\
+         再用 desktop_input 坐标点击；或重新 desktop_snapshot 后重试。"
+    )
 }
 
 /// V9.4 窗口 UI 指纹（纯函数，可单测）：控件类型+名称序列的 FNV-1a 哈希。
@@ -400,21 +434,10 @@ pub async fn desktop_click_ref(
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
-    let (waited, changed) = spawn_uia(move || {
-        crate::commands::ui_tree_win::act_ref(
-            &t.name,
-            &t.automation_id,
-            t.name_ord,
-            t.hwnd,
-            "invoke",
-            None,
-            wait,
-        )
-    })
-    .await?;
+    let (waited, changed, via) = exec_with_fallback(t, "invoke", None, wait).await?;
     #[cfg(not(windows))]
-    let (waited, changed) = {
-        let _ = (&t.name, t.hwnd, wait);
+    let (waited, changed, via) = {
+        let _ = (&t, wait);
         return Err(AppError::new(
             "UIA_UNSUPPORTED",
             "按 ref 操作仅支持 Windows",
@@ -426,6 +449,7 @@ pub async fn desktop_click_ref(
         action: "click".to_string(),
         waited_ms: waited,
         ui_changed: changed,
+        via: via.to_string(),
     })
 }
 
@@ -449,21 +473,10 @@ pub async fn desktop_type_ref(
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
-    let (waited, changed) = spawn_uia(move || {
-        crate::commands::ui_tree_win::act_ref(
-            &t.name,
-            &t.automation_id,
-            t.name_ord,
-            t.hwnd,
-            "value",
-            Some(&text),
-            wait,
-        )
-    })
-    .await?;
+    let (waited, changed, via) = exec_with_fallback(t, "value", Some(text), wait).await?;
     #[cfg(not(windows))]
-    let (waited, changed) = {
-        let _ = (&t.name, t.hwnd, text, wait);
+    let (waited, changed, via) = {
+        let _ = (&t, text, wait);
         return Err(AppError::new(
             "UIA_UNSUPPORTED",
             "按 ref 操作仅支持 Windows",
@@ -475,6 +488,7 @@ pub async fn desktop_type_ref(
         action: "type".to_string(),
         waited_ms: waited,
         ui_changed: changed,
+        via: via.to_string(),
     })
 }
 
@@ -501,21 +515,10 @@ pub async fn desktop_act_ref(
     }
     let wait = wait_ms.unwrap_or(0);
     #[cfg(windows)]
-    let (waited, changed) = spawn_uia(move || {
-        crate::commands::ui_tree_win::act_ref(
-            &t.name,
-            &t.automation_id,
-            t.name_ord,
-            t.hwnd,
-            act,
-            None,
-            wait,
-        )
-    })
-    .await?;
+    let (waited, changed, via) = exec_with_fallback(t, act, None, wait).await?;
     #[cfg(not(windows))]
-    let (waited, changed) = {
-        let _ = (&t.name, t.hwnd, wait);
+    let (waited, changed, via) = {
+        let _ = (&t, act, wait);
         return Err(AppError::new(
             "UIA_UNSUPPORTED",
             "按 ref 操作仅支持 Windows",
@@ -527,6 +530,7 @@ pub async fn desktop_act_ref(
         action: act.to_string(),
         waited_ms: waited,
         ui_changed: changed,
+        via: via.to_string(),
     })
 }
 
@@ -550,6 +554,104 @@ where
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| AppError::new("UIA_TASK_FAILED", format!("UIA 后台任务失败: {e}")))?
+}
+
+/// P1-6 三级兜底执行体（Windows）：
+/// 一级 UIA 模式直执行 → 二级 界面刷新后重新定位再试一次 → 三级 坐标点击 / 置前台键盘输入
+/// → 仍不行则**明确报错**（绝不静默假成功）。
+///
+/// 返回 (等待毫秒, 界面是否变化, 实际路径)；路径取值 uia / retry / pointer / keyboard。
+#[cfg(windows)]
+async fn exec_with_fallback(
+    t: RefTarget,
+    action: &'static str,
+    text: Option<String>,
+    wait: u64,
+) -> Result<(u64, bool, &'static str), AppError> {
+    use crate::commands::{computer_use, ui_tree_win};
+
+    // 一级：UIA 模式直接执行（不移动真鼠标、不抢焦点）
+    let first = {
+        let (n, aid, ord, hwnd) = (t.name.clone(), t.automation_id.clone(), t.name_ord, t.hwnd);
+        let txt = text.clone();
+        spawn_uia(move || ui_tree_win::act_ref(&n, &aid, ord, hwnd, action, txt.as_deref(), wait))
+            .await
+    };
+    match first {
+        Ok((waited, changed)) => return Ok((waited, changed, "uia")),
+        Err(e) if !is_retryable_uia_error(e.code) => return Err(e),
+        Err(_) => {}
+    }
+
+    // 二级：界面可能正在刷新（弹层动画/列表重排），等一小段再重新定位重试
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let second = {
+        let (n, aid, ord, hwnd) = (t.name.clone(), t.automation_id.clone(), t.name_ord, t.hwnd);
+        let txt = text.clone();
+        spawn_uia(move || ui_tree_win::act_ref(&n, &aid, ord, hwnd, action, txt.as_deref(), wait))
+            .await
+    };
+    if let Ok((waited, changed)) = second {
+        return Ok((waited, changed, "retry"));
+    }
+
+    // 三级：读实时矩形（读不到则用快照留档矩形），退物理操作
+    let live = {
+        let (n, aid, ord, hwnd) = (t.name.clone(), t.automation_id.clone(), t.name_ord, t.hwnd);
+        spawn_uia(move || Ok(ui_tree_win::locate_rect(&n, &aid, ord, hwnd)))
+            .await
+            .ok()
+            .flatten()
+    };
+    let rect = live.or(Some(t.rect).filter(|r| r[2] > 0 && r[3] > 0));
+    let cause = format!("{action} 模式调用失败");
+    let (hwnd, role, name) = (t.hwnd, t.role.clone(), t.name.clone());
+    let point = rect.and_then(click_point);
+
+    // 三级：坐标点击 / 置前台键盘输入。
+    // 物理输入打到的是「屏幕最上层 + 焦点窗口」，所以必须先置前台：
+    // 否则元素被别的窗口盖住时会点到别人身上（这正是坐标操作最危险的地方）。
+    spawn_uia(move || {
+        if !ui_tree_win::bring_to_front(hwnd) {
+            return Err(AppError::new(
+                "UIA_FALLBACK_EXHAUSTED",
+                fallback_exhausted_msg(&role, &name, "目标窗口无法置前台，坐标/键盘兜底会打到别处"),
+            ));
+        }
+        let before = if wait > 0 {
+            ui_tree_win::window_fingerprint(hwnd).ok()
+        } else {
+            None
+        };
+        if action == "value" {
+            let txt = text.as_deref().ok_or_else(|| {
+                AppError::new("BAD_ARGS", "action=value 需要 text")
+            })?;
+            // 有落点就先点一下把焦点交给该控件，再把文本打进去（否则打到别的输入框）
+            if let Some((cx, cy)) = point {
+                computer_use::physical_click(cx, cy);
+            }
+            computer_use::physical_type(txt)?;
+        } else if let Some((cx, cy)) = point {
+            if !computer_use::physical_click(cx, cy) {
+                return Err(AppError::new(
+                    "UIA_FALLBACK_EXHAUSTED",
+                    fallback_exhausted_msg(&role, &name, "坐标点击未生效"),
+                ));
+            }
+        } else {
+            return Err(AppError::new(
+                "UIA_FALLBACK_EXHAUSTED",
+                fallback_exhausted_msg(&role, &name, &cause),
+            ));
+        }
+        Ok(match before {
+            Some(fp) if wait > 0 => ui_tree_win::wait_ui_change(hwnd, fp, wait),
+            _ => (0u64, false),
+        })
+    })
+    .await
+    .map(|(w, c)| (w, c, if action == "value" { "keyboard" } else { "pointer" }))
 }
 
 // 测试所需的可访问性：让单测能直接验证 ref 注册/校验与类型映射。
@@ -658,6 +760,37 @@ mod tests {
         assert_ne!(fingerprint_of(&a), fingerprint_of(&b));
         assert_ne!(fingerprint_of(&a), fingerprint_of(&c));
         assert_eq!(fingerprint_of(&[]), fingerprint_of(&[]));
+    }
+
+    /// P1-6 三级兜底：只有「定位/模式失效」类错误可重试，其余重试也不会成功。
+    #[test]
+    fn retryable_uia_error_whitelist() {
+        assert!(is_retryable_uia_error("STALE_REF"));
+        assert!(is_retryable_uia_error("UIA_ACT_FAILED"));
+        assert!(is_retryable_uia_error("UIA_FIND_FAILED"));
+        assert!(!is_retryable_uia_error("SECURITY_DENIED"));
+        assert!(!is_retryable_uia_error("BAD_ARGS"));
+        assert!(!is_retryable_uia_error("UNSUPPORTED_ACTION"));
+    }
+
+    /// P1-6 三级兜底：坐标落点取矩形中心；零/负矩形不产生落点（绝不瞎点）。
+    #[test]
+    fn click_point_uses_rect_center_and_rejects_empty() {
+        assert_eq!(click_point([100, 200, 60, 40]), Some((130, 220)));
+        assert_eq!(click_point([0, 0, 1, 1]), Some((0, 0)));
+        assert_eq!(click_point([0, 0, 0, 0]), None);
+        assert_eq!(click_point([10, 10, -5, 20]), None);
+    }
+
+    /// P1-6 三级兜底：兜底耗尽必须明确报错（讲清原因 + 给出替代路径），不静默假成功。
+    #[test]
+    fn fallback_exhausted_message_is_actionable() {
+        let m = fallback_exhausted_msg("Button", "保存", "invoke 模式调用失败");
+        assert!(m.contains("保存"));
+        assert!(m.contains("Button"));
+        assert!(m.contains("invoke 模式调用失败"));
+        assert!(m.contains("desktop_look"), "必须指路看图：{m}");
+        assert!(m.contains("desktop_input"), "必须指路坐标工具：{m}");
     }
 
     /// G01 真机验收（Windows，需真实桌面会话，默认 ignore，手动

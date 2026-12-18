@@ -123,7 +123,7 @@
 | P1-3 | API 兜底提示词写死纯控制台 C++ | `brain.rs:1491-1505` 禁止 Qt/GUI，只输出 C++ | Qt/H5/Python 需求走 API 兜底时质量严重下降 |
 | P1-4 | `computer_foreground_window` 审批类型写成 `click_at` | `computer_use.rs:603` | 审计/统计把窗口前置误记为点击 |
 | P1-5 | `set_project_product` 注释与实现不一致 | `commands/build.rs:786` 称“缺省不动”；`815-817` 实际移除 `productTitle` | 后续维护者会被注释误导 |
-| P1-6 | UIA 失败无自动回退 | `ui_tree.rs` 按 ref 查找失败直接返回错误 | 眼手链路在控件树变化时需人工干预 |
+| P1-6 | ~~UIA 失败无自动回退~~ ✅ 已修复（2026-12-18） | `ui_tree.rs::exec_with_fallback`：UIA 直执行 → 重定位重试 → 坐标点击/置前台键盘 → `UIA_FALLBACK_EXHAUSTED` 明确报错；`ActResult.via` 回执实际路径 | 眼手链路控件树变化时不再需人工干预 |
 
 ### P2（技术债 / 体验）
 
@@ -161,7 +161,7 @@
 | 自动更新 / 签名 | ✅ 已闭环（版本号待同步） | `tauri.conf.json` + `updater/latest.json` |
 | 联邦自愈 | ✅ 已闭环 | `reports.rs` + 启动下拉验签 |
 | SendInput 键鼠 | ✅ 已闭环（编译/单测） | `computer_use.rs` + `security/gate.rs` |
-| UIA 眼手 | ⚠️ 部分闭环 | `desktop_snapshot/find/click_ref/type_ref` 存在，失败无自动回退 |
+| UIA 眼手 | ✅ 已闭环（三级兜底 + 真机探针待跑） | `desktop_snapshot/find/click_ref/type_ref` + `exec_with_fallback` 三级兜底（重试→坐标/键盘→明确报错） |
 | 开发者权限三档 | ⚠️ 部分闭环 | 前端 gate 三档；后端审批门始终拦截（P1-2） |
 | 多端协同 WS / 产物回查 | ⚠️ 部分闭环 | 协议、配对、artifact 已真实；prompt 执行未真实（P0-2） |
 | 手机遥控 / 跨网 | ⚠️ 部分闭环 | `remote_probe` / `tunnel` / APK 链存在，需真机验证 |

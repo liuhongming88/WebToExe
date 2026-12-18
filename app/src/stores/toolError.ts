@@ -21,6 +21,11 @@ export type ToolErrorCode =
   | "TOOL_DENIED"
   /** V8.3 眼手增强：ref 绑定的快照已过期或界面已变，模型应重新 desktop_snapshot */
   | "STALE_REF"
+  /**
+   * P1-6 眼手三级兜底全失败：UIA 模式不可用、重定位重试失败、坐标/键盘兜底也不可行。
+   * 模型应改用 desktop_look 看图 + desktop_input 坐标点击，或重新快照，禁止原样重试。
+   */
+  | "UIA_FALLBACK_EXHAUSTED"
   /** A 级命门写入守卫：覆盖项目入口/清单等命门文件前必须先 read_file 确认现状 */
   | "GUARDED_NEEDS_READ"
   /**

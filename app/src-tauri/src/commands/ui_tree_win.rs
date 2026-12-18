@@ -25,7 +25,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindow,
-    IsWindowVisible,
+    IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
 
 /// COM 初始化守卫：Drop 时自动 CoUninitialize。
@@ -424,6 +424,43 @@ fn find_element_by_name(
         "STALE_REF",
         "元素已从界面消失或同名序已漂移，请重新 desktop_snapshot",
     ))
+}
+
+/// P1-6 三级兜底第一级「快照重试」的定位原语：读元素**实时**矩形（物理像素）。
+/// 与快照留档的 rect 相比，它反映界面滚动/布局变化后的真实位置。
+/// 返回 [x, y, w, h]；元素已消失或矩形为空时返回 None（由调用方转下一级兜底）。
+pub fn locate_rect(
+    name: &str,
+    automation_id: &str,
+    name_ord: usize,
+    hwnd: u64,
+) -> Option<[i32; 4]> {
+    let _com = ComGuard::new();
+    let uia = automation().ok()?;
+    let el = find_element_by_name(&uia, hwnd, name, automation_id, name_ord).ok()?;
+    let r: RECT = unsafe { el.CurrentBoundingRectangle() }.ok()?;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some([r.left, r.top, w, h])
+}
+
+/// P1-6 三级兜底第二级「键鼠回退」的前置：把目标窗口置前台（SendInput 打到焦点窗口）。
+/// 已在前台则不重复调用，避免多余抢焦点；失败返回 false 让调用方转第三级明确报错。
+pub fn bring_to_front(hwnd: u64) -> bool {
+    unsafe {
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        if !IsWindow(Some(h)).as_bool() {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if !fg.is_invalid() && fg.0 == h.0 {
+            return true;
+        }
+        let _ = ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h).as_bool()
+    }
 }
 
 /// V9.4 agent-desktop 蒸馏①④：按 ref 执行模式动作 + 可选动作后等待。

@@ -1,17 +1,17 @@
 {
-  "generatedAt": "2026-12-18 22:30",
-  "rustTests": 1431,
+  "generatedAt": "2026-12-18 22:55",
+  "rustTests": 1434,
   "rustIgnored": 43,
-  "rustRan": 1388,
-  "frontendTests": 3245,
+  "rustRan": 1391,
+  "frontendTests": 3248,
   "specFiles": 292,
   "ipcCommands": 445,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 251035,
-  "frontendLines": 122391,
-  "rustLines": 128644,
+  "codeLines": 251235,
+  "frontendLines": 122409,
+  "rustLines": 128826,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1244,
-  "commitsLast7d": 97,
-  "commitsToday": 18,
+  "gitCommits": 1245,
+  "commitsLast7d": 98,
+  "commitsToday": 19,
   "recentCommits": [
+    {
+      "hash": "58c462cf",
+      "date": "2026-12-18",
+      "subject": "test(kid): 复合闸门断言改锁行为面（移除实现细节绑定）"
+    },
     {
       "hash": "75693ace",
       "date": "2026-12-18",
@@ -67,11 +72,6 @@
       "hash": "40e5c4b0",
       "date": "2026-12-18",
       "subject": "feat(guard): 多会话并发提交守卫（claim / check / 钩子）"
-    },
-    {
-      "hash": "6d6336ea",
-      "date": "2026-12-18",
-      "subject": "test(hygiene): 契约测试只锁行为 + 棘轮门禁"
     }
   ],
   "dailyCommits": [
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-18",
-      "n": 18
+      "n": 19
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 246 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 247 次提交",
       "untagged": true
     },
     {

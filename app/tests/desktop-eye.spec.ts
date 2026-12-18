@@ -228,3 +228,26 @@ describe("V8.3 闭环协议（Observe-Act-Verify）", () => {
     expect(DESKTOP_LOOP_PROMPT).toContain("重新");
   });
 });
+
+// P1-6：UIA 失败三级兜底（重定位重试 → 坐标/键盘回退 → 明确报错）的模型可见面。
+describe("P1-6 眼手三级兜底 · 模型可见面", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("desktop_act 描述告知 via 回执与兜底耗尽错误码", () => {
+    const desc = getTool("desktop_act")!.description;
+    expect(desc).toContain("via");
+    expect(desc).toContain("UIA_FALLBACK_EXHAUSTED");
+  });
+
+  it("兜底耗尽时指路看图 + 坐标工具（不让模型原样重试）", () => {
+    const desc = getTool("desktop_act")!.description;
+    expect(desc).toContain("desktop_look");
+    expect(desc).toContain("desktop_input");
+  });
+
+  it("闭环协议写明三级兜底由工具自动完成、失败后改走看图", async () => {
+    const { DESKTOP_LOOP_PROMPT } = await import("../src/stores/toolLoop");
+    expect(DESKTOP_LOOP_PROMPT).toContain("UIA_FALLBACK_EXHAUSTED");
+    expect(DESKTOP_LOOP_PROMPT).toContain("desktop_look");
+  });
+});

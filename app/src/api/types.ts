@@ -1347,6 +1347,8 @@ export interface DesktopActDto {
   waitedMs: number;
   /** V9.4 动作后等待：是否观察到钉住窗口界面变化 */
   uiChanged: boolean;
+  /** P1-6 三级兜底：实际生效路径 uia / retry / pointer / keyboard */
+  via: "uia" | "retry" | "pointer" | "keyboard" | string;
 }
 
 /** V8.6 看图结果：视觉模型读出的界面文字与可点控件坐标（相对截图左上角物理像素） */

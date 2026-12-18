@@ -2670,6 +2670,11 @@ async function withDesktopCode<T>(p: Promise<T>): Promise<T> {
     if (code === "SECURITY_DENIED" || code === "SECURITY_TIMEOUT") {
       throw toolError("TOOL_DENIED", x.message ?? "安全确认未通过");
     }
+    if (code === "UIA_FALLBACK_EXHAUSTED") {
+      throw toolError("UIA_FALLBACK_EXHAUSTED", x.message ?? "无障碍操作与坐标兜底均未成功", {
+        suggestion: "改用 desktop_look 看图确认位置后，用 desktop_input 坐标点击；或重新 desktop_snapshot 再试。",
+      });
+    }
     throw e;
   }
 }
@@ -2843,8 +2848,10 @@ register(
       "看节点 actions 字段选动作：Invoke→click、Value→type、Toggle→toggle、ExpandCollapse→expand/collapse、Select→select。" +
       "ref 必须来自最近一次 desktop_snapshot/desktop_find；界面变化后失效会报 STALE_REF，须重新快照。" +
       "waitMs>0 时动作后自动观察原窗口界面是否变化（返回 waitedMs/uiChanged），省一轮手动核验。" +
-      "底层用 Windows UI Automation，不移动真鼠标、不抢焦点。执行前会弹安全确认框，用户允许才动。" +
-      "无 UIA 树的自绘窗口请用坐标类工具。",
+      "底层用 Windows UI Automation，默认不移动真鼠标、不抢焦点。执行前会弹安全确认框，用户允许才动。" +
+      "无障碍模式不可用时自动三级兜底：先重定位重试，仍不行才退到坐标点击/置前台键盘输入（此时会真的移动鼠标并抢焦点），" +
+      "返回 via 说明实际路径（uia/retry/pointer/keyboard）；三级都失败会报 UIA_FALLBACK_EXHAUSTED，此时改用 desktop_look + desktop_input。" +
+      "无 UIA 树的自绘窗口请直接用坐标类工具。",
     args: {
       ref: { type: "string", description: "元素引用，形如 @s8f3k2p9:e8（来自 snapshot/find）", required: true },
       action: { type: "string", description: "click / type / toggle / expand / collapse / select", required: true },
@@ -3754,6 +3761,7 @@ export async function executeTool(
       "PATCH_MISMATCH",
       "TOOL_DENIED",
       "STALE_REF", // V8.3 眼手：ref 过期，模型须重新 desktop_snapshot
+      "UIA_FALLBACK_EXHAUSTED", // P1-6 眼手三级兜底全失败，须改看图 + 坐标点击
       "STALE_WRITE", // 并发写保护：手上版本已过期，模型须重新 read_file 再改
     ];
     const code = valid.includes(raw as ToolErrorCode) ? (raw as ToolErrorCode) : "EXEC_FAILED";

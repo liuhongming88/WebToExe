@@ -250,6 +250,12 @@ fn exec_mouse_click(_x: i32, _y: i32, _button: &str) -> bool {
     false
 }
 
+/// P1-6 UIA 三级兜底：供 ui_tree 在「UIA 模式不可用」时退到物理坐标点击。
+/// 复用既有 SendInput 全链路（先 SetCursorPos 再按键），不另起一套输入实现。
+pub fn physical_click(x: i32, y: i32) -> bool {
+    exec_mouse_click(x, y, "left")
+}
+
 #[cfg(windows)]
 fn exec_mouse_scroll(dx: i32, dy: i32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL};
@@ -542,6 +548,12 @@ fn exec_type_text(_text: &str) -> Result<(), AppError> {
         "TYPE_UNSUPPORTED",
         "非 Windows 平台暂不支持输入",
     ))
+}
+
+/// P1-6 UIA 三级兜底：供 ui_tree 在「UIA ValuePattern 不可用」时退到键盘输入。
+/// 调用方须先把目标窗口置前台（SendInput 打到焦点窗口），否则文本会落到别处。
+pub fn physical_type(text: &str) -> Result<(), AppError> {
+    exec_type_text(text)
 }
 
 // ---------------------------------------------------------------------------
