@@ -56,6 +56,8 @@ import { useTaskQueueStore } from "./taskQueue";
 import { planStructuredTaskAssignments, useEmployeeStore } from "./employee";
 import { dirOfPath, extractDevAnalysisTarget, inferProjectLanguage, isDesktopNativeRequest, isNewProductTurn } from "./devmodePure";
 import { stripTargetBlock, targetBlockOf } from "../utils/targetBlock";
+// #7 子代理资源级权限：递归护栏（@员工 / @专家 嵌套派发深度 fail-closed）
+import { enforceDispatchDepth } from "../utils/subagentGuard";
 
 const TASK_RUN_BLACKBOARD_KEY = "__taskRun";
 
@@ -111,6 +113,11 @@ const CHAT_TURN_SYSTEM = [
  *  完成回调据此判断是否已被新一轮任务取代——取代则不再回写 phase/检查点/running，
  *  否则旧任务的迟到结果会把新任务的相位误标（检查点落盘残留「未完成可续跑」）。 */
 let orchTaskSeq = 0;
+
+/** 模块级派发深度计数（#7 递归护栏）：@员工 / @专家 嵌套派发每进一层 +1。
+ *  不是并发信号量（那是 dispatching/running 的职责），只防「递归失控」：
+ *  子代理在循环里反复 @自己 / @上级 时，深度会无限加深。 */
+let dispatchDepth = 0;
 
 /** 总控状态机（徽标文案一一对应） */
 export type OrchestratorPhase =
@@ -836,6 +843,15 @@ export const useOrchestratorStore = defineStore("orchestrator", {
      * 避免远程端在任务刚排入本地流水线时就收到「已完成」。
      */
     async dispatch(prompt: string, wait = false): Promise<boolean> {
+      // #7 递归护栏（fail-closed）：@员工 / @专家 嵌套派发深度超限时，明确拒绝而非笼统「busy」。
+      // 与下方 dispatching/running 闸门互补——那两把闸防「并发双跑」，这把防「递归失控」：
+      // 子代理在循环里反复 @自己 / @上级 会无限加深，这里在进入前先裁决深度。
+      const depthCheck = enforceDispatchDepth(dispatchDepth);
+      if (!depthCheck.ok) {
+        this.dispatchReject = "busy";
+        useLogStore().push("ORCHESTRATOR", `👑 ${depthCheck.reason}`, "warn");
+        return false;
+      }
       // 同步闸门：下面的 dispatchInner 在 running=true 之前有多次 await（副脑路由 ≤3s +
       // 提示词增强 LLM），只靠 running 会让「快速双击 / 双端同时发」双双过闸并并发写盘。
       if (this.dispatching || this.running) {
@@ -844,9 +860,11 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         return false;
       }
       this.dispatching = true;
+      dispatchDepth += 1;
       try {
         return await this.dispatchInner(prompt, wait);
       } finally {
+        dispatchDepth -= 1;
         this.dispatching = false;
       }
     },

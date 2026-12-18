@@ -33,6 +33,8 @@ import {
 } from "../utils/capabilityGap";
 import { mcpMountForIntent } from "../utils/engineeringIntelligence";
 import { isModernWebTarget, judgeModernWeb } from "../utils/modernWeb";
+// #7 子代理资源级权限：并发只读批限流拆分（超限拆小批，绝不拒绝，防一次性并发射穿）
+import { splitParallelBatch } from "../utils/subagentGuard";
 import { auditSummary, designGate } from "../utils/designAudit";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
@@ -1393,14 +1395,19 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           pi++;
         }
         if (batch.length >= 2) {
-          const results = await Promise.all(
-            batch.map((c) => {
-              const argText = rescueArguments(c.arguments ?? "", c.name);
-              const call: ToolCall = { name: c.name, args: parseArgs(argText) };
-              return executeTool(call, { ...toolCtx, requirement: opts.user });
-            }),
-          );
-          batch.forEach((c, idx) => preExecuted.set(c.id, results[idx]));
+          // #7 子代理资源级权限：并行只读批是安全优化，但模型一次可发一大把 list_dir/read_file，
+          // 超并发上限就拆成小批顺序执行——限流不拒绝，绝不误伤合法的批量读取。
+          const chunks = splitParallelBatch(batch);
+          for (const chunk of chunks) {
+            const results = await Promise.all(
+              chunk.map((c) => {
+                const argText = rescueArguments(c.arguments ?? "", c.name);
+                const call: ToolCall = { name: c.name, args: parseArgs(argText) };
+                return executeTool(call, { ...toolCtx, requirement: opts.user });
+              }),
+            );
+            chunk.forEach((c, idx) => preExecuted.set(c.id, results[idx]));
+          }
         }
       }
     }

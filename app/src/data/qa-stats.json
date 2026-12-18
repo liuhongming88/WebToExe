@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-18 12:48",
+  "generatedAt": "2026-12-18 13:14",
   "rustTests": 1431,
   "rustIgnored": 43,
   "rustRan": 1388,
-  "frontendTests": 3232,
-  "specFiles": 291,
+  "frontendTests": 3240,
+  "specFiles": 292,
   "ipcCommands": 445,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250942,
-  "frontendLines": 122298,
+  "codeLines": 251031,
+  "frontendLines": 122387,
   "rustLines": 128644,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1241,
-  "commitsLast7d": 94,
-  "commitsToday": 15,
+  "gitCommits": 1242,
+  "commitsLast7d": 95,
+  "commitsToday": 16,
   "recentCommits": [
+    {
+      "hash": "063f3ad7",
+      "date": "2026-12-18",
+      "subject": "chore(qa): 刷新统计快照（前端 3232 用例 / 291 spec）"
+    },
     {
       "hash": "a875ccf3",
       "date": "2026-12-18",
@@ -67,17 +72,12 @@
       "hash": "ed8b926a",
       "date": "2026-12-18",
       "subject": "feat(build): 构建指纹可追溯 + 打包内存自适应"
-    },
-    {
-      "hash": "6a7cb7eb",
-      "date": "2026-12-18",
-      "subject": "feat(prompt): 提示词外置补版本戳与铁律白名单校验"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-05",
-      "n": 9
+      "n": 7
     },
     {
       "date": "12-06",
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-18",
-      "n": 15
+      "n": 16
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 243 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 244 次提交",
       "untagged": true
     },
     {
@@ -186,7 +186,7 @@
   "apiModules": 29,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（179 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（291 个 spec）",
+    "frontend": "vitest list --json（292 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
