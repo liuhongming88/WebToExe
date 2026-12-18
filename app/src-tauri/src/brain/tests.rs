@@ -2355,3 +2355,94 @@ body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px soli
             assert!(!should_cool(code), "{code} 是瞬时故障，不该冷却");
         }
     }
+
+    /// 免费池失败原因必须如实：历史坑是无论 402/429/5xx/全冷却都写「响应超时」，
+    /// 排查时被带偏去查网络，而 2026-12-18 实测真实原因是 402 付费墙。
+    #[test]
+    fn free_pool_failure_message_reports_real_reason() {
+        use free_pool::free_pool_failure_message;
+
+        // 一条原因都没有 = 根本没发请求（全通道冷却/额度不足），不能说「超时」
+        let m = free_pool_failure_message(&[], "已使用本地正则清洗");
+        assert!(m.contains("没有可用通道"), "空原因要说清是没通道：{m}");
+        assert!(!m.contains("超时"), "没发请求就别提超时：{m}");
+
+        // 有原因必须带出来：真实状态码 + 通道名，缺一不可
+        let m = free_pool_failure_message(
+            &[
+                "A=pollinations 免费池要求付费 (402)：匿名免费额度已用尽".to_string(),
+                "B=ovh 冷却中".to_string(),
+            ],
+            "已使用本地正则清洗",
+        );
+        assert!(m.contains("402"), "必须带真实状态码：{m}");
+        assert!(m.contains("pollinations"), "必须带通道名：{m}");
+        assert!(m.contains("ovh"), "第二级原因也要带：{m}");
+        assert!(!m.contains("超时"), "原因明确时不许再说超时：{m}");
+    }
+
+    /// 免费池联网体检（默认 ignored，不参与回归）。
+    ///
+    /// 用法：`cargo test --lib -j 1 free_pool_live_check -- --ignored --nocapture`
+    ///
+    /// 只打印实况、不做断言——它是诊断工具，不是回归用例：免费池哪天全挂是常态，
+    /// 断言会让测试永远红。要回答的问题是「现在还能不能用、挂在哪一步」。
+    /// 2026-12-18 用同一套探测得出的结论见 `docs/ROADMAP.md` F1/F2。
+    #[tokio::test]
+    #[ignore]
+    async fn free_pool_live_check() {
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(20))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                println!("[live] 客户端初始化失败：{e}");
+                return;
+            }
+        };
+
+        // 1) pollinations 目录：模型数与 reasoning 标记
+        match client.get("https://text.pollinations.ai/models").send().await {
+            Ok(r) => {
+                let status = r.status().as_u16();
+                let text = r.text().await.unwrap_or_default();
+                let head: String = text.chars().take(500).collect();
+                println!("[live] pollinations /models → HTTP {status} {head}");
+            }
+            Err(e) => println!("[live] pollinations /models → 连接失败：{e}"),
+        }
+
+        // 2) pollinations 匿名 chat（free_pool 首选通道）
+        let body = serde_json::json!({
+            "model": free_pool::FREE_POLL_MODEL,
+            "messages": [{ "role": "user", "content": "say ok" }],
+            "max_tokens": 32,
+        });
+        match client
+            .post(free_pool::FREE_POLL_URL)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => println!("[live] pollinations chat → HTTP {}", r.status().as_u16()),
+            Err(e) => println!("[live] pollinations chat → 连接失败：{e}"),
+        }
+
+        // 3) OVH 匿名 chat（free_pool 备选通道）
+        let body = serde_json::json!({
+            "model": free_pool::FREE_OVH_MODEL,
+            "messages": [{ "role": "user", "content": "say ok" }],
+            "max_tokens": 32,
+        });
+        match client
+            .post(free_pool::FREE_OVH_URL)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => println!("[live] OVH chat → HTTP {}", r.status().as_u16()),
+            Err(e) => println!("[live] OVH chat → 连接失败：{e}"),
+        }
+    }

@@ -117,6 +117,19 @@ pub(super) async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) ->
     chat_free_pool_with_timeout(system, user, max_tokens, FREE_POOL_TIMEOUT_MS).await
 }
 
+/// 免费池全通道失败时的消息（纯函数，便于单测）。
+///
+/// 历史坑：无论实际原因（402 付费墙 / 429 / 5xx / 全通道冷却中）都一律写
+/// 「免费池响应超时」——排查时会被带偏去查网络，而 2026-12-18 实测的真实原因是
+/// **402 付费墙**。现在把每级失败原因如实拼出来，一眼能看出该查什么。
+pub(super) fn free_pool_failure_message(reasons: &[String], action: &str) -> String {
+    if reasons.is_empty() {
+        format!("[Brain] 免费池没有可用通道，{action}")
+    } else {
+        format!("[Brain] 免费池不可用（{}），{action}", reasons.join("；"))
+    }
+}
+
 /// 免 Key 免费池补全（带超时）：主脑走 4s 快速失败；意图兜底走 10s（境外端点首包常 >4s）。
 ///
 /// **额度铁律（架构师裁决）**：这条直连通道也必须先过额度账本的 `reserve`，拿不到预留就
@@ -142,6 +155,8 @@ pub async fn chat_free_pool_with_timeout(
         "stream": false,
     });
     let prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
+    // 每级为什么没成：拼进最终错误，别再把 402 说成「超时」
+    let mut reasons: Vec<String> = Vec::new();
 
     // 首选 Pollinations → 备选 OVH（两级降级；每级各自预留、失败归还）
     for (url, model, provider, tag) in [
@@ -152,6 +167,7 @@ pub async fn chat_free_pool_with_timeout(
             diag(&format!(
                 "[brain] free-pool 通道{tag}（{provider}）在冷却期，跳过不发请求"
             ));
+            reasons.push(format!("{tag}={provider} 冷却中"));
             continue;
         }
         let gate = match crate::quota_core::reserve_for(
@@ -164,6 +180,7 @@ pub async fn chat_free_pool_with_timeout(
                     "[brain] free-pool 通道{tag} 额度不足，跳过不发请求：{}",
                     e.message()
                 ));
+                reasons.push(format!("{tag}={provider} 额度不足"));
                 continue;
             }
         };
@@ -179,6 +196,7 @@ pub async fn chat_free_pool_with_timeout(
             Ok(_) => {
                 crate::quota_core::release(gate);
                 diag(&format!("[brain] free-pool 通道{tag} 返回空内容"));
+                reasons.push(format!("{tag}={provider} 返回空内容"));
             }
             Err(e) => {
                 crate::quota_core::release(gate);
@@ -189,6 +207,7 @@ pub async fn chat_free_pool_with_timeout(
                     "[brain] free-pool 通道{tag}（{provider}）失败：{}",
                     e.message
                 ));
+                reasons.push(format!("{tag}={provider} {}", e.message));
             }
         }
     }
@@ -196,7 +215,7 @@ pub async fn chat_free_pool_with_timeout(
     // 两级都挂了：返回超时/不可用，调用方静默走本地正则
     Err(AppError::new(
         "BRAIN_FREE_POOL_DOWN",
-        "[Brain] 免费池响应超时，已使用本地正则清洗",
+        free_pool_failure_message(&reasons, "已使用本地正则清洗"),
     ))
 }
 
@@ -221,6 +240,8 @@ pub(super) async fn chat_free_pool_stream(
     });
     let prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
 
+    let mut reasons: Vec<String> = Vec::new();
+
     for (url, model, provider, tag) in [
         (FREE_POLL_URL, FREE_POLL_MODEL, "pollinations", "A"),
         (FREE_OVH_URL, FREE_OVH_MODEL, "ovh", "B"),
@@ -229,6 +250,7 @@ pub(super) async fn chat_free_pool_stream(
             diag(&format!(
                 "[brain] free-pool 通道{tag}（{provider}）在冷却期，跳过流式请求"
             ));
+            reasons.push(format!("{tag}={provider} 冷却中"));
             continue;
         }
         let gate = match crate::quota_core::reserve_for(
@@ -241,6 +263,7 @@ pub(super) async fn chat_free_pool_stream(
                     "[brain] free-pool 通道{tag} 流式额度不足，跳过不发请求：{}",
                     e.message()
                 ));
+                reasons.push(format!("{tag}={provider} 额度不足"));
                 continue;
             }
         };
@@ -259,6 +282,7 @@ pub(super) async fn chat_free_pool_stream(
             Ok(_) => {
                 crate::quota_core::release(gate);
                 diag(&format!("[brain] free-pool 通道{tag} 流式返回空内容"));
+                reasons.push(format!("{tag}={provider} 返回空内容"));
             }
             Err(e) => {
                 crate::quota_core::release(gate);
@@ -269,13 +293,14 @@ pub(super) async fn chat_free_pool_stream(
                     "[brain] free-pool 通道{tag}（{provider}）流式失败：{}",
                     e.message
                 ));
+                reasons.push(format!("{tag}={provider} {}", e.message));
             }
         }
     }
 
     Err(AppError::new(
         "BRAIN_FREE_POOL_DOWN",
-        "[Brain] 免费池流式通道不可用，退回非流式",
+        free_pool_failure_message(&reasons, "流式通道不可用，退回非流式"),
     ))
 }
 

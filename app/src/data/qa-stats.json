@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-18 04:45",
-  "rustTests": 1426,
-  "rustIgnored": 42,
+  "generatedAt": "2026-12-18 09:37",
+  "rustTests": 1428,
+  "rustIgnored": 43,
   "frontendTests": 3194,
   "specFiles": 286,
   "ipcCommands": 444,
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250170,
+  "codeLines": 250286,
   "frontendLines": 121839,
-  "rustLines": 128331,
+  "rustLines": 128447,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1228,
-  "commitsLast7d": 81,
-  "commitsToday": 2,
+  "gitCommits": 1229,
+  "commitsLast7d": 82,
+  "commitsToday": 3,
   "recentCommits": [
+    {
+      "hash": "788c62ec",
+      "date": "2026-12-18",
+      "subject": "fix(brain): 免费池通道级冷却，堵住「每请求白撞境外付费墙」"
+    },
     {
       "hash": "31ed5a77",
       "date": "2026-12-18",
@@ -66,17 +71,12 @@
       "hash": "6bf57fe8",
       "date": "2026-12-17",
       "subject": "feat(kid): 儿童模式加「学什么」，知识点位写进游戏规则"
-    },
-    {
-      "hash": "6240714e",
-      "date": "2026-12-16",
-      "subject": "feat(schedule): 开机自启改为托盘静默启动，不再登录后弹窗"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-05",
-      "n": 16
+      "n": 15
     },
     {
       "date": "12-06",
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-18",
-      "n": 2
+      "n": 3
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 230 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 231 次提交",
       "untagged": true
     },
     {

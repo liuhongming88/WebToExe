@@ -61,6 +61,7 @@
 | D5 | 主脑协议提示词外置 | `orchestrator.rs` 的 `BRAIN_PROTOCOL_SYSTEM` / `MINIMAL_MODE_CONSTRAINT` 改为「文件优先 + 内置默认兜底」，改文件即可生效（无需重编） |
 | D6 | God File 拆分第一步（brain） | `brain.rs` 6655 → 6035 行的两块清晰边界已切出：`brain/free_pool.rs`（免费池通道常量 + 非流式/流式补全 + 单次请求 + 配置派生，约 300 行）与 `brain/routing.rs`（自动择优、健康度评分、402 冻结、轮询环，约 354 行）。子模块 `use super::*` 复用父模块的 `CHAT_GATE`/`diag`/`consume_sse_line`，`pub(super)` + `use routing::*` 保调用点零改动；`cargo test --all-targets -j 1` 全绿（lib 1377 passed / 0 failed / 42 ignored） |
 | D7 | 免费池通道级冷却（2026-12-18） | 实测驱动：两侧都不通时每个请求都先各花 0.6~2s 撞墙再降级。`brain/free_pool.rs` 加进程内冷却表（不落盘，重启即视为可能恢复）：命中 `BRAIN_RATE_LIMITED`/`BRAIN_PAYMENT_REQUIRED`/`BRAIN_HTTP_ERROR`/`BRAIN_UPSTREAM_DOWN` 后该通道冷却 10 分钟，直接跳过不发请求；连接超时/解析失败**不冷却**（把瞬时故障误判成封禁会让通道白关 10 分钟）。错误码同时细分：402 付费墙单独成码、5xx 单独成 `BRAIN_UPSTREAM_DOWN` |
+| D8 | 免费池失败原因如实化 + 联网体检（2026-12-18） | 老坑：`chat_free_pool_with_timeout` 不管真实原因（402/429/5xx/全冷却）都返回「免费池响应超时，已使用本地正则清洗」，排查时被带去查网络，真实原因是付费墙。改为循环内收集 `Vec<String> reasons`（冷却中／额度不足／返回空内容／`e.message`），由纯函数 `free_pool_failure_message(reasons, action)` 拼出「通道名 + 真实状态码 + 后续动作」；零原因时明说「没有可用通道」而不是甩超时。同时把手工探测固化成可重复命令 `cargo test --lib -j 1 free_pool_live_check -- --ignored --nocapture`（三探：pollinations 目录／pollinations chat／OVH chat，只打印不断言——免费池全挂是常态，断言会让用例常红） |
 
 ---
 
