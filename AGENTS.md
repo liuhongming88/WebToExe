@@ -20,6 +20,7 @@
 - **环境依赖型 flaky（本地端口 / 网络 / 时序）**：第一反应是「单跑验证」，不是读日志推理。一句话定论的事别串行等。
 - **判断要不要采纳的大块改动**（如并行会话留下的几千行）：**并行挂上所有能自动验证的检查**（`npx vue-tsc --noEmit`、`npm run test`、`cargo test --all-targets -j 1`），同时派子代理做人工分析。谁先到都行，但别串行等。**注意 `--all-targets` 必须加 `-j 1`**：默认并行编译所有 bin+test 内存峰值高，会让 rustc 崩（真机 12-11：`gateway_smoke` rustc panic + 若干 crate 只有 .rmeta 无 .rlib，报「required in rlib format but not found」）；`-j 1` 串行编译可稳定跑完。**打包同理会爆**（真机 12-17：`tauri build` 并行编译 `wte_ws_serve`/`wte_sign`/`verify_gateway_fix` 等 bin，`rustc-LLVM ERROR: out of memory` → exit `0xc000001d`），`build-release.ps1` 已内置 `CARGO_BUILD_JOBS=1`。
 - 提交前最少三关：`vue-tsc` 0 错误、vitest 全绿、`cargo test` 全绿。原先四个环境依赖型 flaky 已全部修复（2026-12-07/08：串行化 + 端口就绪等待 + 上游不可用跳过）：`gateway::video_api` 本地端口抢占、`commands::connectors` node 子进程并发争用、`tests::gateway_smoke` 外部免费模型 502/429、`plugin_runtime` 进程池 LRU 被跨模块真实 spawn 测试污染。
+- **`#[ignore]` 必须带分类前缀**：`requires-net`（外网/免费池/本地网关）、`requires-toolchain`（真实编译器/node/npx/uv/引擎二进制）、`requires-local-ui`（本机软件/可见窗口/外部样本）、`manual-probe`（人工探针）、`stale`（不可复现待删）。门禁 `app/tests/ignored-taxonomy.spec.ts`；按类跑用 `app/scripts/run_ignored.ps1 -Category requires-net`（`-List` 只看清单，`stale` 只登记不执行）。
 - **并行测试的两个根因锁**：`test_guard::toolchain()`（真实 g++/rustc）与 `test_guard::node()`（真实 node 子进程，含 `plugin_runtime::pool_test_guard()` 内联持锁）。凡新增「真起编译器 / 真起 node / 真强杀进程」的用例，必须拿对应锁；加锁顺序固定 `toolchain → node → pool`，否则 abort 用例的白名单强杀（含 `node.exe`）会在并行时打死后者的子进程（表现为「提前退出、stderr 为空」）。
 
 ## 2.5 Windows FFI 边界（硬性核对，防静默 bug）

@@ -1349,7 +1349,7 @@ mod tests {
     /// 第二段（联网）：按该档首选顺序真打一发，量首字延迟
     ///   —— 证明这些候选真能跑，而不是纸面排序。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: 真实打一发量首字延迟"]
     async fn economy_report() {
         use crate::route::complexity::{score, tier_for, ModelTier, RouteContext};
 

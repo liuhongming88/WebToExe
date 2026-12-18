@@ -544,7 +544,7 @@ mod win_tests {
     /// 真机探针：需要先打开一个记事本窗口。默认 ignore，手动 `--ignored --nocapture` 跑。
     /// 只输出脱敏统计（节点数/role 分布/ref 绑定率），绝不打印控件 name 文本。
     #[test]
-    #[ignore = "需要可见记事本窗口，手动运行"]
+    #[ignore = "requires-local-ui: 需要可见记事本窗口，手动运行"]
     fn probe_notepad_snapshot() {
         let r = match snapshot("Notepad", false, None, None) {
             Ok(r) => r,
@@ -579,7 +579,7 @@ mod win_stale_tests {
     /// 真机探针：STALE_REF 安全失败——对不存在的元素执行 invoke，必须报 STALE_REF 而非乱点。
     /// 需要先打开记事本；`--ignored` 手动运行。
     #[test]
-    #[ignore = "需要可见记事本窗口，手动运行"]
+    #[ignore = "requires-local-ui: 需要可见记事本窗口，手动运行"]
     fn probe_stale_ref_fails_safe() {
         let r = match snapshot("Notepad", false, None, None) {
             Ok(r) => r,

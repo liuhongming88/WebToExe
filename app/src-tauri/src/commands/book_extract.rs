@@ -686,7 +686,7 @@ mod tests {
     /// 人工回归：外部样本（WPS 生成）走完整 book_extract 文本装载链路。
     /// 样本不存在则跳过。
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要 WPS 生成的外部样本"]
     fn load_text_reads_external_office_samples() {
         let dir = std::env::temp_dir().join("wte-office-external");
         let xlsx = dir.join("wps.xlsx");

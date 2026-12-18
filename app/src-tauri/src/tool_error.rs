@@ -472,7 +472,7 @@ mod ab_network {
     }
 
     #[tokio::test]
-    #[ignore = "真实编译器 + 外网模型，手动执行：cargo test --lib structured_vs_raw_ab -- --ignored --nocapture"]
+    #[ignore = "requires-toolchain: 真实编译器 + 外网模型，手动执行：cargo test --lib structured_vs_raw_ab -- --ignored --nocapture"]
     async fn structured_vs_raw_ab() {
         let port = 18901u16;
         if start_server_with_limits(port, port, Some((100, 500_000)))

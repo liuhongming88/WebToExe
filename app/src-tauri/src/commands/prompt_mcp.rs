@@ -420,7 +420,7 @@ mod tests {
     /// 联网实测（#[ignore]）：确认 prompt_search 经真实 MCP 端点返回结果。
     /// 手动跑：cargo test --lib prompt_mcp::tests::live_prompt_search -- --ignored
     #[tokio::test]
-    #[ignore = "需联网，本地手动执行验证"]
+    #[ignore = "requires-net: 需联网，本地手动执行验证"]
     async fn live_prompt_search() {
         let r = prompt_search("code review".into(), Some(3), None, None, None, None)
             .await

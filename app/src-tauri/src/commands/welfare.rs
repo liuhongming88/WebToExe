@@ -1678,7 +1678,7 @@ mod tests {
     /// 联网手动实测（默认 ignore，不进常规单测）：
     /// `cargo test --lib welfare_live -- --ignored --nocapture`
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: 联网手动实测福利页"]
     async fn welfare_live_probe_all() {
         let client = http_client().unwrap();
         let list = builtin_campaigns();
@@ -1937,7 +1937,7 @@ mod tests {
     /// 起一个进程内网关（token 自匹配）→ 抓 3 家官方页 → 喂本地免费池 LLM 提取 JSON。
     /// 全链路「抓网页 → LLM 提取 JSON → 解析」逐源打印；解析失败不失败测试（只告警）。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: 抓网页 + 本地免费池 LLM 提取"]
     async fn radar_live_scan_all() {
         use crate::gateway::{gateway_token, start_server_with_limits};
         let port = 18901u16;
@@ -2004,7 +2004,7 @@ mod tests {
     /// `cargo test --lib radar_live_tier2 -- --ignored --nocapture`
     /// 验证：DeepSeek / 硅基流动 → stage="regex"（Tier2 命中）→ ≤5s → 产出 ≥1 条。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: Tier2 真机闭环（DeepSeek/硅基流动）"]
     async fn radar_live_tier2_closed_loop() {
         let mut any_ok = false;
         for (id, url) in RADAR_SOURCES {

@@ -1673,7 +1673,7 @@ mod tests {
     /// 端到端冒烟（真实 npx + 真实项目目录，需网络；默认 ignored，手动跑）：
     /// `cargo test --lib mcp_presets::tests::analyze_real_project_smoke -- --ignored --nocapture`
     #[test]
-    #[ignore = "需要真实 npx/网络与真实项目目录"]
+    #[ignore = "requires-toolchain: 需要真实 npx/网络与真实项目目录"]
     fn analyze_real_project_smoke() {
         let root = Path::new(r"D:\WebToExe 工业级多智能体工作台\app\src");
         if !root.is_dir() {
@@ -1694,7 +1694,7 @@ mod tests {
     /// Graphify 真实链路（本机已装 uv 或 graphifyy 才跑；无依赖自动跳过）：
     /// `cargo test --lib mcp_presets::tests::analyze_real_graphify_smoke -- --ignored --nocapture`
     #[test]
-    #[ignore = "需要本机 graphifyy/uv、联网安装与真实项目目录"]
+    #[ignore = "requires-toolchain: 需要本机 graphifyy/uv、联网安装与真实项目目录"]
     fn analyze_real_graphify_smoke() {
         let root = Path::new(r"D:\WebToExe 工业级多智能体工作台\app");
         if !root.is_dir() {

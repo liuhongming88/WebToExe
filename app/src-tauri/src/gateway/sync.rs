@@ -493,7 +493,7 @@ mod tests {
     /// 真机手动验证：拉真实免费目录 + 1-token 探活 + 落盘入池。
     /// 跑法：`cargo test --lib real_free_catalog_sync -- --ignored --nocapture`
     #[tokio::test]
-    #[ignore = "依赖外网与免费池，手动执行：cargo test --lib real_free_catalog_sync -- --ignored --nocapture"]
+    #[ignore = "requires-net: 依赖外网与免费池，手动执行：cargo test --lib real_free_catalog_sync -- --ignored --nocapture"]
     async fn real_free_catalog_sync() {
         let log = CruiseLog::new();
         let report = sync_free_models_locked(&log).await;

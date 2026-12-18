@@ -3063,7 +3063,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
     /// 无法复现 → 标 `#[ignore]` 只在本地手动跑（`cargo test -- --ignored`），
     /// 不进入核心测试套件。插件目录不存在时打印警告跳过，不硬断。
     #[test]
-    #[ignore]
+    #[ignore = "requires-toolchain: 依赖本地 node + 已安装 linter-win32 插件"]
     fn linter_win32_real_call() {
         let Some(base) = std::env::var_os("APPDATA") else {
             eprintln!("[SKIP] 无 APPDATA，跳过 linter-win32 真实调用");

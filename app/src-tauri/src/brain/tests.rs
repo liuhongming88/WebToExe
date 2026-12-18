@@ -804,7 +804,7 @@
     /// 需本地免 Key 网关在线（auto_discover 8787-8791，内嵌网关开应用即在线），
     /// 验证「网关顺延到任意端口（含 8788）意图拆解依然正常」。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: 需本地免 Key 网关在线 + 外网免费模型"]
     async fn free_pool_intent_live_composite() {
         let req = "先分析项目，再写个大屏";
         let r = free_pool_intent(req, None).await;
@@ -851,7 +851,7 @@
     /// V9.0 独立验收：隔离本机开发网关状态，在独立端口跑真实模型意图矩阵。
     /// 手动跑：cargo test --lib brain::tests::free_pool_intent_live_v9_matrix -- --ignored --nocapture
     #[tokio::test]
-    #[ignore = "依赖外网与免费池，按需手动执行"]
+    #[ignore = "requires-net: 依赖外网与免费池，按需手动执行"]
     async fn free_pool_intent_live_v9_matrix() {
         use crate::gateway::start_server_with_limits;
 
@@ -2017,7 +2017,7 @@ int add(int a, int b){ return a + b; }
     /// 期望主脑表现（真实智商验证）：先感知发现项目为空（list_dir / 空项目状态标记），
     /// 然后主动 `ask_user` 问「当前项目为空，是否从零写一个贪吃蛇」；我们自动回答
     /// 「从零写一个贪吃蛇」，主脑应继续 write_file → 编译。全程事件流打到 stderr 作为真实日志。
-    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[ignore = "requires-net: 真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
     #[tokio::test(flavor = "multi_thread")]
     async fn e2e_scene_a_perception_rescue() {
         if !local_gateway_alive().await {
@@ -2085,7 +2085,7 @@ int add(int a, int b){ return a + b; }
     /// 用户说「在现有的贪吃蛇代码上加个得分显示」。主脑无法判断哪个是贪吃蛇
     /// （真实歧义，互斥分支），应走感知（list_dir）→ ask_user 问「改哪个文件」。
     /// 自动回答「game.cpp」，主脑应据此继续。
-    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[ignore = "requires-net: 真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
     #[tokio::test(flavor = "multi_thread")]
     async fn e2e_scene_a2_ambiguous_perception_ask() {
         if !local_gateway_alive().await {
@@ -2165,7 +2165,7 @@ int add(int a, int b){ return a + b; }
     /// 两层证据：
     ///  1) 单元：直接喂编译错误特征 → recall_fix 命中并返回修复要点；
     ///  2) 集成：真实跑主脑修复坏项目（缺 <vector>），观察是否最终编译成功。
-    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[ignore = "requires-net: 真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
     #[tokio::test(flavor = "multi_thread")]
     async fn e2e_scene_b_memory_recall() {
         if !local_gateway_alive().await {
@@ -2232,7 +2232,7 @@ int add(int a, int b){ return a + b; }
 
     /// 场景C：断点续传与缝合 —— 拿半截「500 行数据大屏」HTML（抓取被故意打断、缺闭合标签），
     /// 调 Refiner API 缝合，验证补全闭合标签（</body></html>）后能被下游消费（code_needs_refine 判完整）。
-    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[ignore = "requires-net: 真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
     #[tokio::test(flavor = "multi_thread")]
     async fn e2e_scene_c_refine_suture() {
         if !local_gateway_alive().await {
@@ -2422,7 +2422,7 @@ body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px soli
     /// 断言会让测试永远红。要回答的问题是「现在还能不能用、挂在哪一步」。
     /// 2026-12-18 用同一套探测得出的结论见 `docs/ROADMAP.md` F1/F2。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: 免费池真实可用性探测（需外网）"]
     async fn free_pool_live_check() {
         let client = match reqwest::Client::builder()
             .no_proxy()

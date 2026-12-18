@@ -556,7 +556,7 @@ mod tests {
     /// 真实 g++ 报「std::cout 不是 std 成员」→ 补丁器修正 → 真实 g++ 编译通过。
     /// 这条是「看效果」的证据：证明补丁出来的文本是**真能编过的代码**，不是字符串拼接好看。
     #[test]
-    #[ignore]
+    #[ignore = "requires-toolchain: 真实 g++ 编译验证"]
     fn real_gpp_error_is_fixed_end_to_end() {
         let gpp = std::env::var("WTE_GPP")
             .unwrap_or_else(|_| r"C:\Qt\Tools\mingw1120_64\bin\g++.exe".to_string());

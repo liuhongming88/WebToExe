@@ -3177,7 +3177,7 @@ mod tests {
     /// 对真实仓库 WebToExeLhm/min-gw 跑一键安装：该仓库把 prompt.md / manifest.json
     /// 作为 4.6.1 发行版附件发布，应走「Release 附件」分支安装成功。
     #[tokio::test]
-    #[ignore = "需要联网访问 Gitee"]
+    #[ignore = "requires-net: 需要联网访问 Gitee"]
     async fn live_gitee_install_mingw_repo() {
         let meta = install_skill_from_gitee("WebToExeLhm".to_string(), "min-gw".to_string())
             .await
@@ -3195,7 +3195,7 @@ mod tests {
 
     /// 联网实测（默认忽略）：搜索 API 连通性（匿名被限流返回空列表也算链路正常）
     #[tokio::test]
-    #[ignore = "需要联网访问 Gitee"]
+    #[ignore = "requires-net: 需要联网访问 Gitee"]
     async fn live_gitee_search() {
         let r = search_gitee_skills("WebToExeLhm-Skill".to_string()).await;
         assert!(r.is_ok(), "搜索请求失败：{:?}", r.err());
@@ -3268,7 +3268,7 @@ mod tests {
     /// 走 `get_skills` → `list_skill_assets` → `read_skill_asset` 全链路，打印卡片元信息、
     /// 资料清单与 references/harmonyos.md 正文，作为「主脑能读懂多文件结构」的可核验证据。
     #[tokio::test]
-    #[ignore = "需要本机已安装 dev-expert-pro 技能包"]
+    #[ignore = "requires-local-ui: 需要本机已安装 dev-expert-pro 技能包"]
     async fn live_dev_expert_pro_package() {
         let all = get_skills().await.unwrap();
         let card = all
@@ -3295,7 +3295,7 @@ mod tests {
     /// 真机验收（uizze-ui）：安装到 %APPDATA%\WebToExeLhm\skills 后，
     /// 卡片要显示 metadata.displayName/version，references/ 子资料要能读出来。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要本机已安装 uizze-ui 技能包"]
     async fn live_uizze_ui_package() {
         let all = get_skills().await.unwrap();
         let card = all

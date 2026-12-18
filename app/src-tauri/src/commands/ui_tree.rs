@@ -668,7 +668,7 @@ mod tests {
     /// 无桌面会话/无 UIA 的 CI 环境会得到 0，此时跳过不误报。
     #[cfg(windows)]
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要真实桌面会话与 UIA"]
     fn g01_snapshot_real() {
         let snap =
             crate::commands::ui_tree_win::snapshot("", false, None, None).expect("UIA 快照应成功");

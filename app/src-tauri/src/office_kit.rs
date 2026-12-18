@@ -1007,7 +1007,7 @@ mod tests {
     /// 人工回归：生成三类样本到临时目录，供人工用 Office/WPS 真正打开验证。
     /// 默认忽略；跑 `cargo test office_kit::emit_samples_for_verification -- --ignored --nocapture`。
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 生成样本供人工用 Office/WPS 打开验证"]
     fn emit_samples_for_verification() {
         let dir = std::env::temp_dir().join("wte-office-samples");
         let _ = std::fs::create_dir_all(&dir);
@@ -1132,7 +1132,7 @@ mod tests {
     /// 人工回归：读取「外部工具生成」的真实样本（openpyxl / WPS），验证兼容 sharedStrings 与真实版式。
     /// 样本由 `%TEMP%\wte-office-external` 提供，文件不存在则跳过。
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要外部工具生成的真实样本（%TEMP%/wte-office-external）"]
     fn read_external_samples_for_verification() {
         let dir = std::env::temp_dir().join("wte-office-external");
         let xlsx = dir.join("openpyxl.xlsx");

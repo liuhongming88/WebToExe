@@ -1275,7 +1275,7 @@ mod tests {
     /// 探针：确认种子在活仓库上真的能命中目标文件（排除「种子为空导致模型失明」）。
     /// 目标必须是**已跟踪**文件（沙箱是 git clone 的 HEAD，未跟踪新文件不在其中）。
     #[test]
-    #[ignore = "探针：需要活仓库源码，人工触发"]
+    #[ignore = "manual-probe: 探针：需要活仓库源码，人工触发"]
     fn probe_seed_matches_target_on_live_repo() {
         let Some(repo) = crate::evolve::sandbox::live_repo_root() else {
             eprintln!("[PROBE] 无活仓库");
@@ -1292,7 +1292,7 @@ mod tests {
 
     /// 真实冒烟①：模型可达性（需网络）。`WTE_EVOLVE_SMOKE=1` 时才跑。
     #[tokio::test]
-    #[ignore = "真实冒烟：需要在线模型，WTE_EVOLVE_SMOKE=1"]
+    #[ignore = "requires-net: 真实冒烟：需要在线模型，WTE_EVOLVE_SMOKE=1"]
     async fn smoke_llm_reachable() {
         if std::env::var("WTE_EVOLVE_SMOKE").as_deref() != Ok("1") {
             eprintln!("[SKIP] WTE_EVOLVE_SMOKE != 1");
@@ -1313,7 +1313,7 @@ mod tests {
     /// 真实冒烟②：完整回路（clone 沙箱 → 模型定位/读码/改码 → 自动 cargo check）。
     /// 需开发机源码 + git + node_modules + 在线模型；可能耗时数分钟。
     #[tokio::test]
-    #[ignore = "真实冒烟：clone+模型+edit+cargo check，分钟级"]
+    #[ignore = "requires-toolchain: 真实冒烟：clone+模型+edit+cargo check，分钟级"]
     async fn smoke_full_loop_real() {
         if std::env::var("WTE_EVOLVE_SMOKE").as_deref() != Ok("1") {
             eprintln!("[SKIP] WTE_EVOLVE_SMOKE != 1");

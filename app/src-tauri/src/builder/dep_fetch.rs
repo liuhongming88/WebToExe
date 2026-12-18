@@ -1612,7 +1612,7 @@ mod tests {
     /// 本机实测（默认忽略）：用真实的 `%APPDATA%/WebToExeLhm/toolchains` 跑一遍扫描，
     /// 断言工具链/SDK 目录不会给 Hello World 产出任何 -I / -L / -l。
     #[test]
-    #[ignore = "需要本机真实 toolchains 目录"]
+    #[ignore = "requires-toolchain: 需要本机真实 toolchains 目录"]
     fn real_toolchains_root_yields_no_args() {
         let root = super::toolchains_root();
         if !root.is_dir() {

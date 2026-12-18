@@ -824,7 +824,7 @@ mod tests {
     /// 真实打点（默认 ignore，`WTE_LIVE=1` 才联网）：对免费池前几个模型做真工具探测，
     /// 打印「支持 / 不支持」，为「Agent 专用池」提供实测依据。
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-net: 真实工具探测（WTE_LIVE=1 才联网）"]
     async fn live_toolprobe_report() {
         if std::env::var("WTE_LIVE").is_err() {
             eprintln!("跳过：需要 WTE_LIVE=1");

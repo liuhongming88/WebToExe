@@ -1141,7 +1141,7 @@ mod tests {
     /// 导致「明明装了却 found=false」（真机 12-11 复现）。此测防回归。
     #[cfg(windows)]
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要本机已安装 CorelDRAW"]
     fn software_find_live_coreldraw() {
         let r = exec_software_find("CorelDRAW").unwrap();
         assert!(r.found, "本机应装有 CorelDRAW，但 software_find 未命中（matches={})", r.matches.len());

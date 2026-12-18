@@ -506,7 +506,7 @@ int add(int a, int b) { return a + b; }
     /// 提取 → 落盘 → 递归收集 → 真实 g++。默认 ignore，手动触发：
     ///   WTE_REPLY_FILE=/tmp/reply.txt cargo test --lib live_gateway_reply -- --ignored --nocapture
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires-toolchain: 需要 WTE_REPLY_FILE + 真实 g++"]
     async fn live_gateway_reply_pipeline() {
         let Ok(reply_path) = std::env::var("WTE_REPLY_FILE") else {
             eprintln!("[skip] 未设置 WTE_REPLY_FILE");

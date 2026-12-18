@@ -1148,7 +1148,7 @@ mod real_model_e2e {
     use crate::gateway::{gateway_token, start_server_with_limits};
 
     #[tokio::test]
-    #[ignore = "依赖外网与免费池，手动执行：cargo test --lib real_model_chat_roundtrip -- --ignored"]
+    #[ignore = "requires-net: 依赖外网与免费池，手动执行：cargo test --lib real_model_chat_roundtrip -- --ignored"]
     async fn real_model_chat_roundtrip() {
         let port = 18899u16;
         let started = start_server_with_limits(port, port, Some((50, 200_000))).await;
@@ -1199,7 +1199,7 @@ mod real_model_e2e {
     /// 现象解读：若返回 tool_calls 为空，说明该免费模型不支持工具调用，
     /// 前端会走「代码块文本」降级链，而不是假装成功。
     #[tokio::test]
-    #[ignore = "依赖外网与免费池，手动执行：cargo test --lib real_model_tool_call_roundtrip -- --ignored"]
+    #[ignore = "requires-net: 依赖外网与免费池，手动执行：cargo test --lib real_model_tool_call_roundtrip -- --ignored"]
     async fn real_model_tool_call_roundtrip() {
         let port = 18900u16;
         if start_server_with_limits(port, port, Some((50, 200_000)))

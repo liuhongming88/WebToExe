@@ -288,7 +288,7 @@ mod tests {
     /// 跑一次 probe_artifact，验证「产物可启动」结论——即差距清单 G07 的验收口径。
     /// 缺 mspaint.exe（极简/Server 版）时跳过，不误报失败。
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要本机真实产物可启动（缺 mspaint 的环境自动跳过）"]
     fn g07_probe_real_artifact_startable() {
         let exe = std::path::Path::new(r"C:\Windows\System32\mspaint.exe");
         if !exe.is_file() {

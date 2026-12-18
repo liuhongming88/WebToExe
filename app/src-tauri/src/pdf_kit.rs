@@ -83,7 +83,7 @@ mod tests {
     /// 人工回归：读取真实 PDF（放 `%TEMP%\wte-pdf-samples\sample.pdf`），样本不存在则跳过。
     /// 跑法：`cargo test pdf_kit::tests::read_external_pdf_sample -- --ignored --nocapture`
     #[test]
-    #[ignore]
+    #[ignore = "requires-local-ui: 需要真实 PDF 样本（%TEMP%/wte-pdf-samples/sample.pdf）"]
     fn read_external_pdf_sample() {
         let p = std::env::temp_dir()
             .join("wte-pdf-samples")

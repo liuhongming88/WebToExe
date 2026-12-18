@@ -898,7 +898,7 @@ mod tests {
 
     /// 实测：真实网址拉取 + 提取（需网络，手动跑：cargo test --lib -- --ignored ui_cloner_live）
     #[test]
-    #[ignore]
+    #[ignore = "requires-net: 真实网址拉取（需网络）"]
     fn ui_cloner_live_url_fetch() {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let out = rt.block_on(extract_from_url("https://www.tailwindcss.com"));

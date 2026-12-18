@@ -714,7 +714,7 @@ mod tests {
     /// 真引擎 E2E：需要 resources/bin/wte_hunter.exe 在位 + 外网。
     /// `cargo test --lib wte_live -- --ignored --nocapture` 手动触发。
     #[test]
-    #[ignore = "需要 WTE 引擎 二进制 + 外网，按需手动跑"]
+    #[ignore = "requires-toolchain: 需要 WTE 引擎 二进制 + 外网，按需手动跑"]
     fn wte_live_fetch_example_com() {
         let bin = resolve_binary().expect("resources/bin/ 下没有 wte_hunter.exe");
         let r = fetch_with_engine(&bin, "https://example.com", None, None, "markdown", 10)
@@ -733,7 +733,7 @@ mod tests {
     /// 命令层 Demo：直接调 `wte_fetch` 这个 IPC 命令本身（= 主脑 tool_call 打到后端的同一入口），
     /// 走完「定位二进制 → 起 CLI → 抽标题 → 结构化返回」全链。
     #[tokio::test]
-    #[ignore = "需要 WTE 引擎 二进制 + 外网，按需手动跑"]
+    #[ignore = "requires-toolchain: 需要 WTE 引擎 二进制 + 外网，按需手动跑"]
     async fn wte_fetch_command_demo() {
         let r = wte_fetch(
             "https://example.com".to_string(),

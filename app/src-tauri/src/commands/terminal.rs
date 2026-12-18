@@ -368,7 +368,7 @@ mod tests {
     /// 真机排查钩子：在任意目录（如真实项目根）启动 PTY，打印首屏输出与退出码。
     /// 用法：`WTE_PTY_ROOT="C:/.../proj_xxx" cargo test --lib probe_real_root -- --ignored --nocapture`
     #[test]
-    #[ignore = "需要真实目录：设 WTE_PTY_ROOT 后加 --ignored 运行"]
+    #[ignore = "manual-probe: 需要真实目录：设 WTE_PTY_ROOT 后加 --ignored 运行"]
     fn probe_real_root() {
         use std::time::{Duration, Instant};
 
