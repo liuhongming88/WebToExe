@@ -217,6 +217,76 @@ export function kidProgressStep(input: {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// 🧪 两分钟自检 + 🎈 玩完反思
+//
+// 自检解决「做好了但没法玩、字太小、点按钮没反应」这类只有玩过才发现的问题；
+// 反思解决「做完就忘」——让孩子说出好玩在哪、卡在哪、下次加什么。两者都只做加法，
+// 不改变主循环：自检就是一条普通指令，反思只落本地记录（家长可回看，不上传）。
+// ---------------------------------------------------------------------------
+
+/** 做好后的自检清单（孩子点一下，AI 按这份清单过一遍） */
+export const KID_SELF_CHECK_ITEMS = [
+  "点「开始」能进游戏，按钮有反应",
+  "字看得清，颜色不刺眼",
+  "得分 / 输赢有提示，不会卡住",
+  "声音能关掉（本来就没声音也行）",
+] as const;
+
+/** 两分钟自检提示词（纯函数，可单测）：只自检、不重写，有问题只改必要的几行 */
+export function kidSelfCheckPrompt(idea: string): string {
+  const what = String(idea ?? "").trim() || "刚做好的小游戏";
+  return [
+    `帮我把「${what}」做一次两分钟自检，只看这 ${KID_SELF_CHECK_ITEMS.length} 件事：`,
+    ...KID_SELF_CHECK_ITEMS.map((s, i) => `${i + 1}. ${s}`),
+    "只改确实有问题的几行，不要重写整个游戏；都正常就用一句话告诉我都正常。",
+  ].join("\n");
+}
+
+/** 玩完反思三问：好玩在哪 / 卡在哪 / 下次加什么 */
+export const KID_REFLECT_QUESTIONS = [
+  "这个游戏哪里最好玩？",
+  "哪里让你卡住或者不开心？",
+  "下次想给它加什么新东西？",
+] as const;
+
+export interface KidReflection {
+  /** unix 毫秒 */
+  at: number;
+  /** 玩的哪个游戏 */
+  game: string;
+  /** 三问的回答（可为空串，不强制填） */
+  answers: string[];
+}
+
+/** 只保留最近 limit 条（纯函数，可单测）：按时间倒序，坏数据不至于无限涨 */
+export function trimReflections(list: KidReflection[], limit = 20): KidReflection[] {
+  return [...list].sort((a, b) => b.at - a.at).slice(0, Math.max(0, limit));
+}
+
+const LS_REFLECT = "webtoexe.kidmode.reflections";
+
+/** 读本地反思记录（损坏当空，绝不阻断儿童界面） */
+export function readReflections(): KidReflection[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_REFLECT) ?? "[]");
+    return Array.isArray(raw) ? trimReflections(raw as KidReflection[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 追加一条反思并落盘，返回最新列表 */
+export function appendReflection(game: string, answers: string[]): KidReflection[] {
+  const list = trimReflections([{ at: Date.now(), game, answers }, ...readReflections()]);
+  try {
+    localStorage.setItem(LS_REFLECT, JSON.stringify(list));
+  } catch {
+    // 存储失败不影响本次记录在内存里可见
+  }
+  return list;
+}
+
 export const useKidmodeStore = defineStore("kidmode", {
   state: () => ({
     // 冷启动默认专业模式；App.vue 会读启动模式记忆，上次用儿童模式时自动调 set(true) 恢复
@@ -225,6 +295,8 @@ export const useKidmodeStore = defineStore("kidmode", {
     themeColor: readTheme(),
     // 🔊 音效开关（本地持久化，默认开）：教室 / 夜里可以关掉
     sound: readSound(),
+    // 🎈 玩完反思记录（本地持久化，家长可回看）
+    reflections: readReflections(),
   }),
   actions: {
     async toggle(): Promise<void> {
@@ -247,6 +319,10 @@ export const useKidmodeStore = defineStore("kidmode", {
       } catch {
         // 存储失败不影响本次换色
       }
+    },
+    /** 🎈 玩完反思：写入记录（只留最近 20 条，家长可回看） */
+    saveReflection(game: string, answers: string[]): void {
+      this.reflections = appendReflection(game, answers);
     },
     async set(on: boolean): Promise<void> {
       this.enabled = on;

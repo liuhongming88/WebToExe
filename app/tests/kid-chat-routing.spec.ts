@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { kidShouldBuild, kidTopicWord, KID_LEARNING_TOPICS, withLearningTopic } from "../src/stores/kidmode";
+import { kidShouldBuild, kidTopicWord, KID_LEARNING_TOPICS, withLearningTopic, kidSelfCheckPrompt, KID_SELF_CHECK_ITEMS, KID_REFLECT_QUESTIONS, trimReflections, appendReflection, readReflections } from "../src/stores/kidmode";
 import { isRetiredSite, RETIRED_SITE_IDS } from "../src/stores/webchat";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
@@ -134,5 +134,66 @@ describe("儿童模式 · 学什么（知识承载）", () => {
     expect(KID).toContain("withLearningTopic(");
     expect(KID).toContain("learningTopic");
     expect(tpl).toContain("想学点什么");
+  });
+});
+
+describe("儿童模式 · 两分钟自检", () => {
+  it("自检提示词带齐清单项，且明确「只修必要的、不重写」", () => {
+    const p = kidSelfCheckPrompt("打地鼠游戏");
+    expect(p).toContain("打地鼠游戏");
+    for (const item of KID_SELF_CHECK_ITEMS) expect(p).toContain(item);
+    expect(p).toContain("不要重写整个游戏");
+    expect(p).toContain("只改确实有问题的几行");
+  });
+
+  it("没记住上次想法时用中性描述，不出现空书名号", () => {
+    const p = kidSelfCheckPrompt("");
+    expect(p).toContain("刚做好的小游戏");
+    expect(p).not.toContain("「」");
+  });
+
+  it("儿童界面挂上自检按钮，并把上次的想法传进提示词", () => {
+    expect(tpl).toContain("两分钟自检");
+    expect(KID).toContain("kidSelfCheckPrompt(");
+    expect(KID).toContain("lastIdea");
+  });
+});
+
+describe("儿童模式 · 玩完反思", () => {
+  it("三问覆盖「好玩 / 卡住 / 下次加什么」", () => {
+    expect(KID_REFLECT_QUESTIONS).toHaveLength(3);
+    expect(KID_REFLECT_QUESTIONS[0]).toContain("好玩");
+    expect(KID_REFLECT_QUESTIONS[1]).toContain("卡住");
+    expect(KID_REFLECT_QUESTIONS[2]).toContain("加什么");
+  });
+
+  it("trimReflections 按时间倒序并截断（坏数据不会无限涨）", () => {
+    const list = Array.from({ length: 25 }, (_, i) => ({
+      at: i,
+      game: `g${i}`,
+      answers: ["a"],
+    }));
+    const out = trimReflections(list, 20);
+    expect(out).toHaveLength(20);
+    expect(out[0].at).toBe(24);
+    expect(out[19].at).toBe(5);
+    expect(trimReflections(list, 0)).toHaveLength(0);
+  });
+
+  it("appendReflection 落盘后能读回，且只留最近 20 条", () => {
+    localStorage.removeItem("webtoexe.kidmode.reflections");
+    for (let i = 0; i < 22; i += 1) appendReflection(`游戏${i}`, ["好玩", "", ""]);
+    const got = readReflections();
+    expect(got).toHaveLength(20);
+    expect(got[0].game).toBe("游戏21");
+    expect(readReflections()[0].answers[0]).toBe("好玩");
+  });
+
+  it("儿童界面在玩过之后展示反思卡片（含保存与跳过）", () => {
+    expect(KID).toContain("startReflect(");
+    expect(KID).toContain("saveReflection(");
+    expect(tpl).toContain("玩完想一想");
+    expect(tpl).toContain("记下来");
+    expect(tpl).toContain("先不写");
   });
 });

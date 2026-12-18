@@ -20,9 +20,12 @@ import {
   contrastText,
   KID_LEARNING_TOPICS,
   KID_PALETTE,
+  KID_REFLECT_QUESTIONS,
+  KID_SELF_CHECK_ITEMS,
   KID_STEPS,
   kidCompoundNotice,
   kidProgressStep,
+  kidSelfCheckPrompt,
   kidShouldBuild,
   shade,
   softBg,
@@ -231,6 +234,7 @@ async function openBuiltinGame() {
     }
     builtinGameHtml.value = p.text;
     builtinGameOpen.value = true;
+    startReflect("数学王国大冒险");
   } catch (e) {
     toast.push("游戏还没准备好，请稍后再试～", 3000);
     console.warn("openBuiltinGame failed", errMsg(e));
@@ -745,6 +749,8 @@ async function dispatch() {
     return;
   }
   noticeText.value = "";
+  // 记住这次的想法：做好后的「两分钟自检」要知道检查的是哪个作品
+  lastIdea.value = draft.value.trim();
   playMagicSfx();
   // 💬 先分清「聊天」和「做东西」：
   //   - 纯闲聊 / 问答（你好、为什么天是蓝的、我有点难过…）→ 免费池直接回话，不建项目、不编译、不占网页 AI；
@@ -819,6 +825,8 @@ async function play(a: Artifact) {
   launching.value = a.path;
   try {
     await api.runArtifact(root, a.path);
+    // 玩完回来可以想一想：三问记录到本地，家长也能回看
+    startReflect(a.name.replace(/\.exe$/i, ""));
     try {
       await getCurrentWindow().minimize();
     } catch {
@@ -906,6 +914,36 @@ watch(stepNow, (now, prev) => {
   }
 });
 
+// —— 🧪 两分钟自检：做好后按清单过一遍（只修必要的地方，不重写）——
+const lastIdea = ref("");
+const madeReady = computed(() => agent.phase === "success" || build.stage === "done");
+const selfCheckItems = KID_SELF_CHECK_ITEMS;
+function selfCheck() {
+  if (busy.value || repairing.value) return;
+  draft.value = kidSelfCheckPrompt(lastIdea.value);
+  playMagicSfx();
+  void dispatch();
+}
+
+// —— 🎈 玩完反思：玩过之后三问，记录落本地（家长可回看，不上传）——
+const reflectGame = ref("");
+const reflectAnswers = ref(["", "", ""]);
+const reflectQuestions = KID_REFLECT_QUESTIONS;
+function startReflect(name: string) {
+  reflectGame.value = name;
+  reflectAnswers.value = ["", "", ""];
+}
+function saveReflect() {
+  const answers = reflectAnswers.value.map((s) => s.trim());
+  if (!answers.some(Boolean)) {
+    toast.push("随便写一句也可以呀～", 2500);
+    return;
+  }
+  kid.saveReflection(reflectGame.value, answers);
+  toast.push("记下来啦！下次做游戏可以翻出来看看～", 3000);
+  reflectGame.value = "";
+}
+
 // —— 😕 没做出来：一句话 + 一个「再试一次」，不露报错 ——
 const failed = ref(false);
 const lastTry = ref("");
@@ -986,6 +1024,13 @@ const kidBotFace = computed(() => {
         <div class="kid-eyebrow"><LineIcon name="sparkle" :size="15" />W 星球 · 创造乐园</div>
         <h1 class="hello">你好呀，小小创造家！👋</h1>
         <p class="ask" :class="{ done: celebrate || agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
+        <!-- 🧪 两分钟自检：做好后点一下，AI 按清单检查「能玩吗 / 看得清吗 / 有反馈吗」 -->
+        <div v-if="madeReady" class="kid-selfcheck">
+          <button class="selfcheck-btn" :disabled="busy || repairing" @click.stop="selfCheck">
+            🔍 两分钟自检
+          </button>
+          <span class="selfcheck-tip">{{ selfCheckItems.join(" · ") }}</span>
+        </div>
       </div>
       <div class="welcome-side">
         <div class="welcome-note"><strong>今天想创造什么小世界？</strong><span>说出来，小 W 就把它变成能玩的游戏</span></div>
@@ -1405,6 +1450,18 @@ const kidBotFace = computed(() => {
             <LineIcon v-if="deleting !== a.path" name="trash" :size="16" /><template v-else>⏳</template>
           </button>
         </div>
+      </div>
+    </div>
+    <!-- 🎈 玩完反思：玩过之后三问，帮孩子说出好玩在哪、卡在哪、下次加什么 -->
+    <div v-if="reflectGame" class="kid-reflect">
+      <div class="rf-title">🎈 玩完想一想 · {{ reflectGame }}</div>
+      <label v-for="(q, i) in reflectQuestions" :key="q" class="rf-row">
+        <span class="rf-q">{{ q }}</span>
+        <input v-model="reflectAnswers[i]" class="rf-input" maxlength="60" placeholder="说说看～" />
+      </label>
+      <div class="rf-actions">
+        <button class="rf-save" @click.stop="saveReflect">记下来</button>
+        <button class="rf-skip" @click.stop="reflectGame = ''">先不写</button>
       </div>
     </div>
     <!-- 🧮 错题讲解 · 小棒动态图解（进位 / 退位） -->
@@ -2368,5 +2425,42 @@ const kidBotFace = computed(() => {
   width: 100%;
   border: none;
   background: #87ceeb;
+}
+
+/* 🧪 两分钟自检：做好后出现，孩子一眼看懂点哪个 */
+.kid-selfcheck {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  justify-content: center; margin: 4px 0 14px;
+}
+.selfcheck-btn {
+  padding: 10px 18px; border: none; border-radius: var(--r-lg);
+  background: linear-gradient(135deg, #7dd3fc, #22d3ee);
+  color: #083344; font-size: 15px; font-weight: 800; cursor: pointer;
+  box-shadow: 0 4px 14px #22d3ee55;
+}
+.selfcheck-btn:disabled { opacity: 0.55; cursor: default; }
+.selfcheck-tip { font-size: 12.5px; color: #6b7280; }
+
+/* 🎈 玩完反思：三问 + 记下来（不强制、可跳过） */
+.kid-reflect {
+  margin-top: 16px; padding: 16px 18px; border-radius: var(--r-lg);
+  background: #fffdf5; border: 2px dashed var(--kid-primary-light);
+}
+.rf-title { font-size: 16px; font-weight: 800; color: var(--kid-primary-deep); margin-bottom: 10px; }
+.rf-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.rf-q { flex: 0 0 210px; font-size: 14px; color: #4b5563; }
+.rf-input {
+  flex: 1; min-width: 0; padding: 9px 12px; border-radius: var(--r-sm);
+  border: 2px solid var(--kid-primary-light); background: #fff; font-size: 14px; color: #374151;
+}
+.rf-actions { display: flex; gap: 10px; margin-top: 12px; }
+.rf-save {
+  padding: 9px 18px; border: none; border-radius: 999px; cursor: pointer;
+  background: linear-gradient(135deg, var(--kid-primary), var(--kid-primary-deep));
+  color: #fff; font-weight: 700;
+}
+.rf-skip {
+  padding: 9px 16px; border: none; border-radius: 999px; cursor: pointer;
+  background: rgba(0, 0, 0, 0.06); color: #4b5563; font-weight: 600;
 }
 </style>
