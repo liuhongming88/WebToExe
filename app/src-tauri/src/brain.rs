@@ -207,12 +207,13 @@ pub struct BrainConfig {
     /// 支持）；不支持的网关忽略该字段——由 content stall 看门狗兜底，绝不无限等正文。
     #[serde(default)]
     pub disable_reasoning: bool,
-    /// **免费算力从哪来**（2026-12-17，`free_pool_mode`）：
-    /// - `direct`（默认，行为与旧版一致）：auto 模式没有任何已填 Key 的通道时，brain 层
-    ///   **直连** Pollinations / OVH 匿名端点——境外、免 Key、不过预算。
-    /// - `gateway`：同样场景改为落到**本地内嵌网关**（8787 / `auto`），免费算力由网关统一
-    ///   调度，于是预算、熔断、限流、记账、日志全部生效；境外直连退出默认链路。
-    /// 空值 / 未知值按 `direct` 处理（老 brain.json 没有这个字段也能正常读）。
+    /// **免费算力从哪来**（2026-12-17 引入，2026-12-18 翻转默认值）：
+    /// - `gateway`（默认）：auto 模式没有任何已填 Key 的通道时，落到**本地内嵌网关**
+    ///   （8787 / `auto`），免费算力由网关统一调度，预算、熔断、限流、记账、日志全部生效。
+    ///   实测依据：境外匿名池 pollinations 只剩一个推理模型且匿名 chat 400、OVH 全模型 429。
+    /// - `direct`（老行为，保留作回退）：同场景 brain 层**直连** Pollinations / OVH 匿名端点
+    ///   ——境外、免 Key、不过预算。
+    /// 空值 / 未知值一律按 `gateway` 处理（老 brain.json 没有这个字段即切到新默认）。
     #[serde(default)]
     pub free_pool_mode: String,
 }

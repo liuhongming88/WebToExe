@@ -25,13 +25,16 @@ pub enum FreePoolRoute {
 }
 
 /// 读 `free_pool_mode` 决定免费算力来源。
-/// 空值 / 未知值一律按 `Direct` —— 老 `brain.json` 没有这个字段时行为与升级前完全一致，
-/// 这也是"默认值不动"的落地方式：开关先存在，默认策略由用户自己切。
+///
+/// 2026-12-18 起**默认 `Gateway`**：本机 IP 实测 pollinations 目录只剩 `openai-fast`
+/// 一个推理模型（匿名 chat 400/402/503 抖动）、OVH 全模型 429，`Direct` 已撑不起主链路，
+/// 默认走它等于默认「等两秒 + 模板答案」。显式写 `direct` 仍可回退旧行为（开关保留，
+/// 换网络环境或池子恢复后可切回去）。
 pub fn free_pool_route(cfg: &BrainConfig) -> FreePoolRoute {
-    if cfg.free_pool_mode.trim().eq_ignore_ascii_case("gateway") {
-        FreePoolRoute::Gateway
-    } else {
+    if cfg.free_pool_mode.trim().eq_ignore_ascii_case("direct") {
         FreePoolRoute::Direct
+    } else {
+        FreePoolRoute::Gateway
     }
 }
 

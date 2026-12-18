@@ -1569,11 +1569,33 @@
         assert!(!routed.api_fallback.enabled, "降级链路不得回环");
     }
 
-    /// 默认（空值 / direct）必须与升级前**完全一致**：无 Key + auto 仍直连内置免费池。
-    /// 这条是"默认值不动"的守门测试——改了它等于擅自改产品默认体验。
+    /// 默认（空值 / 未知值）从 2026-12-18 起走本地网关：实测境外池已不可用，
+    /// 默认直连等于默认「等两秒 + 模板答案」。显式 `direct` 仍必须回退旧行为。
     #[test]
-    fn free_pool_mode_direct_keeps_overseas_direct() {
-        for mode in ["", "direct", "DIRECT"] {
+    fn free_pool_mode_defaults_to_gateway_and_direct_still_works() {
+        // 空 / 未知值 → Gateway
+        for mode in ["", "  ", "GATEWAY", "unknown-value"] {
+            let mut cfg = BrainConfig::default();
+            cfg.enabled = true;
+            cfg.base_url = String::new();
+            cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+            cfg.free_pool_mode = mode.to_string();
+            assert_eq!(
+                free_pool_route(&cfg),
+                FreePoolRoute::Gateway,
+                "mode={mode:?} 应默认走本地网关"
+            );
+            let routed = auto_route_cfg(&cfg, "写一个登录页");
+            assert!(
+                routed.base_url.starts_with("http://127.0.0.1:"),
+                "mode={mode:?} 默认必须落本地网关，实际 = {:?}",
+                routed.base_url
+            );
+            assert!(!is_free_pool(&routed), "mode={mode:?} 不得默认外跳");
+        }
+
+        // 显式 direct → 与升级前完全一致（境外直连内置免费池）
+        for mode in ["direct", "DIRECT", " Direct "] {
             let mut cfg = BrainConfig::default();
             cfg.enabled = true;
             cfg.base_url = String::new();
@@ -1609,7 +1631,7 @@
         assert!(!fb.api_fallback.enabled);
 
         // 切回 direct → 旧行为（空地址 + free-pool 标记）
-        cfg.free_pool_mode = String::new();
+        cfg.free_pool_mode = "direct".to_string();
         let fb = fallback_config(&cfg).expect("必须给出兜底");
         assert!(is_free_pool(&fb));
     }
@@ -2285,20 +2307,31 @@ body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px soli
         assert_eq!(cfg.model, "auto");
     }
 
-    /// auto 且一条已填 Key 的通道都没有 → 路由落到内置免费池（免 Key），
-    /// 不能把自动模式解析成空地址去打请求。
+    /// auto 且一条已填 Key 的通道都没有 → 不能把自动模式解析成空地址去打请求。
+    /// 2026-12-18 起默认落到本地网关（`gateway`），显式 `direct` 才回退内置免费池。
     #[test]
-    fn auto_route_without_keys_falls_back_to_free_pool() {
-        let mut cfg = BrainConfig::default();
-        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
-        cfg.providers = vec![
-            provider("p1", "https://api.example.com/v1", "", "gpt-x"),
-            provider("p2", "https://api2.example.com/v1", "", "gpt-y"),
-        ];
-        let routed = auto_route_cfg(&cfg, "帮我写个贪吃蛇");
-        assert!(is_free_pool(&routed), "无 Key 的自动择优必须落到免费池");
-        assert!(routed.base_url.is_empty());
-        assert_eq!(routed.model, FREE_POOL_MARKER);
+    fn auto_route_without_keys_never_leaves_empty_base_url() {
+        for (mode, want_free_pool) in [("", false), ("gateway", false), ("direct", true)] {
+            let mut cfg = BrainConfig::default();
+            cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+            cfg.free_pool_mode = mode.to_string();
+            cfg.providers = vec![
+                provider("p1", "https://api.example.com/v1", "", "gpt-x"),
+                provider("p2", "https://api2.example.com/v1", "", "gpt-y"),
+            ];
+            let routed = auto_route_cfg(&cfg, "帮我写个贪吃蛇");
+            if want_free_pool {
+                assert!(is_free_pool(&routed), "mode={mode:?} 应落到内置免费池");
+                assert!(routed.base_url.is_empty(), "mode={mode:?}");
+            } else {
+                assert!(!is_free_pool(&routed), "mode={mode:?} 不得外跳匿名池");
+                assert!(
+                    routed.base_url.starts_with("http://127.0.0.1:"),
+                    "mode={mode:?} 应落本地网关，实际 = {:?}",
+                    routed.base_url
+                );
+            }
+        }
     }
 
     /// 有已填 Key 的通道时，auto 路由按任务挑通道（不再吃存下来的顶层配置）。

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18 09:37",
+  "generatedAt": "2026-12-18 10:01",
   "rustTests": 1428,
   "rustIgnored": 43,
   "frontendTests": 3194,
@@ -8,9 +8,9 @@
   "toolCount": 64,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 250286,
-  "frontendLines": 121839,
-  "rustLines": 128447,
+  "codeLines": 250324,
+  "frontendLines": 121840,
+  "rustLines": 128484,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
   "gamedevSkills": 80,
@@ -18,10 +18,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1229,
-  "commitsLast7d": 82,
-  "commitsToday": 3,
+  "gitCommits": 1230,
+  "commitsLast7d": 83,
+  "commitsToday": 4,
   "recentCommits": [
+    {
+      "hash": "88da9df0",
+      "date": "2026-12-18",
+      "subject": "fix(brain): 免费池失败原因如实化 + 联网体检用例"
+    },
     {
       "hash": "788c62ec",
       "date": "2026-12-18",
@@ -66,11 +71,6 @@
       "hash": "e39759b5",
       "date": "2026-12-17",
       "subject": "chore(release): 版本全仓刷新 9.3.2 并生成交付版报告"
-    },
-    {
-      "hash": "6bf57fe8",
-      "date": "2026-12-17",
-      "subject": "feat(kid): 儿童模式加「学什么」，知识点位写进游戏规则"
     }
   ],
   "dailyCommits": [
@@ -128,14 +128,14 @@
     },
     {
       "date": "12-18",
-      "n": 3
+      "n": 4
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 231 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 232 次提交",
       "untagged": true
     },
     {

@@ -128,7 +128,7 @@ const cfg = reactive<BrainConfig>({
   manualApiMode: false,
   apiKind: "openai",
   freePoolShuffle: false,
-  freePoolMode: "direct",
+  freePoolMode: "gateway",
   embeddingModel: "",
   disableReasoning: false,
 });
@@ -417,12 +417,12 @@ async function saveShuffleOnly() {
 }
 
 /** 免费算力来源：只落盘 freePoolMode，不触发模式切换 / 不覆盖其他字段。
- *  direct（默认）= 无 Key 时 brain 直连境外匿名池（老行为）；
- *  gateway = 无 Key 时改走本地 8787 网关，免费算力由网关调度（预算/熔断/记账生效）。 */
+ *  gateway（默认，2026-12-18 起）= 无 Key 时走本地 8787 网关，预算/熔断/记账生效；
+ *  direct = 无 Key 时 brain 直连境外匿名池（老行为，池子已基本不可用，保留作回退）。 */
 async function saveFreePoolMode() {
   saving.value = true;
   try {
-    const mode = cfg.freePoolMode === "gateway" ? "gateway" : "direct";
+    const mode = cfg.freePoolMode === "direct" ? "direct" : "gateway";
     const saved = await api.saveBrainConfig({ ...cfg, freePoolMode: mode });
     Object.assign(cfg, saved);
     msg.value =
@@ -618,7 +618,7 @@ onMounted(async () => {
     Object.assign(cfg, loaded);
     autoSelect.value = loaded.activeProviderId === "auto";
     cfg.freePoolShuffle = loaded.freePoolShuffle ?? false;
-    cfg.freePoolMode = loaded.freePoolMode === "gateway" ? "gateway" : "direct";
+    cfg.freePoolMode = loaded.freePoolMode === "direct" ? "direct" : "gateway";
     emit("update:mode", loaded.manualApiMode ? "api" : "free");
     const norm = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
     const seenPreset = new Set<string>();
@@ -694,10 +694,11 @@ defineExpose({ toggleMode, goWelfare });
               title="没有填写 Key 时，免费算力从哪里来"
               @change="saveFreePoolMode()"
             >
-              <option value="direct">直连内置免费池（默认，老行为）</option>
-              <option value="gateway">本地网关调度（预算/熔断/记账生效）</option>
+              <option value="gateway">本地网关调度（默认，预算/熔断/记账生效）</option>
+              <option value="direct">直连内置免费池（老行为，境外池已基本不可用）</option>
             </select>
             <em v-if="cfg.freePoolMode === 'gateway'" class="ok">已禁用境外匿名直连</em>
+            <em v-else class="warn">境外匿名池实测多已限流/付费墙，建议留在此项</em>
           </div>
           <div class="mg-stat">
             <b>{{ freeRows.length }}</b>
