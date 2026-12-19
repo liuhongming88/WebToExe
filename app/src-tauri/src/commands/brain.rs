@@ -169,13 +169,43 @@ pub async fn review_code(code: String, error: String) -> brain::ReviewOutcome {
 
 /// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论；
 /// 永不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。
+///
+/// `project` / `round` 用于落盘归属：本命令是 `debate.jsonl` 的唯一写入方，
+/// 前端不再重复落盘（曾因前后端双写导致同一条主席裁决出现两遍、且一条按项目筛不到）。
 #[tauri::command]
 pub async fn roundtable_convene(
     code: String,
     error: String,
     requirement: Option<String>,
+    project: Option<String>,
+    round: Option<u32>,
 ) -> roundtable::RoundtableReport {
-    roundtable::convene_roundtable(&code, &error, requirement.as_deref().unwrap_or("")).await
+    roundtable::convene_roundtable(
+        &code,
+        &error,
+        requirement.as_deref().unwrap_or(""),
+        project.as_deref().unwrap_or(""),
+        round.unwrap_or(1),
+    )
+    .await
+}
+
+/// 任意议题圆桌：让模型/用户主动召集 5 角色讨论一个开放问题（方案选型、设计评审、取舍权衡）。
+/// 与 `roundtable_convene` 共用两轮流程，但组卷只含「议题 + 背景材料」，不绑编译链路。
+#[tauri::command]
+pub async fn roundtable_topic(
+    question: String,
+    context: Option<String>,
+    project: Option<String>,
+    round: Option<u32>,
+) -> roundtable::RoundtableReport {
+    roundtable::convene_topic(
+        &question,
+        context.as_deref().unwrap_or(""),
+        project.as_deref().unwrap_or(""),
+        round.unwrap_or(1),
+    )
+    .await
 }
 
 /// AI 自动测试：编译成功后读取本地源码，让副大脑生成 stdin/stdout 测试用例。

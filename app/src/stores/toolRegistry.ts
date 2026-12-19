@@ -442,6 +442,7 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "web_search", // P1：按关键词联网搜索（无 Key），低频但 token 重，按需披露
   "evolve_read_file", // L7 自进化：只在已开启进化会话时按需披露
   "evolve_apply_patch", // L7 自进化：沙箱内改码，绝不动活源码
+  "convene_roundtable", // 圆桌会议：5 角色两轮讨论，token 重，只在需要多视角决策时按需披露
 ]);
 
 function register(spec: ToolSpec, run: Executor): void {
@@ -1640,6 +1641,50 @@ register(
     const answer = await ctx.askUser(question, options);
     // null = 用户跳过本轮提问；模型拿到空串后自行决定继续或重问。
     return { answer: answer ?? "" };
+  },
+);
+
+register(
+  {
+    name: "convene_roundtable",
+    description:
+      "召集圆桌会议：让 @PM/@Architect/@Coder/@QA/@Healer 五个角色围绕一个议题做两轮讨论（第一轮陈述，第二轮互相质疑并由 Healer 仲裁），" +
+      "返回主席裁决与最终方案。适用于「这个方案该不该做」「A/B 两种设计怎么选」「这块怎么改最稳」这类需要多视角压测的决策。" +
+      "只讨论不落地：本工具不改任何文件、不执行命令，讨论结论要你自己再动手。",
+    args: {
+      question: { type: "string", description: "要讨论的议题（一句话说清要决策什么）", required: true },
+      context: {
+        type: "string",
+        description: "可选背景材料：相关代码、现状、约束、已试过的方案。留空则只凭议题讨论",
+      },
+    },
+    available: true,
+  },
+  async (args) => {
+    const question = str(args, "question");
+    if (!question.trim()) {
+      throw toolError("BAD_ARGS", "议题为空：question 必须是一句可决策的问题", {
+        suggestion: "例如 question=\"支付页用 Stripe 还是微信支付更合适\"，必要时用 context 补背景。",
+      });
+    }
+    const context = typeof args.context === "string" ? args.context : "";
+    const rt = await withTimeout(
+      api.roundtableTopic(question, context, useProjectStore().root ?? ""),
+      180_000,
+      "圆桌会议超时（多角色两轮讨论耗时过长）",
+    );
+    if (!rt.usedBrain) {
+      // 会议没开成不是错误：模型可以自己回答，不该让它以为工具坏了。
+      return { ok: false, reason: rt.note ?? "圆桌会议未能召开（副大脑未启用或模型不可用）" };
+    }
+    return {
+      ok: rt.verdict !== "BUDGET_EXCEEDED",
+      verdict: rt.verdict,
+      plan: rt.agreedFix,
+      divergence: rt.divergence,
+      tokens: rt.tokens,
+      note: rt.note ?? "",
+    };
   },
 );
 
@@ -3477,6 +3522,7 @@ const LOW_RISK_TOOLS = new Set([
   "git_unstage", // 撤销暂存，不碰文件内容
   "web_search", // 联网搜索：只读，结果仅回灌给模型
   "exe_plugin_list", // 只读：列出已接入 exe 插件（拖 .exe/.lnk 注册），运行走 open_app
+  "convene_roundtable", // 圆桌会议：纯讨论，不写盘不执行命令（只追加讨论日志）
 ]);
 const HIGH_RISK_TOOLS = new Set([
   "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",

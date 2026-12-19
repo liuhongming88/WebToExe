@@ -3880,7 +3880,7 @@ export const useAgentStore = defineStore("agent", {
      * L7 支付页首代圆桌：Architect → Coder → QA → Healer。
      *
      * 每个任务只在首份代码落盘前开一次；非支付需求 / 会议未开成 / 异常都不阻塞写入。
-     * 发言逐条写入前端 DEBATE 日志，后端同时落盘 debate.jsonl，可回放。
+     * 发言逐条写入前端 DEBATE 日志；debate.jsonl 由后端统一落盘（前端不再重复写），可回放。
      */
     async runFirstGenRoundtable(code: string): Promise<void> {
       if (this.firstGenRoundtableDone || this.firstGenRoundtableBusy) return;
@@ -3899,7 +3899,11 @@ export const useAgentStore = defineStore("agent", {
       );
       this.status = "支付页首次生成：圆桌评审中（架构→编码→质检→自愈）…";
       try {
-        const rt = await api.roundtableFirstGeneration(requirement, code);
+        const rt = await api.roundtableFirstGeneration(
+          requirement,
+          code,
+          useProjectStore().root ?? "",
+        );
         if (!rt.usedBrain) {
           log.push(
             "DEBATE",
@@ -5316,7 +5320,14 @@ export const useAgentStore = defineStore("agent", {
         const requirement = reqStore.spec
           ? reqStore.promptBlock
           : (recent.length > 0 ? recent[recent.length - 1] : "");
-        const rt = await api.roundtableConvene(code, detail, requirement);
+        // 落盘归属由后端统一负责（唯一写入方）：传项目根 + 真实轮次，避免前端二次落盘造成重复条目。
+        const rt = await api.roundtableConvene(
+          code,
+          detail,
+          requirement,
+          useProjectStore().root ?? "",
+          this.debateRounds + 1,
+        );
         if (rt.usedBrain) {
           // 像看戏一样逐条回放每个角色的发言
           for (const sp of rt.speeches ?? []) {
@@ -5336,13 +5347,16 @@ export const useAgentStore = defineStore("agent", {
               "ok",
               `裁决：通过。无需改写，直接重新编译。${rt.risks ? `\n\n【风险与验收】\n${rt.risks}` : ""}${rt.divergence ? `\n\n【分歧】\n${rt.divergence}` : ""}`,
             );
-            logDebate({
-              source: "verdict",
-              speaker: "圆桌主席",
-              round: this.debateRounds + 1,
-              viewpoint: "通过",
-              conclusion: "通过",
-            });
+            return "";
+          }
+          // 预算耗尽：圆桌被主动中止，不是「未形成共识」。如实透出原因，不静默降级。
+          if (rt.verdict === "BUDGET_EXCEEDED") {
+            log.push(
+              "DEBATE",
+              `▼ 圆桌主席 · 会议中止（预算耗尽，共 ${rt.tokens ?? 0} tokens）`,
+              "warn",
+              `圆桌因预算上限主动中止，本轮不产出修复方案。${rt.note ? `\n\n【原因】\n${rt.note}` : ""}${rt.divergence ? `\n\n【分歧】\n${rt.divergence}` : ""}`,
+            );
             return "";
           }
           log.push(
@@ -5351,13 +5365,6 @@ export const useAgentStore = defineStore("agent", {
             "warn",
             `【共识修改方案】\n${rtAdvice || "（未形成共识）"}\n\n【风险与验收】\n${rt.risks || "（无）"}${rt.divergence ? `\n\n【分歧】\n${rt.divergence}` : ""}`,
           );
-          logDebate({
-            source: "verdict",
-            speaker: "圆桌主席",
-            round: this.debateRounds + 1,
-            viewpoint: rtAdvice || rt.verdict,
-            conclusion: rt.verdict,
-          });
           return rtAdvice;
         }
         // 会议未开成：降级为原单审查员路径

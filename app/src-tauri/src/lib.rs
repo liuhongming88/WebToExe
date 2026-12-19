@@ -653,6 +653,8 @@ pub fn run() {
             commands::brain::review_code,
             // V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论
             commands::brain::roundtable_convene,
+            // 任意议题圆桌：模型/用户主动召集多角色讨论开放问题（方案选型、设计评审）
+            commands::brain::roundtable_topic,
             // L7 支付页首次生成圆桌：Architect → Coder → QA → Healer（落盘前资金链路评审）
             roundtable::roundtable_first_generation,
             commands::brain::heal_selector,

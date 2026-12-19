@@ -144,17 +144,39 @@ export const brainApi = {
   reviewCode: (code: string, error: string) =>
     invoke<ReviewResult>("review_code", { code, error }),
 /** V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA/@Healer 多角色自由讨论；
-   * 后端保证不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。 */
-  roundtableConvene: (code: string, error: string, requirement?: string) =>
+   * 后端保证不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。
+   * project/round 用于落盘归属（后端是 debate.jsonl 唯一写入方，前端不再重复落盘）。 */
+  roundtableConvene: (
+    code: string,
+    error: string,
+    requirement?: string,
+    project?: string,
+    round?: number,
+  ) =>
     invoke<RoundtableResult>("roundtable_convene", {
       code,
       error,
       requirement: requirement ?? null,
+      project: project ?? null,
+      round: round ?? null,
     }),
 /** L7 支付页首次生成圆桌：Architect → Coder → QA → Healer（落盘前资金链路评审）；
    *  后端保证不抛错，usedBrain=false 即会议未开成（前端按原流程继续写入）。 */
-  roundtableFirstGeneration: (requirement: string, code: string) =>
-    invoke<RoundtableResult>("roundtable_first_generation", { code, requirement }),
+  roundtableFirstGeneration: (requirement: string, code: string, project?: string) =>
+    invoke<RoundtableResult>("roundtable_first_generation", {
+      code,
+      requirement,
+      project: project ?? null,
+    }),
+/** 任意议题圆桌：召集 5 角色讨论开放问题（方案选型 / 设计取舍）；
+   *  与 roundtableConvene 共用两轮流程，但组卷只含「议题 + 背景材料」，不绑编译链路。 */
+  roundtableTopic: (question: string, context?: string, project?: string, round?: number) =>
+    invoke<RoundtableResult>("roundtable_topic", {
+      question,
+      context: context ?? null,
+      project: project ?? null,
+      round: round ?? null,
+    }),
 /** Draft & Refine：网页碎片代码缝合（补全缺失的 </html>/括号），已完整时直通 */
   refineCode: (raw: string) =>
     invoke<RefineResult>("refine_code", { rawCode: raw }),
