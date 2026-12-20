@@ -4,7 +4,7 @@ import type { BrainConfig, BrainConnection, FreePoolSelftestResult, GatewayExter
 
 /** V9.0 全自动圆桌会议：单条角色发言 */
 export interface RoundSpeechResult {
-  /** "pm"/"architect"/"coder"/"qa" */
+  /** "pm"/"architect"/"coder"/"qa"/"healer" */
   role: string;
   /** "PM 产品经理" 等 */
   title: string;
@@ -17,6 +17,8 @@ export interface RoundSpeechResult {
   /** 该角色消耗 token */
   tokens: number;
   ts: number;
+  /** 第几轮发言：1 = 陈述，2 = 质疑/答辩/仲裁（老数据无此字段按 1 处理） */
+  round?: number;
 }
 
 /** V9.0 全自动圆桌会议：会议最终报告（usedBrain=false 即会议未开成） */

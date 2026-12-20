@@ -158,6 +158,7 @@ import { useWebchatStore } from "./webchat";
 import { useSessionModeStore } from "./sessionMode";
 import { useProblemsStore } from "./problems";
 import { creedBlock } from "../utils/architectCreed";
+import { speechReplayLines } from "../utils/roundtableReplay";
 
 export * from "./agentPrompts";
 import { AgentMode, AgentPhase, MAX_ROUNDS, logDebate, summarizeToolSteps, intentContractBlock, WEB_REQUEST_LIMIT, COOLDOWN_MIN, COOLDOWN_MAX, PROBE_MS, SQUASH_MIN_CHARS, SQUASH_MIN_LINES, PRE_REVIEW_MAX, DEBATE_UI_KEY, PIN_SITE_KEY, ENV_RULES, isPlainWebMode, kidStyleRule, envRules, HEAVY_DEP_PATTERN, requirementContractBlock, REFINE_TIMEOUT_MS, looksStructurallyClosed, withTimeout, FLATTEN_PROMPT, FLATTEN_PROMPT_SUFFIX, detectForbiddenGraphics, isRewriteWorthyWriteError, detectHyperComplexCode, extractHtmlBlock, TOOL_REPAIR_SYSTEM, STATIC_REVIEW_NOTE, isApproval, notifyBuildResult, preReviewPrompt, SEMANTIC_REVIEW_NOTE, semanticReviewRejectPrompt, SOURCE_REVIEW_UI_KEY, SOURCE_REVIEW_MAX, useBrainConfig, rpaAsk, skillDisplay, liteProtocol, systemProtocol } from "./agentPrompts";
@@ -3912,13 +3913,18 @@ export const useAgentStore = defineStore("agent", {
           );
           return;
         }
-        for (const sp of rt.speeches ?? []) {
+        for (const line of speechReplayLines(rt.speeches)) {
+          log.push("DEBATE", line.text, line.level, line.detail);
+        }
+        // 预算耗尽：会议没走完，不能把「中止」当纪要展示，也不能阻塞首份代码写入。
+        if (rt.verdict === "BUDGET_EXCEEDED") {
           log.push(
             "DEBATE",
-            `▼ ${sp.title} · ${sp.verdict}（${sp.tokens ?? 0} tokens）${sp.note ? ` · ${sp.note}` : ""}`,
-            sp.note ? "warn" : "ok",
-            sp.viewpoint,
+            `▼ 圆桌主席 · 首代评审中止（预算耗尽，共 ${rt.tokens ?? 0} tokens），按原流程写入首份代码`,
+            "warn",
+            rt.note ? `【原因】\n${rt.note}` : "",
           );
+          return;
         }
         log.push(
           "DEBATE",
@@ -5329,14 +5335,9 @@ export const useAgentStore = defineStore("agent", {
           this.debateRounds + 1,
         );
         if (rt.usedBrain) {
-          // 像看戏一样逐条回放每个角色的发言
-          for (const sp of rt.speeches ?? []) {
-            log.push(
-              "DEBATE",
-              `▼ ${sp.title} · ${sp.verdict}（${sp.tokens ?? 0} tokens）${sp.note ? ` · ${sp.note}` : ""}`,
-              sp.note ? "warn" : "ok",
-              sp.viewpoint,
-            );
+          // 像看戏一样逐条回放每个角色的发言（第二轮标注轮次）
+          for (const line of speechReplayLines(rt.speeches)) {
+            log.push("DEBATE", line.text, line.level, line.detail);
           }
           const rtAdvice = (rt.agreedFix ?? "").trim();
           if (rt.verdict === "通过") {

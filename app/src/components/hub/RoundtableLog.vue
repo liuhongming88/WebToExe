@@ -61,6 +61,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, errMsg } from "../../api/invoke";
+import { ROLE_LABEL } from "../../utils/roundtableReplay";
 
 /** embedded=true：作为「专家/团队办公室」内折叠区的内容渲染，隐藏自身大标题，避免与折叠标题重复 */
 defineProps<{ embedded?: boolean }>();
@@ -150,6 +151,10 @@ function sourceLabel(s: string) {
   if (s === "reviewer") return "审查员";
   if (s === "main") return "主脑";
   if (s === "verdict") return "裁决";
+  // 圆桌角色 slug（pm/architect/coder/qa/healer）：后端落盘 source 存的是 slug，
+  // 不映射的话回放面板会直接显示 "architect" 这种英文裸标识。
+  const role = ROLE_LABEL[s?.trim().toLowerCase()];
+  if (role) return role;
   return s || "发言";
 }
 function isBad(c: string) {
