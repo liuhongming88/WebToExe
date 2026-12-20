@@ -246,7 +246,7 @@ fn repo_app(session: &Path) -> PathBuf {
 /// 确保沙箱前端产物 `app/dist` 存在（Tauri `generate_context!` 编译期要求 frontendDist 存在）。
 /// 确保沙箱构建产物齐备（Tauri `generate_context!`/build script 在编译期要求：
 /// ① `frontendDist`（`app/dist`）存在；② `externalBin` launcher 在
-/// `src-tauri/target/release/wte-evolve-launcher.exe-<triple>.exe` 存在）。
+/// `src-tauri/target/release/wte-evolve-launcher-<triple>.exe` 存在）。
 /// 沙箱是 git clone，不含 gitignore 的构建产物 → 基线 `cargo check` 必失败，模型再改也过不了。
 /// 幂等：dist「完整」才跳过，半套则重构建；launcher 从活仓库复制（发行版无源码时无 launcher 可复制，报错提示）。
 fn ensure_build_artifacts(session: &Path) -> Result<(), AppError> {
@@ -285,7 +285,7 @@ fn ensure_build_artifacts(session: &Path) -> Result<(), AppError> {
         .map(|mut d| d.any(|e| {
             e.map(|x| {
                 let n = x.file_name().to_string_lossy().to_string();
-                n.starts_with("wte-evolve-launcher.exe-") && n.ends_with(".exe")
+                n.starts_with("wte-evolve-launcher-") && n.ends_with(".exe")
             })
             .unwrap_or(false)
         }))
@@ -304,7 +304,7 @@ fn ensure_build_artifacts(session: &Path) -> Result<(), AppError> {
             .filter_map(|e| e.ok())
             .find_map(|e| {
                 let n = e.file_name().to_string_lossy().to_string();
-                if n.starts_with("wte-evolve-launcher.exe-") && n.ends_with(".exe") {
+                if n.starts_with("wte-evolve-launcher-") && n.ends_with(".exe") {
                     Some((e.path(), n))
                 } else {
                     None
@@ -320,7 +320,7 @@ fn ensure_build_artifacts(session: &Path) -> Result<(), AppError> {
         if !copied {
             return Err(AppError::new(
                 "EVOLVE_NO_LAUNCHER",
-                "活仓库未找到已构建的 wte-evolve-launcher.exe-<triple>.exe（请先 `cargo build --release` 构建 launcher）",
+                "活仓库未找到已构建的 wte-evolve-launcher-<triple>.exe（请先 `cargo build --release` 构建 launcher）",
             ));
         }
     }

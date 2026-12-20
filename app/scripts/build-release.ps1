@@ -109,18 +109,18 @@ Write-Host "[build-release] 产物: $exe ($([math]::Round((Get-Item -LiteralPath
 # 这是平台结构决定的。因此运行期已改为 fail-open（见 gateway/integrity.rs），
 # 这里只保证 sig 文件存在且确实被刷新过，避免出现「压根没签」的包。
 $mainExe = Join-Path $app 'src-tauri\target\release\web-to-exe.exe'
-$mainSig = Join-Path $app 'src-tauri\target\release\web-to-exe.sig'
+# 自签名产物只有 resources/web-to-exe.sig（钩子 8c95c092 起不再写 target\release 那份，
+# 只签临时字节流再 copy 到 resources/ 随包分发）。target\release\web-to-exe.sig 已属过期路径。
 $resSig  = Join-Path $app 'src-tauri\resources\web-to-exe.sig'
-foreach ($p in @($mainExe, $mainSig, $resSig)) {
+foreach ($p in @($mainExe, $resSig)) {
   if (-not (Test-Path -LiteralPath $p)) {
     throw "缺少自签名产物：$p（beforeBundleCommand 钩子没跑？见 sign-self-before-bundle.mjs）"
   }
 }
 $exeT = (Get-Item -LiteralPath $mainExe).LastWriteTime
-$sigT = (Get-Item -LiteralPath $mainSig).LastWriteTime
 $resT = (Get-Item -LiteralPath $resSig).LastWriteTime
-$patchGap = [math]::Round(($exeT - $sigT).TotalSeconds)
-Write-Host "[build-release] 主程序 exe=$exeT sig=$sigT（差 ${patchGap}s，属 bundling 重写 exe 的正常现象）"
+$patchGap = [math]::Round(($exeT - $resT).TotalSeconds)
+Write-Host "[build-release] 主程序 exe=$exeT sig=$resT（差 ${patchGap}s，属 bundling 重写 exe 的正常现象）"
 if ($resT -lt (Get-Date).AddHours(-2)) {
   throw "resources/web-to-exe.sig 太旧（${resT}），钩子疑似没执行"
 }

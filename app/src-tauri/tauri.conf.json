@@ -47,7 +47,7 @@
       "nsis"
     ],
     "externalBin": [
-      "target/release/wte-evolve-launcher.exe"
+      "target/release/wte-evolve-launcher"
     ],
     "resources": [
       "resources/adapters.json",
