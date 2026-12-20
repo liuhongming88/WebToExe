@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-20 06:49",
+  "generatedAt": "2026-12-20 08:39",
   "rustTests": 1445,
   "rustIgnored": 43,
   "rustRan": 1402,
-  "frontendTests": 3252,
-  "specFiles": 293,
+  "frontendTests": 3262,
+  "specFiles": 294,
   "ipcCommands": 446,
   "toolCount": 65,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 251816,
-  "frontendLines": 122484,
+  "codeLines": 251877,
+  "frontendLines": 122545,
   "rustLines": 129332,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,20 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1246,
-  "commitsLast7d": 64,
-  "commitsToday": 0,
+  "gitCommits": 1248,
+  "commitsLast7d": 66,
+  "commitsToday": 2,
   "recentCommits": [
+    {
+      "hash": "da86b8cd",
+      "date": "2026-12-20",
+      "subject": "fix(roundtable): 补齐圆桌剩余缺口（首代预算耗尽/回放去重/轮次可见/角色标签）"
+    },
+    {
+      "hash": "b613c648",
+      "date": "2026-12-20",
+      "subject": "fix(roundtable): 圆桌群聊逐条修复（裁决否定优先/停止双写/真两轮讨论/预算如实透出/日志轮转）"
+    },
     {
       "hash": "431fd250",
       "date": "2026-12-18",
@@ -62,16 +72,6 @@
       "hash": "1dfdae43",
       "date": "2026-12-18",
       "subject": "feat(kid): 两分钟自检 + 玩完反思"
-    },
-    {
-      "hash": "05c6fc67",
-      "date": "2026-12-18",
-      "subject": "fix(docs): 统计数字改占位符自动回填，消灭手抄漂移"
-    },
-    {
-      "hash": "7cca2cd1",
-      "date": "2026-12-18",
-      "subject": "test(ignored): 43 个 #[ignore] 分类打标签 + 分类跑测脚本"
     }
   ],
   "dailyCommits": [
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-20",
-      "n": 0
+      "n": 2
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
-      "date": "2026-12-18",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 248 次提交",
+      "date": "2026-12-20",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 250 次提交",
       "untagged": true
     },
     {
@@ -186,7 +186,7 @@
   "apiModules": 29,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（179 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（293 个 spec）",
+    "frontend": "vitest list --json（294 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
