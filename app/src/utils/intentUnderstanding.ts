@@ -109,6 +109,19 @@ export function resolveContrast(raw: string): { text: string; excluded: string[]
 }
 
 /**
+ * 否定式交付物提及：「不是要网页 / 别做 H5 / 不要 exe」是在**排除**该形态，
+ * 不能当成交付物信号。实测缺口：「不是要网页，我要能双击运行的 exe」
+ * 语言判成 cpp/gui 了，但交付物仍被「网页」二字判成 web。
+ * 做法：判定前把这些否定片段抹掉。纯正则、零依赖，供 intentContract 复用。
+ */
+const NEGATED_DELIVERABLE_RE =
+  /(不(?:是|要|做|用|想|需要)|别|无需|不用|不需要)[^，,。；;！？\n]{0,6}(?:网页|网站|web\s*app|webapp|h5|html|前端|大屏|看板|仪表盘|驾驶舱|exe|可执行文件|控制台|console|pdf)/gi;
+
+export function stripNegatedDeliverableHints(text: string): string {
+  return String(text || "").replace(NEGATED_DELIVERABLE_RE, " ");
+}
+
+/**
  * 是否需要上一轮上下文：
  *   - 显式指代（刚才那个 / 上面说的 / 它 / 这个项目）；
  *   - 裸修改指令（「改成深色」「再大一点」）——没有对象，必须绑定上一轮产物。

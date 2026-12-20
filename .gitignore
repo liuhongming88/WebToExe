@@ -6,6 +6,11 @@ app/node_modules/
 app/src-tauri/target/
 app/src-tauri/gen/
 
+# Playwright E2E 运行产物（trace / 截图 / 报告），只提交 e2e/ 源码与配置
+app/test-results/
+app/playwright-report/
+app/blob-report/
+
 # 密钥红线（绝不入库：签名私钥本地存于 C:\Users\Administrator\.tauri\）
 *.key
 *.pem

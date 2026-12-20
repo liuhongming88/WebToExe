@@ -11,6 +11,8 @@
 //
 // 语义判定（"像不像用户要的东西"）交给 independentVerifier，不在这里做。
 
+import { stripNegatedDeliverableHints } from "./intentUnderstanding";
+
 /** 交付物类型 */
 export type DeliverableKind =
   | "exe"
@@ -136,21 +138,24 @@ const DOMAIN_REQUIREMENTS: Array<{ match: RegExp; reqs: string[] }> = [
 
 /** 交付物判定（与前端技能/构建口径对齐，不新造词） */
 export function detectDeliverable(text: string, language = "", uiType = ""): DeliverableKind {
+  // 先做否定消解：「不是要网页，我要能双击运行的 exe」不能因为出现「网页」二字判成 web。
+  // 只抹被否定的形态词，不影响正常正向提及。
+  const t = stripNegatedDeliverableHints(text);
   // 文件/能力型交付（无歧义，最优先）
-  if (/(pdf|报告文档)/i.test(text)) return "pdf";
-  if (/(插件|plugin|mcp|skill)/i.test(text)) return "plugin";
+  if (/(pdf|报告文档)/i.test(t)) return "pdf";
+  if (/(插件|plugin|mcp|skill)/i.test(t)) return "plugin";
   // 题材型「大屏/看板」与「网页/H5」形态优先于语言：它们天生是 web 载体（deliverable=web，
   // 「dashboard」只是 ui_type 形态细分，不是交付物类型）。
   // （2026-11-24 真机：大屏 + 残留 cpp 字段被语言短路成 console/exe）
-  if (/(大屏|看板|dashboard|驾驶舱)/i.test(text)) return "web";
+  if (/(大屏|看板|dashboard|驾驶舱)/i.test(t)) return "web";
   if (uiType === "web" || uiType === "mobile") return "web";
   if (/^html$/.test(language)) return "web";
-  if (/(网页|h5|前端|html|落地页|网站|站点|页面)/i.test(text)) return "web";
+  if (/(网页|h5|前端|html|落地页|网站|站点|页面)/i.test(t)) return "web";
   // 到这里才是纯语言/壳决定：控制台还是窗口 exe（游戏题材仍可 console/exe/web，不覆盖语言）
   if (/^cpp$|^python$/.test(language)) return uiType === "gui" ? "exe" : "console";
   // 题材型「游戏」：没有语言/形态覆盖时才落到这里
-  if (/(游戏|贪吃蛇|打地鼠|五子棋|扫雷|俄罗斯方块)/i.test(text)) return "game";
-  if (/(脚本|script)/i.test(text)) return "script";
+  if (/(游戏|贪吃蛇|打地鼠|五子棋|扫雷|俄罗斯方块)/i.test(t)) return "game";
+  if (/(脚本|script)/i.test(t)) return "script";
   return "unknown";
 }
 

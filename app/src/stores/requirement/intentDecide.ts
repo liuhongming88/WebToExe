@@ -79,10 +79,13 @@ export function uiTypeFromSkill(skill: string): IntentDecision["ui_type"] {
 
 /** 按语言 + 需求文本推导交付形态（无技能上下文时用） */
 export function uiTypeFromLang(lang: CodeLanguage, text: string): IntentDecision["ui_type"] {
-  if (lang === "cpp") return GUI_RE.test(text) ? "gui" : "console";
+  // 先做否定消解：「别给我控制台程序，我要网页」不能因为出现「控制台」就判 console。
+  // 语言侧已有 stripNegatedWebHints，形态侧此前漏了，实测被考卷 negation 层抓出来。
+  const t = stripNegatedWebHints(text);
+  if (lang === "cpp") return GUI_RE.test(t) ? "gui" : "console";
   if (lang === "html") {
-    if (MOBILE_INTENT_RE.test(text)) return "mobile";
-    if (BOARD_INTENT_RE.test(text)) return "dashboard";
+    if (MOBILE_INTENT_RE.test(t)) return "mobile";
+    if (BOARD_INTENT_RE.test(t)) return "dashboard";
     return "web";
   }
   return "";

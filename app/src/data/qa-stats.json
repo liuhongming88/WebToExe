@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-20 08:39",
+  "generatedAt": "2026-12-20 09:22",
   "rustTests": 1445,
   "rustIgnored": 43,
   "rustRan": 1402,
-  "frontendTests": 3262,
+  "frontendTests": 3274,
   "specFiles": 294,
   "ipcCommands": 446,
   "toolCount": 65,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 251877,
-  "frontendLines": 122545,
+  "codeLines": 252568,
+  "frontendLines": 123236,
   "rustLines": 129332,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1248,
-  "commitsLast7d": 66,
-  "commitsToday": 2,
+  "gitCommits": 1249,
+  "commitsLast7d": 67,
+  "commitsToday": 3,
   "recentCommits": [
+    {
+      "hash": "41f449a6",
+      "date": "2026-12-20",
+      "subject": "chore(qa): 刷新统计快照（前端 3262 用例 / 294 spec）"
+    },
     {
       "hash": "da86b8cd",
       "date": "2026-12-20",
@@ -67,17 +72,12 @@
       "hash": "f5595ec3",
       "date": "2026-12-18",
       "subject": "chore(qa): 刷新统计快照（前端 3221 / 290 spec）"
-    },
-    {
-      "hash": "1dfdae43",
-      "date": "2026-12-18",
-      "subject": "feat(kid): 两分钟自检 + 玩完反思"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-07",
-      "n": 34
+      "n": 33
     },
     {
       "date": "12-08",
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-20",
-      "n": 2
+      "n": 3
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-20",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 250 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 251 次提交",
       "untagged": true
     },
     {
@@ -181,7 +181,7 @@
     }
   ],
   "rustFiles": 179,
-  "stores": 129,
+  "stores": 130,
   "components": 98,
   "apiModules": 29,
   "source": {

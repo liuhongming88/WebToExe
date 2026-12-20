@@ -17,7 +17,7 @@ export const DEGRADE_RULE =
  *  放进来会让 ui_type 被误标成 dashboard（历史教训）。它们的 Web 归属由
  *  GENERIC_WEB_INTENT_RE + resolveWebTarget 的「非大屏」分支处理。 */
 export const BOARD_INTENT_RE =
-  /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|可视化)/i;
+  /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|仪表盘|仪表板|报表看板|dashboard|bi\s*看板|可视化)/i;
 
 /**
  * 技能路由用宽词表（含「网页 / h5」）：这里的「网页」只表示「该走 Web 引擎」，

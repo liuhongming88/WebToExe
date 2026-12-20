@@ -5,8 +5,10 @@
 import { resolveContrast } from "../../utils/intentUnderstanding";
 import type { CodeLanguage } from "../skills";
 
+// 注意 `html5?`：`\bhtml\b` 匹配不到「HTML5」（5 是词字符，html 后无词边界），
+// 实测缺口「用 HTML5 做个跳一跳」曾被判成 cpp/console。
 const HTML_RE =
-  /\b(html|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game|小游戏|手机游戏|安卓|apk|webview|canvas|画布|3d|特效|打地鼠)\b/i;
+  /\b(html5?|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game|小游戏|手机游戏|安卓|apk|webview|canvas|画布|3d|特效|打地鼠)\b/i;
 /**
  * 语言名（第一优先级）：「用 C++ 写个带大屏 UI 的程序」必须锁定 cpp17，
  * 「大屏 / 网页 / 好看」只能作为视觉约束注入 Prompt，绝不允许把 C++ 改道 H5。
@@ -19,19 +21,24 @@ const NATIVE_HINT_RE =
   /控制台|\bconsole\b|黑框|原生|(?<![a-z])exe(?![a-z])|可执行文件|双击运行|桌面程序|桌面应用/i;
 /** 明确要求网页/移动端交付的词（第三优先级：只在完全没提 C++/Python 时生效） */
 const WEB_HARD_RE =
-  /(?<![a-z])h5(?![a-z])|网页|网站|官网|首页|主页|落地页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|大屏|可视化|看板|dashboard|架构图|流程图|时序图|关系图|依赖图|调用图|原理图|交互式图/i;
+  /(?<![a-z])h5(?![a-z])|网页|网站|官网|首页|主页|落地页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|大屏|可视化|看板|驾驶舱|指挥中心|dashboard|架构图|流程图|时序图|关系图|依赖图|调用图|原理图|交互式图/i;
 
 /**
- * 否定式网页提及：「不是要网页 / 别做 H5 / 不用 web」是在**排除**网页，不能当成 H5 信号。
- * 实测缺口：「不是要网页，我要能双击运行的 exe」被 网页 二字带偏成 html/dashboard。
+ * 否定式形态提及：「不是要网页 / 别做 H5 / 不要大屏 / 别给我控制台」都是在**排除**该形态，
+ * 不能当成形态信号。实测缺口：「不是要网页，我要能双击运行的 exe」被 网页 二字带偏成
+ * html/dashboard；「别给我控制台程序，我要网页」被 控制台 带偏成 cpp/console。
  * 做法：判定前把这些否定片段抹掉，再跑原有的语言词 > 视觉词分层。
  */
-const NEGATED_WEB_RE =
-  /(不(?:是|要|做|用|想|需要)|别|无需|不用|不需要)[^，,。；;！？\n]{0,6}(?:网页|网站|web\s*app|webapp|h5|html|前端)/gi;
+const NEGATED_FORM_RE =
+  /(不(?:是|要|做|用|想|需要)|别|无需|不用|不需要)[^，,。；;！？\n]{0,6}(?:网页|网站|web\s*app|webapp|h5|html|前端|大屏|看板|仪表盘|驾驶舱|控制台|console|命令行|黑框|桌面|窗口|exe|可执行)/gi;
 
 export function stripNegatedWebHints(text: string): string {
-  return String(text || "").replace(NEGATED_WEB_RE, " ");
+  return String(text || "").replace(NEGATED_FORM_RE, " ");
 }
+
+/** 「改成」是否属于「换语言」：前半句点名了语言才切。属性改写（把首页改成深色）不切。 */
+const SWITCH_LANG_HEAD_RE =
+  /c\+\+|(?<![a-z])cpp(?![a-z])|python|java|rust|golang|kotlin|swift|c#|csharp|ruby|php|scala|elixir|dart|flutter|html|h5|网页|网站|web\s*app|webapp|前端|exe|语言/i;
 
 /**
  * 否定消解（长尾语义 P0-4）：
@@ -49,8 +56,16 @@ export function resolveNegatedLanguage(text: string): string {
     if (m) t = m[1].trim();
   }
   // ③ 显式改换：「不要用 C++，改用 Python」→ 以改换后的子句为准
-  const sw = /改用|改成|换成|换为/.exec(t);
-  if (sw) t = t.slice(sw.index + sw[0].length).trim();
+  //    但「改成」也用于改属性/写法（「把首页改成深色主题」「把循环改成 while」），
+  //    此时前半句才是要交付的目标，整段切掉会把「首页」这类形态信号一起丢掉。
+  //    判据：前面点名了语言、或明确否定了旧语言，才算「换语言」。
+  const sw = /改用|换成|换为|改成/.exec(t);
+  if (sw) {
+    const head = t.slice(0, sw.index);
+    const switchLang =
+      sw[0] !== "改成" || SWITCH_LANG_HEAD_RE.test(head) || /(不要|别|不用|不需要|无需)/.test(head);
+    if (switchLang) t = t.slice(sw.index + sw[0].length).trim();
+  }
   // ④ 否定当前语言/形态：删除被否定的提及，让真正点名的语言生效
   t = t.replace(
     /(?:不要|别|不用|不需要|不想|无需)\s*(?:用|写|做|要|搞)?\s*(?:c\+\+|cpp|python|java|rust|golang|go|kotlin|swift|c#|csharp|ruby|php|scala|elixir|dart|flutter|html|h5|网页|网站|web\s*app|webapp|前端|exe)/gi,
