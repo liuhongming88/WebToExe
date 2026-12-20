@@ -132,6 +132,10 @@ import { createMainControlActions } from "./agent/mainControl";
 import { createClarifyActions } from "./agent/clarify";
 import { createCooldownActions } from "./agent/cooldown";
 import { createErrorHandlingActions } from "./agent/errorHandling";
+import { createLifecycleActions } from "./agent/lifecycle";
+import { createSuspendActions } from "./agent/suspend";
+import { createReplyAcceptanceActions } from "./agent/replyAcceptance";
+import { createManualPartialActions } from "./agent/manualPartial";
 import { createScraplingActions } from "./agent/scrapling";
 import { createSnapshotToggleActions } from "./agent/snapshotToggles";
 import { useAutoScavengeStore } from "./autoScavenge";
@@ -2945,74 +2949,8 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
-    /** 暂停并接管：切断延时/发送任务，恢复人工操作 */
-    pause() {
-      this.stopTimers();
-      void this.stopWebCapture();
-      const build = useBuildStore();
-      if (build.busy) void build.cancel();
-      this.mode = "manual";
-      this.autoRunArmed = false; // 用户手动暂停：抓到代码也不再自动恢复托管
-      this.phase = "paused";
-      this.countdown = 0;
-      this.status = "已暂停并接管：自动循环已停止";
-      useLogStore().push("SYS", "已暂停并接管：自动循环已停止", "warn");
-      if (this.queue.length > 0) {
-        useLogStore().push("QUEUE", "已暂停接管：任务队列已清空", "warn");
-        this.clearQueue();
-      }
-    },
-
-    /**
-     * 总控仲裁「彻底中止」：立即清空所有排队中的重试 / 队列任务，状态机回到 idle。
-     * 只做机械清理（不弹通知、不唤自愈）—— Healer 是否动工由 Orchestrator 按原因决定，
-     * 防止网络超时这类外部瞬态被误当成「代码受损」而去改写正常文件。
-     */
-    hardAbort() {
-      this.stopTimers();
-      void this.stopWebCapture();
-      if (this.envRejectTimer !== null) {
-        clearTimeout(this.envRejectTimer);
-        this.envRejectTimer = null;
-      }
-      this.envRejectBusy = false;
-      if (this.queue.length > 0) {
-        useLogStore().push("QUEUE", `任务已彻底中止：清空排队重试（剩余 ${this.queue.length} 个）`, "warn");
-      }
-      this.clearQueue();
-      this.mode = "manual";
-      this.autoRunArmed = false;
-      this.clarifyPending = false;
-      this.clarifyResolve = null;
-      this.phase = "idle";
-      this.countdown = 0;
-      this.status = "已终止：排队重试已全部清空";
-    },
-
-    /**
-     * 模式硬隔离：切到纯 API（开发者终端）前挂起网页 RPA。
-     * 网页侧的定时器、抓取、风控状态与 API 终端无关，必须全部停掉并清空瞬时字段；
-     * 否则「网页状态异常或被风控」会残留在右侧状态栏，看起来像 API 模式串台。
-     */
-    suspendWebRuntime() {
-      this.stopTimers();
-      void this.stopWebCapture();
-      if (this.envRejectTimer !== null) {
-        clearTimeout(this.envRejectTimer);
-        this.envRejectTimer = null;
-      }
-      this.envRejectBusy = false;
-      this.mode = "manual";
-      this.autoRunArmed = false;
-      this.clarifyPending = false;
-      this.clarifyResolve = null;
-      this.clearQueue();
-      this.webGenerating = false;
-      this.sentSeen = false;
-      this.phase = "idle";
-      this.countdown = 0;
-      this.status = "待命";
-    },
+    /** 暂停/中止/模式硬隔离：pause / hardAbort / suspendWebRuntime（见 agent/suspend.ts） */
+    ...createSuspendActions(),
 
     /** 网页注入脚本回传代码 */
     onCode(pIn: WebAiCode) {
@@ -3246,83 +3184,8 @@ export const useAgentStore = defineStore("agent", {
      * 立刻暂停自动循环（桥接侧也同步熔断本轮抓取），覆盖右侧代码区，
      * 但绝不自动编译——等用户确认后手动点「💾 保存并编译」。
      */
-    onManualCode(p: WebAiManualCode) {
-      // 🚀 开发者模式物理隔离：手动复制事件同样绝不进入 RPA 流水线
-      if (useDevmodeStore().enabled) return;
-      const log = useLogStore();
-      const preview = usePreviewStore();
-      const code = String(p.code ?? "").replace(/\r\n/g, "\n");
-      if (!code.trim()) return;
-
-      this.pause();
-      // 手动复制的代码同样先做环境扫描：违规图形库不落盘、不编译，直接打回网页
-      const forbidden = detectForbiddenGraphics(code);
-      if (forbidden) {
-        void this.interceptForbiddenEnv(code, forbidden);
-        return;
-      }
-      preview.set(code, "手动复制的代码片段");
-      this.status = "已捕获手动复制的代码片段：确认后点「💾 保存并编译」";
-      log.push("WEB", "[RPA] 检测到用户点击了网页【复制】，已自动同步该代码块至右侧。", "ok");
-      log.push("SYS", "已暂停自动循环：请确认代码后手动点击「💾 保存并编译」", "warn");
-    },
-
-    /**
-     * 流式中断抢救（web-ai-partial）：桥接把「已生成到一半被中断」的部分代码回传。
-     * 只保存为断点续传锚点，绝不编译半截代码；成功抓到完整代码 / 新需求时清空。
-     */
-    onPartial(p: WebAiPartial) {
-      // 🚀 开发者模式物理隔离：断点续传只服务于网页 RPA 流水线
-      if (useDevmodeStore().enabled) return;
-      const code = String(p.code ?? "").trim();
-      if (!code || code.length < 30) return;
-      this.partialFallback = {
-        code,
-        lang: p.lang || "html",
-        seq: p.seq ?? this.acceptSeq,
-        ts: p.ts || Date.now(),
-      };
-      useLogStore().push(
-        "WEB",
-        `[RPA] 流式输出中断（${p.reason || "未知原因"}）：已保存已生成的部分代码（${(code.length / 1024).toFixed(1)} KB）作为断点续传锚点，下次生成将从此继续`,
-        "warn",
-      );
-      useToastStore().push("检测到流式中断，已保存已生成代码，重试时将断点续传", 4000);
-    },
-
-    /** 构造【断点续传】锚点块：把流式中断前已生成的部分代码交给 AI，让其从断点续写 */
-    partialResumeBlock(): string {
-      const p = this.partialFallback;
-      if (!p) return "";
-      // 超过 90 秒视为陈旧：可能是很久之前的失败残留，不再续传
-      if (Date.now() - p.ts > 90_000) return "";
-      if (p.code.length < 30) return "";
-      const lang = /^(html|htm|cpp|c\+\+|py|python)$/.test(p.lang) ? p.lang.replace(/^(c\+\+|py)$/, (m) => (m === "c++" ? "cpp" : "python")) : "html";
-      const capped =
-        p.code.length > 24000 ? `${p.code.slice(0, 24000)}\n/* …(已生成部分过长，已截断，请从断点继续)… */` : p.code;
-      return [
-        "",
-        "【断点续传】检测到上一次生成到一半被中断（网络/后端异常）。以下是已生成的部分代码：",
-        "请【直接从这里继续补全】，不要从头重新生成，不要重复或删除已有内容：",
-        "```" + lang,
-        capped,
-        "```",
-      ].join("\n");
-    },
-
-    /** 等旧构建退出流水线：有旧任务先终止，最多等 ms 毫秒，避免「旧产物占线挡住新代码」 */
-    async waitBuildIdle(ms = 3000): Promise<boolean> {
-      const build = useBuildStore();
-      if (!build.busy) return true;
-      useLogStore().push("BUILD", "检测到进行中的旧构建，先终止它再编译本轮代码…", "warn");
-      void build.cancel();
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
-        if (!build.busy) return true;
-        await new Promise((r) => setTimeout(r, 200));
-      }
-      return !build.busy;
-    },
+    /** 手动代码捕获 + 流式断点续传（见 agent/manualPartial.ts） */
+    ...createManualPartialActions(),
 
     /** 网页桥接状态（ready / sent / captured / capture-aborted 等） */
     onStatus(p: WebAiStatus) {
@@ -4372,13 +4235,8 @@ export const useAgentStore = defineStore("agent", {
      * 隐藏标记原文 + 弹全局确认气泡；用户允许后由 store 跑搜索+封装编排。
      * 聊天层（chat.ts）渲染前也会再 strip 一次，保证标记文本绝不显示给用户。
      */
-    onWebReply(p: { text: string }) {
-      // 专业模式下平台不与用户交互：吞噬标记只由聊天层（chat.ts）strip 展示，
-      // 不触发全局确认气泡；开发者模式才交给 autoScavenge 接管（确认 → 搜索 → 封装）。
-      if (useDevmodeStore().enabled) {
-        useAutoScavengeStore().scanWebReply(p.text);
-      }
-    },
+    /** 网页回复拦截 + 验收清单（见 agent/replyAcceptance.ts） */
+    ...createReplyAcceptanceActions(),
 
     onBuildStage(stage: BuildStage) {
       if (this.mode !== "auto" || this.phase !== "compiling") return;
@@ -4450,44 +4308,6 @@ export const useAgentStore = defineStore("agent", {
           return;
         }
         void this.onBuildFailure(stage);
-      }
-    },
-
-    /**
-     * G21 验收清单（零 token、确定性）：
-     * 按本轮需求生成 3~6 条可核对项，用最终源码 + 构建/探针结果逐条判定并落日志。
-     * 只做证据展示：任何异常都不影响构建成功收尾，绝不因此二次打回 AI。
-     */
-    logAcceptance() {
-      try {
-        const req = useRequirementStore();
-        const goal =
-          (req.spec?.goal || "").trim() ||
-          req.recentDialogue[req.recentDialogue.length - 1] ||
-          "";
-        if (!goal.trim()) return;
-        const language = useSkillsStore().language;
-        // 【智能对齐 · 修复4】验收从意图唯一事实源取值：理解→执行→验收同源。
-        const items = buildAcceptance(goal, {
-          language,
-          irFeatures: req.intentIR?.features ?? [],
-          irExcluded: req.intentIR?.excluded ?? [],
-        });
-        const report = checkAcceptance(items, {
-          code: usePreviewStore().code || "",
-          language,
-          buildOk: true,
-          // APK 无法在 Windows 上运行探针 → 该项跳过；其余产物已在 proceedAfterBuild 探活通过
-          probeOk: useBuildStore().currentType === "html_apk" ? undefined : true,
-        });
-        useLogStore().push("AGENT", `📋 ${report.summary}`, report.ok ? "ok" : "warn");
-        for (const r of report.results) {
-          if (r.status === "failed") {
-            useLogStore().push("AGENT", `✗ 验收未通过 · ${r.item.label}：${r.evidence}`, "warn");
-          }
-        }
-      } catch {
-        /* 验收清单是附加证据，异常时静默跳过 */
       }
     },
 
@@ -5987,106 +5807,7 @@ export const useAgentStore = defineStore("agent", {
     /** 冷却重试 + RPA 选择器自愈（见 agent/cooldown.ts） */
     ...createCooldownActions(),
 
-    /** 收起终态监控面板（success / failed / paused） */
-    dismiss() {
-      if (this.mode === "auto") return;
-      this.phase = "idle";
-      this.status = "待命：在中间网页提问即可开始";
-      this.countdown = 0;
-    },
-
-    stopTimers() {
-      // 发送兜底（8s 后真实回车）必须随停止一起作废：否则失败停止后它仍会去按回车，
-      // 把用户刚手动输入的新内容直接发出去（seq 对不上 → 定时器自行 return）。
-      this.sendBackstopSeq += 1;
-      if (this.timer) {
-        clearTimeout(this.timer);
-        this.timer = null;
-      }
-      if (this.ticker) {
-        clearInterval(this.ticker);
-        this.ticker = null;
-      }
-      if (this.transientTimer !== null) {
-        clearTimeout(this.transientTimer);
-        this.transientTimer = null;
-      }
-    },
-
-    stop(phase: AgentPhase, status: string) {
-      this.stopTimers();
-      // 失败归因：先判定是哪类失败（超时 / 模型 / 参数 / 环境），再决定「原样重试还是换做法」，
-      // 并累计策略战绩。环境缺失这类重试必败的直接停手，不再白等两轮；
-      // 其余仍保留最多 2 次自动重试，但第二次的做法建议与第一次不同（不再把同一个坑踩两遍）。
-      const kind = phase === "failed" ? classifyFailure(status) : "unknown";
-      const plan = planRetry(kind, this.transientRetries + 1, 2);
-      if (
-        phase === "failed" &&
-        this.originalRequirement &&
-        this.transientRetries < 2 &&
-        isTransientFailure(status) &&
-        plan.action !== "stop"
-      ) {
-        this.transientRetries += 1;
-        this.lastFailureKind = kind;
-        this.strategyStats = noteStrategy(this.strategyStats, kind, false);
-        saveStrategyStats(this.strategyStats);
-        const n = this.transientRetries;
-        const record = formatStrategyLine(this.strategyStats, kind);
-        this.phase = "waiting";
-        this.countdown = 0;
-        this.status = `⚠ ${status}；归因=${kind}，${plan.advice}（${n}/2）${record ? ` · ${record}` : ""}`;
-        useLogStore().push(
-          "AGENT",
-          `[WARN] ${status}；归因=${kind}，${plan.advice}，自动重试（${n}/2）${record ? ` · 战绩 ${record}` : ""}`,
-          "warn",
-        );
-        useOrchestratorStore().note("repairing");
-        this.transientTimer = window.setTimeout(() => {
-          this.transientTimer = null;
-          // routeAndSend 的防重入看 mode：先复位再重发，重试期间会重新 arm 回 auto
-          this.mode = "manual";
-          void this.routeAndSend(this.originalRequirement);
-        }, 2500);
-        return;
-      }
-      // 重试后成功：给上一轮归因记一胜（战绩要能回答「这类失败重试到底值不值」）
-      if (phase === "success" && this.lastFailureKind) {
-        this.strategyStats = noteStrategy(this.strategyStats, this.lastFailureKind, true);
-        saveStrategyStats(this.strategyStats);
-        this.lastFailureKind = "";
-      }
-      this.mode = "manual";
-      // 只有「任务成功」或「用户主动取消」才算本轮托管真正结束；
-      // failed 只是当前轮失败，网页可能仍在生成代码，抓到后仍要恢复托管并编译。
-      if (phase === "success" || phase === "paused") this.autoRunArmed = false;
-      this.phase = phase;
-      this.countdown = 0;
-      this.status = status;
-      // 自进化评估：任务失败且本轮用过自进化修复 → 记一败。失败即丢弃反思上下文，
-      // 避免陈旧 selfEvoCtx 污染下一轮成功（顺带修掉潜在陈旧上下文误触发自进化）。
-      if (phase === "failed" && this.selfEvoCtx) {
-        this.selfEvoCtx = null;
-        useEvoMetricsStore().noteLoss();
-      }
-      // 总控徽标同步：成功 / 中止 / 暂停 由执行智能体回报给 Orchestrator
-      const orch = useOrchestratorStore();
-      if (phase === "success") orch.note("done");
-      else if (phase === "failed") orch.note("aborted");
-      else if (phase === "paused") orch.note("idle");
-      // 构建彻底失败（含队列熔断）：弹系统通知提醒用户回来看日志
-      if (phase === "failed") {
-        void notifyBuildResult(false, 0);
-      }
-      // 队列中某个任务彻底失败：停止并清空队列，避免错误连环扩散
-      if (phase === "failed" && this.queue.length > 0) {
-        useLogStore().push(
-          "QUEUE",
-          `当前任务失败，队列已停止（剩余 ${this.queue.length} 个任务已清空）`,
-          "err",
-        );
-        this.clearQueue();
-      }
-    },
+    /** 任务生命周期收尾：dismiss / stopTimers / stop（见 agent/lifecycle.ts） */
+    ...createLifecycleActions(),
   },
 });

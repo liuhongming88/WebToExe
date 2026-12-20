@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-20 09:22",
+  "generatedAt": "2026-12-20 10:18",
   "rustTests": 1445,
   "rustIgnored": 43,
   "rustRan": 1402,
@@ -9,8 +9,8 @@
   "toolCount": 65,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 252568,
-  "frontendLines": 123236,
+  "codeLines": 252704,
+  "frontendLines": 123372,
   "rustLines": 129332,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1249,
-  "commitsLast7d": 67,
-  "commitsToday": 3,
+  "gitCommits": 1250,
+  "commitsLast7d": 68,
+  "commitsToday": 4,
   "recentCommits": [
+    {
+      "hash": "da66596d",
+      "date": "2026-12-20",
+      "subject": "feat(intent,e2e,agent): 意图考卷分层扩容 + E2E 骨架 + agent 拆簇"
+    },
     {
       "hash": "41f449a6",
       "date": "2026-12-20",
@@ -67,11 +72,6 @@
       "hash": "a875ccf3",
       "date": "2026-12-18",
       "subject": "feat(agent): 失败归因 → 换做法 → 策略战绩"
-    },
-    {
-      "hash": "f5595ec3",
-      "date": "2026-12-18",
-      "subject": "chore(qa): 刷新统计快照（前端 3221 / 290 spec）"
     }
   ],
   "dailyCommits": [
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-20",
-      "n": 3
+      "n": 4
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-20",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 251 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 252 次提交",
       "untagged": true
     },
     {
@@ -181,7 +181,7 @@
     }
   ],
   "rustFiles": 179,
-  "stores": 130,
+  "stores": 134,
   "components": 98,
   "apiModules": 29,
   "source": {
@@ -196,5 +196,5 @@
     "agents": "public/agent_registry.json（agents / layers）+ src-tauri/src/experts.rs（Expert slug / Team 实数）",
     "git": "git rev-list / log（提交数、近 14 天节奏、tags 时间线）"
   },
-  "repo": "E:\\"
+  "repo": "e:\\"
 }
