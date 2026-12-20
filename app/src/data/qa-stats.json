@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-20 10:18",
+  "generatedAt": "2026-12-20 11:21",
   "rustTests": 1445,
   "rustIgnored": 43,
   "rustRan": 1402,
-  "frontendTests": 3274,
-  "specFiles": 294,
+  "frontendTests": 3323,
+  "specFiles": 295,
   "ipcCommands": 446,
   "toolCount": 65,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 252704,
-  "frontendLines": 123372,
+  "codeLines": 252976,
+  "frontendLines": 123644,
   "rustLines": 129332,
   "builtinSkills": 54,
   "builtinSkillVersion": 23,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1250,
-  "commitsLast7d": 68,
-  "commitsToday": 4,
+  "gitCommits": 1251,
+  "commitsLast7d": 69,
+  "commitsToday": 5,
   "recentCommits": [
+    {
+      "hash": "f94e7d0a",
+      "date": "2026-12-20",
+      "subject": "refactor(agent): 继续拆分 agent.ts 剩余 action 簇（lifecycle/suspend/replyAcceptance/man"
+    },
     {
       "hash": "da66596d",
       "date": "2026-12-20",
@@ -67,17 +72,12 @@
       "hash": "063f3ad7",
       "date": "2026-12-18",
       "subject": "chore(qa): 刷新统计快照（前端 3232 用例 / 291 spec）"
-    },
-    {
-      "hash": "a875ccf3",
-      "date": "2026-12-18",
-      "subject": "feat(agent): 失败归因 → 换做法 → 策略战绩"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-07",
-      "n": 33
+      "n": 31
     },
     {
       "date": "12-08",
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-20",
-      "n": 4
+      "n": 5
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-20",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 252 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 253 次提交",
       "untagged": true
     },
     {
@@ -186,7 +186,7 @@
   "apiModules": 29,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（179 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（294 个 spec）",
+    "frontend": "vitest list --json（295 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
@@ -196,5 +196,5 @@
     "agents": "public/agent_registry.json（agents / layers）+ src-tauri/src/experts.rs（Expert slug / Team 实数）",
     "git": "git rev-list / log（提交数、近 14 天节奏、tags 时间线）"
   },
-  "repo": "e:\\"
+  "repo": "E:\\"
 }

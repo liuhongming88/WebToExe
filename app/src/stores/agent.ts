@@ -18,6 +18,37 @@ import { emit } from "@tauri-apps/api/event";
 import { confirm as dialogConfirm } from "@tauri-apps/plugin-dialog";
 import { api, errMsg, type RouteResult, type ScraplingBlock } from "../api/invoke";
 import {
+  codeDedupeKey,
+  intentSourceOf,
+  srcLabelOf,
+  isForcedCapture,
+  mergeResumeTail,
+  shouldIgnoreSendFailed,
+  parsePartProgress,
+  firstTokenLatencyText,
+} from "../utils/agentWebFlow";
+import {
+  joinBuildLogs,
+  isMissingLibError,
+  isHeavyDepLike,
+  isInternalCompilerError,
+  isTruncatedCode,
+  firstErrorLine,
+  heavyDepHint,
+} from "../utils/agentBuildFail";
+import {
+  buildSiteOrder,
+  siteNameOf,
+  winRatePct,
+  latencyText,
+  manualRouteResult,
+  fallbackRouteResult,
+  primaryTargetOf,
+  degradeLogText,
+  switchFailText,
+  sendFailText,
+} from "../utils/agentRoute";
+import {
   onWebAiCode,
   onWebAiManualCode,
   onWebAiPartial,
@@ -2048,45 +2079,25 @@ export const useAgentStore = defineStore("agent", {
         try {
           // 对话框「模型」菜单：手动指定时跳过智能路由，直接发给该站点；空 = 自动路由
           routed = this.pinnedSite
-            ? {
-                target: this.pinnedSite,
-                prompt: text,
-                usedBrain: false,
-                note: "手动指定模型",
+            ? manualRouteResult(
+                this.pinnedSite,
+                text,
                 // 手动指定失败时仍顺延其他可用站点，避免单点失败卡死流程
-                alternatives: webchat.sites
-                  .filter((s) => s.id !== this.pinnedSite)
-                  .map((s) => s.id),
-                rating: 0.5,
-                winRate: 0.5,
-                avgLatencyMs: 0,
-              }
+                webchat.sites.filter((s) => s.id !== this.pinnedSite).map((s) => s.id),
+              )
             : await api.routePrompt(text);
         } catch (e) {
-          routed = {
-            target: webchat.currentSite || webchat.defaultSite || "deepseek",
-            prompt: text,
-            usedBrain: false,
-            note: `路由请求失败（${errMsg(e)}）`,
-            alternatives: [],
-            rating: 0.5,
-            winRate: 0.5,
-            avgLatencyMs: 0,
-          };
+          routed = fallbackRouteResult(webchat.currentSite, webchat.defaultSite, text, errMsg(e));
         }
 
-        const primary = routed.target || webchat.defaultSite || "deepseek";
+        const primary = primaryTargetOf(routed.target, webchat.defaultSite);
         // 首选 + 顺延候选，过滤掉 adapters.json 里不存在的站点
-        const order = [...new Set([primary, ...(routed.alternatives ?? [])])].filter((id) =>
-          webchat.sites.some((s) => s.id === id),
-        );
-        if (!order.length) order.push(primary);
+        const order = buildSiteOrder(primary, routed.alternatives, webchat.sites);
         this.siteOrder = order; // 站点限流时按这个顺位自动切下一个
-        const nameOf = (id: string) => webchat.sites.find((s) => s.id === id)?.name ?? id;
+        const nameOf = (id: string) => siteNameOf(webchat.sites, id);
 
-        const winPct = Math.round((routed.winRate ?? 0.5) * 100);
-        const latency =
-          routed.avgLatencyMs > 0 ? `${(routed.avgLatencyMs / 1000).toFixed(1)}s` : "暂无";
+        const winPct = winRatePct(routed.winRate);
+        const latency = latencyText(routed.avgLatencyMs);
         log.push(
           "ROUTER",
           this.pinnedSite
@@ -2100,11 +2111,7 @@ export const useAgentStore = defineStore("agent", {
           const id = order[i];
           const name = nameOf(id);
           if (i > 0) {
-            log.push(
-              "ROUTER",
-              `${nameOf(order[i - 1])} 无响应，自动降级到 ${name}（第 ${i + 1}/${order.length} 顺位）`,
-              "warn",
-            );
+            log.push("ROUTER", degradeLogText(nameOf(order[i - 1]), name, i, order.length), "warn");
           }
           this.modelId = id;
           // 桥接丢失后的「重新注入 + 重发」每个站点只做一次，避免死循环
@@ -2136,7 +2143,7 @@ export const useAgentStore = defineStore("agent", {
               `切换到 ${name}`,
             ).catch((e) => errMsg(e));
             if (err) {
-              lastErr = `切换到 ${name} 失败：${err}`;
+              lastErr = switchFailText(name, err);
               log.push("SYS", lastErr, "err");
               await this.recordStat("timeout");
               continue;
@@ -2177,7 +2184,7 @@ export const useAgentStore = defineStore("agent", {
             this.lastWebStatus = ""; // 发送前重置网页状态，避免上一轮残留影响判定
             await withTimeout(api.sendWebPrompt(protocol, true), 15000, `发送需求到 ${name}`);
           } catch (e) {
-            lastErr = `发送到 ${name} 失败：${errMsg(e)}`;
+            lastErr = sendFailText(name, errMsg(e));
             log.push("SYS", lastErr, "err");
             await this.recordStat("timeout");
             continue;
@@ -2973,7 +2980,7 @@ export const useAgentStore = defineStore("agent", {
       // 第 3 次按「终止旧构建」处理，把刚启动的 g++ 一起打死（退出码 5、零输出）。
       // 物理去重：同 seq + 同内容 8 秒内直接丢弃，只留第一次。
       {
-        const key = `${p.seq ?? this.acceptSeq}:${p.code.length}:${p.code.slice(0, 80)}:${p.code.slice(-80)}`;
+        const key = codeDedupeKey(p, this.acceptSeq);
         const now = Date.now();
         if (this.lastCodeKey === key && now - this.lastCodeKeyAt < 8000) {
           useLogStore().push(
@@ -2998,15 +3005,14 @@ export const useAgentStore = defineStore("agent", {
         const anchor = this.resumeTail;
         this.resumeTail = "";
         const incoming = String(p.code || "");
-        const fullPage = /<!doctype|<html[\s>]/i.test(incoming.slice(0, 200));
-        if (fullPage) {
+        const mergedRes = mergeResumeTail(anchor, incoming);
+        if (mergedRes.fullPage) {
           log.push("WEB", "补要轮：网页重新输出了整页，直接用新代码", "ok");
         } else {
-          const merged = `${anchor}\n${incoming}`;
-          p = { ...p, code: merged, bytes: merged.length };
+          p = { ...p, code: mergedRes.code, bytes: mergedRes.bytes };
           log.push(
             "WEB",
-            `[RPA] 截断续写：已把 ${(incoming.length / 1024).toFixed(1)} KB 片段拼回锚点（合计 ${(merged.length / 1024).toFixed(1)} KB）`,
+            `[RPA] 截断续写：已把 ${(incoming.length / 1024).toFixed(1)} KB 片段拼回锚点（合计 ${(mergedRes.bytes / 1024).toFixed(1)} KB）`,
             "ok",
           );
         }
@@ -3020,7 +3026,7 @@ export const useAgentStore = defineStore("agent", {
       const intentRaw = (this.webDirectIntent || this.originalRequirement || "").trim();
       // 平台给网页的 prompt 带包装（「用 C++17 … 代码块外不要写解释。【用户需求】xxx」），
       // 只取最后一个包装标记之后的部分，避免把「代码块外」这类指令词当成需求要素。
-      const intentSrc = intentRaw.split(/【用户需求】|用户需求[:：]/).pop()?.trim() || intentRaw;
+      const intentSrc = intentSourceOf(intentRaw);
       if (
         intentSrc &&
         !this.intentGateTried &&
@@ -3051,14 +3057,7 @@ export const useAgentStore = defineStore("agent", {
       // 【强制派发渲染】抓到代码的第一件事：立刻推送到中栏 CodePreview，
       // 不等写盘 / 不等编译、也不受之前「发送未确认」状态影响，
       // 确保「等待代码生成…」立刻被高亮代码替换。
-      const srcLabel =
-        p.source === "forced"
-          ? "网页强制提取（全页兜底）"
-          : p.source === "copy-fallback"
-            ? "网页复制兜底（剪贴板拼装）"
-            : p.source === "early"
-              ? "网页抓取（生成中提前提取）"
-              : "网页抓取";
+      const srcLabel = srcLabelOf(p.source);
       preview.set(p.code, srcLabel);
       log.push("WEB", `[RPA] 已从网页抓取代码（${(p.bytes / 1024).toFixed(1)} KB），推送到右侧代码区`, "ok");
       // 全页暴力抓取的调用方正等着这条事件：代码真的回传了才算抓取成功
@@ -3112,7 +3111,7 @@ export const useAgentStore = defineStore("agent", {
       // 手动「强制扫描网页」/ 超时全页兜底 / 生成中提前抓取：跳过静默判定与轮次限制，直接进入编译。
       // 用户已出现「网页明明给了完整代码，平台却因为发送未确认/阶段不对而不编译」的情况，
       // 所以这两类「已校验通过的完整代码」必须无条件进入编译流水线。
-      const forced = p.source === "forced" || p.source === "early" || p.source === "copy-fallback";
+      const forced = isForcedCapture(p.source);
       if (!forced) {
         if (!p.afterPrompt) {
           log.push("WEB", "抓到的代码属于页面历史记录，仅更新预览，不触发编译", "warn");
@@ -3510,7 +3509,7 @@ export const useAgentStore = defineStore("agent", {
         this.status = `第 ${this.round} 轮：网页已开始生成，等待抓码…`;
         if (this.sentAt > 0) {
           const ms = Date.now() - this.sentAt;
-          log.push("WEB", `网页开始输出，首字延迟 ${ms}ms`);
+          log.push("WEB", firstTokenLatencyText(this.sentAt, Date.now()));
           this.sentAt = 0;
           void this.recordStat("latency", ms);
         } else {
@@ -3548,9 +3547,7 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (p.stage === "sending-part") {
-        const m = /第\s*(\d+)\s*\/\s*(\d+)\s*段/.exec(p.message ?? "");
-        const i = m ? Number(m[1]) : 1;
-        const n = m ? Number(m[2]) : 1;
+        const { index: i, total: n } = parsePartProgress(p.message ?? "");
         if (this.partTotal === 0) {
           this.partTotal = n;
           log.push("SYS", `检测到长文本，已分段发送 Part ${i}/${n}…`, "warn");
@@ -3633,9 +3630,12 @@ export const useAgentStore = defineStore("agent", {
         // 把正在生成的回答整页打断，还重发一遍需求。生成中/刚有新增时一律不信这个信号。
         if (
           p.stage === "send-failed" &&
-          (this.webGenerating ||
-            this.sentSeen ||
-            (this.lastTextGrowthAt > 0 && Date.now() - this.lastTextGrowthAt < 8000))
+          shouldIgnoreSendFailed({
+            webGenerating: this.webGenerating,
+            sentSeen: this.sentSeen,
+            lastTextGrowthAt: this.lastTextGrowthAt,
+            now: Date.now(),
+          })
         ) {
           log.push("WEB", "网页仍在生成/刚有新内容，忽略发送失败信号，继续托管抓取", "warn");
           return;
@@ -4822,10 +4822,7 @@ export const useAgentStore = defineStore("agent", {
       const err = this.collectErrors();
       // collectErrors 已不再筛选：完整 stderr（含 undefined reference / caret 定位行）都会进来。
       // 只有极端情况（日志被清空）才退到全量日志，保证 retryWith 一定有内容可发。
-      const allLogs = useBuildStore().logs
-        .map((l) => l.line.trim())
-        .filter(Boolean)
-        .join("\n");
+      const allLogs = joinBuildLogs(useBuildStore().logs);
       const detail = detailOverride || err || allLogs || "编译失败，但未能提取错误信息";
       // 资源编译不可用（windres 被系统/安全软件拦截、工具链缺件）：这不是页面代码的
       // 问题，拿去让模型改 HTML 永远不会成功，只会白烧一轮并触发反思重规划。
@@ -4871,21 +4868,16 @@ export const useAgentStore = defineStore("agent", {
 
       // —— 外部技能自动进货：缺头文件 / 缺库 / 未定义符号时，先尝试去 Gitee 找一个专用技能 ——
       // 成功后新技能已挂载，下面的修复 Prompt 会自动带上它的规则；失败则静默走原流程。
-      const missingLibError = /no such file|undefined reference|cannot find -l/i.test(detail);
+      const missingLibError = isMissingLibError(detail);
       if (missingLibError && !this.autoFetchTried) {
         await this.autoFetchSkill(detail, this.originalRequirement);
       }
 
       // 超纲依赖软熔断：连续两次因缺失头文件/库符号失败，直接停止自动重试，
       // 避免平台对着纯净 MinGW 环境死循环（WASAPI / whisper / OpenCV 等）。
-      const depLikeError =
-        /no such file|undefined reference/i.test(detail) &&
-        (HEAVY_DEP_PATTERN.test(detail) || HEAVY_DEP_PATTERN.test(this.originalRequirement));
+      const depLikeError = isHeavyDepLike(detail, this.originalRequirement, HEAVY_DEP_PATTERN);
       if (this.compileFailCount >= 2 && depLikeError) {
-        const hint =
-          depInfo.names.length > 0
-            ? useRequirementStore().fuseHint
-            : "该需求依赖高级系统库，当前平台暂不支持。建议使用 Visual Studio 或补充本地环境后编译。";
+        const hint = heavyDepHint({ names: depInfo.names, fuseHint: useRequirementStore().fuseHint });
         this.depLimitTip = hint;
         log.push(
           "BUILD",
@@ -4903,24 +4895,11 @@ export const useAgentStore = defineStore("agent", {
         void this.interceptForbiddenEnv(usePreviewStore().code, sourceLib);
         return;
       }
-      const lower = detail.toLowerCase();
-      const isInternal =
-        lower.includes("internal compiler error") ||
-        lower.includes("ice in ") ||
-        lower.includes("fatal error (frontend)") ||
-        lower.includes("please submit a bug report");
-      const isTruncated =
-        lower.includes("expected '}' at end of input") ||
-        lower.includes("expected ';' at end of input") ||
-        lower.includes("unterminated");
+      const isInternal = isInternalCompilerError(detail);
+      const isTruncated = isTruncatedCode(detail);
 
       // 日志首行显示「真正的第一条错误」，而不是笼统的失败头
-      const firstErrLine =
-        detail
-          .split("\n")
-          .map((l) => l.trim())
-          .find((l) => /error|undefined reference|fatal|no such file/i.test(l)) ??
-        detail.split("\n")[0];
+      const firstErrLine = firstErrorLine(detail);
       log.push("BUILD", `❌ 编译失败：${firstErrLine.slice(0, 160)}`, "err");
       // 审计落盘提示（M1-B）：完整 stdout/stderr/cmdline 在磁盘上，关窗也不丢
       const auditDir = useBuildStore().done?.auditDir;

@@ -111,11 +111,11 @@ describe("B6 产物截断不再直接判失败", () => {
     const idx = agent.indexOf("if (this.resumeTail)");
     expect(idx).toBeGreaterThan(0);
     const seg = agent.slice(idx, idx + 1200);
-    // 续写片段必须「锚点在前、新增在后」拼回，只锁顺序不锁局部变量名
-    expect(seg).toContain("${anchor}");
-    expect(seg).toContain("${incoming}");
-    expect(seg.indexOf("${anchor}")).toBeLessThan(seg.indexOf("${incoming}"));
-    expect(seg).toContain("fullPage");
+    // 续写片段必须「锚点在前、新增在后」拼回，只锁顺序不锁局部变量名。
+    // agent.ts 接线层调用 mergeResumeTail（行为在 utils/agentWebFlow.ts 已由
+    // agent-flow-pure.spec.ts 锁行为面），这里只锁调用存在与拼接函数导入。
+    expect(seg).toContain("mergeResumeTail(");
+    expect(seg).toContain("mergedRes");
   });
 
   it("新任务开始时清零补要状态", () => {
