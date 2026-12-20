@@ -154,7 +154,7 @@
 
 ## 十五、质量底账
 
-> 以下为 **<!-- QA:generatedAt -->2026-12-20 11:21<!-- /QA -->** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成并回填本页数字；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码）。
+> 以下为 **<!-- QA:generatedAt -->2026-12-20 12:19<!-- /QA -->** 快照（`app/src/data/qa-stats.json`，由 `npm run qa:stats` 生成并回填本页数字；早期版本的 731 / 638 数字仅作历史对照，不再代表当前代码）。
 
 - Rust：`cargo test --all-targets -j 1` **<!-- QA:rustTests#num -->1,445<!-- /QA --> 条 / 0 failed**（<!-- QA:rustRan#num -->1,402<!-- /QA --> passed + <!-- QA:rustIgnored -->43<!-- /QA --> 项按设计 ignored 的真实外部链路测试）——含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、插件运行时进程池、窗口几何记忆与小屏自动最大化、诊断包落盘、用户级主动执行调度器（cron 5 字段 / weekly / tool 直调 / 历史落盘纯函数 / 离线补跑判定 / HKCU 启动项读写往返 / 重放补发防重复副作用）、拖入 exe/快捷方式接入（COM IShellLink 解析 .lnk 真实路径）。
 - 前端：vitest **<!-- QA:frontendTests#num -->3,323<!-- /QA --> passed / <!-- QA:specFiles -->295<!-- /QA --> specs**；`vue-tsc --noEmit` 零错误。新增覆盖含 L1 秒回/路由拦截层（常用聊天秒回不连大模型，降首字延迟/省 API/防幻觉；实测驱动补齐同类型语句/短语变体触发面——寒暄语气词尾/全角标点/复合任务动词/系统口语/咨询变体）、只读探针白名单（probe_command 拒绝垫片/管道，仅 .exe）、报告数字出处审计（无出处数字列页脚，且不把 port/exitCode 误判为出处）、工具输出截断保留尾部 + 关键诊断提取、read_file 按行分段（startLine/endLine）、契约测试卫生门禁（只锁行为，基线棘轮）。

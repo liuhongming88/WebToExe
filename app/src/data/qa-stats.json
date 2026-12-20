@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-20 11:21",
+  "generatedAt": "2026-12-20 12:19",
   "rustTests": 1445,
   "rustIgnored": 43,
   "rustRan": 1402,
@@ -19,10 +19,15 @@
   "experts": 16,
   "expertTeams": 3,
   "agentLayers": 5,
-  "gitCommits": 1251,
-  "commitsLast7d": 69,
-  "commitsToday": 5,
+  "gitCommits": 1252,
+  "commitsLast7d": 70,
+  "commitsToday": 6,
   "recentCommits": [
+    {
+      "hash": "1607abf6",
+      "date": "2026-12-20",
+      "subject": "refactor(agent): 提取 4 个巨型单方法的纯逻辑到 utils"
+    },
     {
       "hash": "f94e7d0a",
       "date": "2026-12-20",
@@ -67,17 +72,12 @@
       "hash": "3ebcba8d",
       "date": "2026-12-18",
       "subject": "feat(agent): 子代理资源级权限+递归护栏"
-    },
-    {
-      "hash": "063f3ad7",
-      "date": "2026-12-18",
-      "subject": "chore(qa): 刷新统计快照（前端 3232 用例 / 291 spec）"
     }
   ],
   "dailyCommits": [
     {
       "date": "12-07",
-      "n": 31
+      "n": 22
     },
     {
       "date": "12-08",
@@ -129,14 +129,14 @@
     },
     {
       "date": "12-20",
-      "n": 5
+      "n": 6
     }
   ],
   "tags": [
     {
       "tag": "v9.3.2",
       "date": "2026-12-20",
-      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 253 次提交",
+      "subject": "当前版本（未打 tag）· 自 v9.2.0 以来 254 次提交",
       "untagged": true
     },
     {
