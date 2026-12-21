@@ -54,7 +54,10 @@ jobs:
 
       - name: Frontend unit tests
         working-directory: app
-        run: npm test
+        # CI 用 forks 进程池：windows-latest 上 vitest 默认线程池（tinypool threads）
+        # 会死锁挂死（真机 2026-12-21 复现：本地 65s 绿，CI 30+ 分钟无推进），
+        # 进程池本地 30s 全绿，规避 runner 线程死锁。
+        run: npx vitest run --pool=forks
 
       - name: Rust compile check
         working-directory: app/src-tauri
